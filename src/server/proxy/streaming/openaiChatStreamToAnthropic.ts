@@ -112,10 +112,14 @@ export function openaiChatStreamToAnthropic(
   return new ReadableStream({
     async start(controller) {
       let errored = false
+      let upstreamReadFailed = false
 
       try {
         while (!cancelled) {
-          const { done, value } = await reader.read()
+          const { done, value } = await reader.read().catch(error => {
+            upstreamReadFailed = true
+            throw error
+          })
           if (done || cancelled) break
 
           buffer += decoder.decode(value, { stream: true })
@@ -166,7 +170,9 @@ export function openaiChatStreamToAnthropic(
         errored = true
         if (options.strictStream) {
           controller.enqueue(encoder.encode(formatSse('error', {
-            type: 'error', error: { type: 'invalid_request_error', message: 'Provider response was interrupted or invalid. Please retry the turn.' },
+            // Only upstream read failures are transient. Malformed model output
+            // must remain non-retryable, rather than repeatedly replaying a bad turn.
+            type: 'error', error: { type: upstreamReadFailed ? 'api_error' : 'invalid_request_error', message: 'Provider response was interrupted or invalid. Please retry the turn.' },
           })))
           controller.close()
         } else controller.error(err)
