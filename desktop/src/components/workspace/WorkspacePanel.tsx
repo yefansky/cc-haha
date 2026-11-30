@@ -1505,12 +1505,12 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
   const activatePreview = useWorkspacePanelStore((state) => state.activatePreview)
   const setComparisonSession = useWorkspacePanelStore((state) => state.setComparisonSession)
   const closePanel = useWorkspacePanelStore((state) => state.closePanel)
-  const removeMountedRoot = (path: string) => useProjectFoldersStore.getState().removeMountedRoot(projectPath, path)
+  const removeMountedRoot = (path: string) => { void useProjectFoldersStore.getState().removeMountedRoot(projectPath, path).then(ok => { if (!ok) addToast({ type: 'error', message: t('common.error') }) }) }
   const addWorkspaceReference = useWorkspaceChatContextStore((state) => state.addReference)
   const chatState = useChatStore((state) => state.sessions[sessionId]?.chatState ?? 'idle')
   const shouldRender = forceVisible || isOpen
   useEffect(() => {
-    if (shouldRender && projectPath) useProjectFoldersStore.getState().initializeProject(projectPath)
+    if (shouldRender && projectPath) void useProjectFoldersStore.getState().initializeProject(projectPath).then(ok => { if (!ok) addToast({ type: 'error', message: t('common.error') }) })
   }, [projectPath, shouldRender])
   const refreshLifecycleRef = useRef({
     sessionId,
@@ -3041,7 +3041,7 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
               <IconButton icon={showHiddenFolders ? <Eye size={16} /> : <EyeOff size={16} />}
                 label={t(showHiddenFolders ? 'workspace.hideHiddenFolders' : 'workspace.showHiddenFolders')}
                 aria-pressed={showHiddenFolders}
-                onClick={() => useProjectFoldersStore.getState().setShowHiddenFolders(projectPath, !showHiddenFolders)}
+                onClick={() => { void useProjectFoldersStore.getState().setShowHiddenFolders(projectPath, !showHiddenFolders).then(ok => { if (!ok) addToast({ type: 'error', message: t('common.error') }) }) }}
                 size="md" tone="muted" />
               {navigatorView === 'all' && (
                 <IconButton
@@ -3142,8 +3142,10 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
               onClick={() => {
                 const path = resolveWorkspaceAttachmentPath(status?.workDir, fileContextMenu.path)
                 const store = useProjectFoldersStore.getState()
-                if (pinnedFolders.some((folder) => normalizeProjectFolderKey(folder.path) === normalizeProjectFolderKey(path))) store.unpinFolder(projectPath, path)
-                else store.pinFolder(projectPath, path)
+                const pinned = pinnedFolders.some((folder) => normalizeProjectFolderKey(folder.path) === normalizeProjectFolderKey(path))
+                void (pinned ? store.unpinFolder(projectPath, path) : store.pinFolder(projectPath, path)).then(updated => {
+                  if (!updated) addToast({ type: 'error', message: `${t(pinned ? 'workspace.unpinFolder' : 'workspace.pinFolder')}: ${t('common.error')}` })
+                })
                 setFileContextMenu(null)
               }}>
               <Pin size={14} />{t(pinnedFolders.some((folder) => normalizeProjectFolderKey(folder.path) === normalizeProjectFolderKey(resolveWorkspaceAttachmentPath(status?.workDir, fileContextMenu.path))) ? 'workspace.unpinFolder' : 'workspace.pinFolder')}

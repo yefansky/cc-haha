@@ -37,6 +37,12 @@ export async function handleDesktopUiApi(
       return Response.json(await desktopUiPreferencesService.readPreferences())
     }
 
+    if (detail === 'project-folders') {
+      if (req.method !== 'POST') throw methodNotAllowed(req.method)
+      const body = await parseJsonBody(req)
+      return Response.json({ ok: true, projectFolders: await desktopUiPreferencesService.updateProjectFolders(body) })
+    }
+
     if (detail === 'sidebar') {
       if (req.method !== 'PUT') throw methodNotAllowed(req.method)
       const body = await parseJsonBody(req)

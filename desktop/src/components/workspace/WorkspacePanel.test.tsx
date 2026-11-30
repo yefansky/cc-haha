@@ -1,3 +1,11 @@
+vi.mock('../../../../src/server/services/diagnosticsService', () => ({ diagnosticsService: {} }))
+vi.mock('../../../../src/server/services/persistentStorageMigrations', () => ({ ensurePersistentStorageUpgraded: async () => {} }))
+import * as fs from 'node:fs/promises'
+import * as path from 'node:path'
+import * as os from 'node:os'
+import { api } from '../../api/client'
+// @ts-expect-error Test-only JavaScript bridge avoids typechecking the server in the desktop build.
+import { DesktopUiPreferencesService } from '../../test/folderPreferenceTestService.js'
 import { useProjectFoldersStore } from '../../stores/projectFoldersStore'
 // @vitest-environment jsdom
 
@@ -364,7 +372,20 @@ describe('WorkspacePanel', () => {
   const settingsInitialState = useSettingsStore.getInitialState()
   const chatInitialState = useChatStore.getInitialState()
 
+  let foldersConfigDir: string
+  let folderWrites: Promise<unknown>[]
+  let previousConfigDir: string | undefined
   beforeEach(async () => {
+    previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+    foldersConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), 'folder-ui-test-'))
+    process.env.CLAUDE_CONFIG_DIR = foldersConfigDir
+    const service = new DesktopUiPreferencesService()
+    folderWrites = []
+    vi.spyOn(api, 'post').mockImplementation((_url, body) => {
+      const write = service.updateProjectFolders(body as Record<string, unknown>).then((projectFolders: unknown) => ({ ok: true, projectFolders }))
+      folderWrites.push(write)
+      return write as never
+    })
     vi.clearAllMocks()
     filesystemSearchMock.mockReset().mockResolvedValue({ currentPath: '', parentPath: '', entries: [] })
     useProjectFoldersStore.setState({ projects: {}, legacyClaimedBy: '/claimed' })
@@ -403,7 +424,11 @@ describe('WorkspacePanel', () => {
     useChatStore.setState(chatInitialState, true)
     useWorkspaceChatContextStore.setState(workspaceChatInitialState, true)
     await setSettingsState(settingsInitialState)
+    await Promise.allSettled(folderWrites)
     vi.restoreAllMocks()
+    if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+    await fs.rm(foldersConfigDir, { recursive: true, force: true })
   })
 
   it('stays hidden when the panel is closed', async () => {
@@ -741,7 +766,7 @@ describe('WorkspacePanel', () => {
   it('restores and renders an extra mounted folder alongside the current workspace tree', async () => {
     const sessionId = 'session-mounted-root'
     const root = 'G:/project-brain'
-    useProjectFoldersStore.getState().addMountedRoot('/repo', root)
+    await useProjectFoldersStore.getState().addMountedRoot('/repo', root)
     await setWorkspaceState((state) => ({
       ...state,
       panelBySession: {
@@ -766,7 +791,7 @@ describe('WorkspacePanel', () => {
     const sessionId = `attached-pin-${root}`
     const directory = `${root}/docs`
     const file = `${directory}/guide.md`
-    useProjectFoldersStore.getState().addMountedRoot('/repo', root)
+    await useProjectFoldersStore.getState().addMountedRoot('/repo', root)
     getMocks().getWorkspaceFileMock.mockResolvedValue({ state: 'ok', path: file, content: '# Attached guide', language: 'markdown', size: 16 })
     await setWorkspaceState((state) => ({ ...state,
       panelBySession: { [sessionId]: { isOpen: true, activeView: 'all', hasUserSelectedView: true } },
@@ -792,7 +817,7 @@ describe('WorkspacePanel', () => {
   it('shows a failed attached root registration without loading its tree', async () => {
     const sessionId = 'attached-registration-error'
     const root = '/fixtures/unavailable'
-    useProjectFoldersStore.getState().addMountedRoot('/repo', root)
+    await useProjectFoldersStore.getState().addMountedRoot('/repo', root)
     getMocks().registerWorkspaceRootMock.mockRejectedValueOnce(new Error('Fixture folder unavailable'))
     await setWorkspaceState((state) => ({ ...state, panelBySession: { [sessionId]: { isOpen: true, activeView: 'all', hasUserSelectedView: true } } }))
     const view = await renderPanel(sessionId)
@@ -823,7 +848,7 @@ describe('WorkspacePanel', () => {
   it('searches attached roots through the filesystem API and merges their matches with workspace results', async () => {
     const sessionId = 'attached-global-search'
     const root = '/fixtures/attached-search'
-    useProjectFoldersStore.getState().addMountedRoot('/repo', root)
+    await useProjectFoldersStore.getState().addMountedRoot('/repo', root)
     getMocks().searchWorkspaceMock.mockResolvedValue({ state: 'ok', query: 'guide', truncated: false, entries: [
       { name: 'guide-local.md', path: 'guide-local.md', isDirectory: false },
     ] })
@@ -841,6 +866,21 @@ describe('WorkspacePanel', () => {
     expect(filesystemSearchMock).toHaveBeenCalledWith('guide', root)
     expect(getMocks().searchWorkspaceMock).toHaveBeenCalledWith(sessionId, 'guide')
     expect(getMocks().registerWorkspaceRootMock).toHaveBeenCalledWith(sessionId, root)
+  })
+
+  it('reports a rejected folder pin instead of silently closing the menu', async () => {
+    const sessionId = 'rejected-folder-pin'
+    await setWorkspaceState((state) => ({ ...state,
+      panelBySession: { [sessionId]: { isOpen: true, activeView: 'all', hasUserSelectedView: true } },
+      treeBySessionPath: { [sessionId]: {
+        '': { state: 'ok', path: '', entries: [{ name: 'outside', path: '/outside', isDirectory: true }] },
+      } },
+    }))
+    const view = await renderPanel(sessionId)
+    fireEvent.contextMenu((await view.findByText('outside')).closest('button')!)
+    fireEvent.click(view.getByRole('menuitem', { name: 'Pin to top' }))
+    await waitFor(() => expect(useUIStore.getState().toasts.at(-1)).toMatchObject({ type: 'error', message: 'Pin to top: Error' }))
+    expect(view.queryByRole('region', { name: 'Pinned folders' })).toBeNull()
   })
 
   it('hides special directories, pins a folder at the top and retains preferences on remount', async () => {

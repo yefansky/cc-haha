@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { api, getApiContextRevision } from '@/api/client'
 
 export interface ProjectFolder {
   path: string
@@ -19,12 +20,12 @@ interface PersistedState {
   legacyClaimedBy?: string
 }
 interface ProjectFoldersStore extends PersistedState {
-  initializeProject: (projectPath: string) => boolean
-  addMountedRoot: (projectPath: string, path: string) => boolean
-  removeMountedRoot: (projectPath: string, path: string) => boolean
-  pinFolder: (projectPath: string, path: string) => boolean
-  unpinFolder: (projectPath: string, path: string) => boolean
-  setShowHiddenFolders: (projectPath: string, show: boolean) => boolean
+  initializeProject: (projectPath: string) => Promise<boolean>
+  addMountedRoot: (projectPath: string, path: string) => Promise<boolean>
+  removeMountedRoot: (projectPath: string, path: string) => Promise<boolean>
+  pinFolder: (projectPath: string, path: string) => Promise<boolean>
+  unpinFolder: (projectPath: string, path: string) => Promise<boolean>
+  setShowHiddenFolders: (projectPath: string, show: boolean) => Promise<boolean>
 }
 
 function normalizeAbsolutePath(value: string): string {
@@ -105,55 +106,49 @@ export function readProjectFoldersState(storage = defaultStorage()): PersistedSt
 
 export function createProjectFoldersStore(storage = defaultStorage()) {
   return create<ProjectFoldersStore>((set, get) => {
-    const save = (state: PersistedState) => {
-      set(state)
-      try { storage?.setItem(PROJECT_FOLDERS_STORAGE_KEY, JSON.stringify({ version: 1, projects: state.projects, legacyClaimedBy: state.legacyClaimedBy })) } catch { /* Continue with in-memory preferences. */ }
-    }
-    const update = (projectPath: string, change: (current: ProjectFolders, key: string) => ProjectFolders | null) => {
+    // Serialize requests in this renderer; the server applies operations to its latest state.
+    let queue: Promise<unknown> = Promise.resolve()
+    const initialized = new Set<string>()
+    const perform = (projectPath: string, action: string, extra: Record<string, unknown> = {}) => {
       const key = normalizeProjectFolderKey(projectPath)
-      if (!key) return false
-      const state = get()
-      const next = change(state.projects[key] ?? EMPTY_PROJECT_FOLDERS, key)
-      if (!next) return false
-      save({ version: 1, projects: { ...state.projects, [key]: next }, legacyClaimedBy: state.legacyClaimedBy })
-      return true
+      if (!key) return Promise.resolve(false)
+      const revision = getApiContextRevision()
+      const run = async () => {
+        if (revision !== getApiContextRevision()) return false
+        try {
+          const response = await api.post<{ projectFolders: Record<string, ProjectFolders> }>('/api/desktop-ui/preferences/project-folders', { projectPath, action, ...extra })
+          if (revision !== getApiContextRevision()) return false
+          if (JSON.stringify(get().projects) !== JSON.stringify(response.projectFolders)) set({ projects: response.projectFolders })
+          return true
+        } catch { return false }
+      }
+      const result = queue.then(run, run)
+      queue = result
+      return result
     }
+    const ensure = (projectPath: string) => initialized.has(`${getApiContextRevision()}:${normalizeProjectFolderKey(projectPath)}`)
+      ? Promise.resolve(true) : get().initializeProject(projectPath)
     return {
       ...readProjectFoldersState(storage),
       initializeProject: (projectPath) => {
         const key = normalizeProjectFolderKey(projectPath)
-        if (!key) return false
-        const state = get()
-        if (state.projects[key] && state.legacyClaimedBy) return false
+        if (!key) return Promise.resolve(false)
+        const state = readProjectFoldersState(storage)
+        const current = state.projects[key] ?? EMPTY_PROJECT_FOLDERS
         let legacy: ProjectFolder[] = []
         if (!state.legacyClaimedBy) {
-          try { legacy = readFolders(JSON.parse(storage?.getItem(LEGACY_STORAGE_KEY) ?? '[]')) } catch { /* Keep legacy data untouched for recovery. */ }
+          try { legacy = readFolders(JSON.parse(storage?.getItem(LEGACY_STORAGE_KEY) ?? '[]')) } catch { /* Preserve the source for recovery. */ }
         }
-        const current = state.projects[key] ?? EMPTY_PROJECT_FOLDERS
-        const mountedRoots = readFolders([...current.mountedRoots, ...legacy]).filter(root => normalizeProjectFolderKey(root.path) !== key)
-        save({ version: 1, projects: { ...state.projects, [key]: { ...current, mountedRoots } }, legacyClaimedBy: state.legacyClaimedBy ?? key })
-        return true
+        return perform(projectPath, 'initialize', { legacy: current, legacyRoots: legacy, claimLegacy: true }).then(ok => {
+          if (ok) initialized.add(`${getApiContextRevision()}:${key}`)
+          return ok
+        })
       },
-      addMountedRoot: (projectPath, input) => update(projectPath, (current, key) => {
-        const path = normalizeAbsolutePath(input)
-        if (!path || normalizeProjectFolderKey(path) === key || current.mountedRoots.some(root => normalizeProjectFolderKey(root.path) === normalizeProjectFolderKey(path))) return null
-        return { ...current, mountedRoots: [...current.mountedRoots, folder(path)] }
-      }),
-      removeMountedRoot: (projectPath, path) => update(projectPath, current => {
-        const mountedRoots = current.mountedRoots.filter(root => normalizeProjectFolderKey(root.path) !== normalizeProjectFolderKey(path))
-        if (mountedRoots.length === current.mountedRoots.length) return null
-        return { ...current, mountedRoots, pinnedFolders: current.pinnedFolders.filter(item => !inside(item.path, path)) }
-      }),
-      pinFolder: (projectPath, input) => update(projectPath, (current, key) => {
-        const path = normalizeAbsolutePath(input)
-        if (!path || (!inside(path, key) && !current.mountedRoots.some(root => inside(path, root.path))) || current.pinnedFolders.some(item => normalizeProjectFolderKey(item.path) === normalizeProjectFolderKey(path))) return null
-        return { ...current, pinnedFolders: [...current.pinnedFolders, folder(path)] }
-      }),
-      unpinFolder: (projectPath, path) => update(projectPath, current => {
-        const pinnedFolders = current.pinnedFolders.filter(item => normalizeProjectFolderKey(item.path) !== normalizeProjectFolderKey(path))
-        return pinnedFolders.length === current.pinnedFolders.length ? null : { ...current, pinnedFolders }
-      }),
-      setShowHiddenFolders: (projectPath, showHiddenFolders) => update(projectPath, current => ({ ...current, showHiddenFolders })),
+      addMountedRoot: (projectPath, path) => ensure(projectPath).then(ok => ok ? perform(projectPath, 'addMountedRoot', { path }) : false),
+      removeMountedRoot: (projectPath, path) => ensure(projectPath).then(ok => ok ? perform(projectPath, 'removeMountedRoot', { path }) : false),
+      pinFolder: (projectPath, path) => ensure(projectPath).then(ok => ok ? perform(projectPath, 'pinFolder', { path }) : false),
+      unpinFolder: (projectPath, path) => ensure(projectPath).then(ok => ok ? perform(projectPath, 'unpinFolder', { path }) : false),
+      setShowHiddenFolders: (projectPath, show) => ensure(projectPath).then(ok => ok ? perform(projectPath, 'setShowHiddenFolders', { show }) : false),
     }
   })
 }

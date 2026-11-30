@@ -70,6 +70,48 @@ describe('DesktopUiPreferencesService', () => {
     expect((await readDesktopUiFile()).sidebar).toMatchObject({ projectNames })
   })
 
+  test('migrates once, applies concurrent folder operations, and preserves unrelated preferences', async () => {
+    const service = new DesktopUiPreferencesService()
+    await service.updateProfilePreferences({ displayName: 'Tester' })
+    const first = await service.updateProjectFolders({ action: 'initialize', projectPath: 'C:/Project', legacy: { mountedRoots: [], pinnedFolders: [{ path: 'C:/Project/Private', label: 'Private' }], showHiddenFolders: false }, claimLegacy: true, legacyRoots: [{ path: 'D:/Docs', label: 'Docs' }] })
+    expect(first['c:/project'].pinnedFolders).toHaveLength(1)
+    expect(first['c:/project'].mountedRoots).toHaveLength(1)
+    await Promise.all([
+      service.updateProjectFolders({ action: 'unpinFolder', projectPath: 'C:/Project', path: 'C:/Project/Private' }),
+      service.updateProjectFolders({ action: 'addMountedRoot', projectPath: 'C:/Project', path: 'D:/Docs-old' }),
+    ])
+    const after = await service.updateProjectFolders({ action: 'initialize', projectPath: 'C:/Project', legacy: { pinnedFolders: [{ path: 'C:/Project/Private' }] }, claimLegacy: true, legacyRoots: [{ path: 'E:/Old' }] })
+    expect(after['c:/project'].pinnedFolders).toEqual([])
+    expect(after['c:/project'].mountedRoots.map(item => item.path)).toEqual(['D:/Docs', 'D:/Docs-old'])
+    await service.updateProjectFolders({ action: 'pinFolder', projectPath: 'C:/Project', path: 'D:/Docs/Sub' })
+    await service.updateProjectFolders({ action: 'pinFolder', projectPath: 'C:/Project', path: 'D:/Docs-old/Sub' })
+    const detached = await service.updateProjectFolders({ action: 'removeMountedRoot', projectPath: 'C:/Project', path: 'D:/Docs' })
+    expect(detached['c:/project'].pinnedFolders.map(item => item.path)).toEqual(['D:/Docs-old/Sub'])
+    await expect(service.updateProjectFolders({ action: 'pinFolder', projectPath: 'C:/Project', path: 'E:/Outside' })).rejects.toThrow()
+    expect((await service.readPreferences()).preferences.profile.displayName).toBe('Tester')
+  })
+
+  test('enforces path bounds, project isolation, UNC roots and one-time global migration', async () => {
+    const service = new DesktopUiPreferencesService()
+    const first = await service.updateProjectFolders({ action: 'initialize', projectPath: 'C:/First', claimLegacy: true, legacyRoots: [{ path: 'D:/Legacy', label: 'Legacy label' }] })
+    expect(first['c:/first']!.mountedRoots[0]!.label).toBe('Legacy label')
+    const second = await service.updateProjectFolders({ action: 'initialize', projectPath: 'C:/Second', claimLegacy: true, legacyRoots: [{ path: 'D:/Legacy' }] })
+    expect(second['c:/second']!.mountedRoots).toEqual([])
+    await service.updateProjectFolders({ action: 'addMountedRoot', projectPath: 'C:/First', path: '//Server/Share' })
+    await service.updateProjectFolders({ action: 'addMountedRoot', projectPath: 'c:/FIRST', path: '//server/share' })
+    const pinned = await service.updateProjectFolders({ action: 'pinFolder', projectPath: 'C:/First', path: '//server/share/Sub' })
+    expect(pinned['c:/first']!.mountedRoots).toHaveLength(2)
+    expect(pinned['c:/first']!.pinnedFolders).toEqual([{ path: '//server/share/Sub', label: 'Sub' }])
+    await expect(service.updateProjectFolders({ action: 'pinFolder', projectPath: 'C:/First', path: '//server/share-other/Sub' })).rejects.toThrow()
+    for (const invalid of ['relative', 'C:relative', '//server', 'D:/../../escape', 'D:/bad\u0000name']) {
+      await expect(service.updateProjectFolders({ action: 'addMountedRoot', projectPath: 'C:/First', path: invalid })).rejects.toThrow()
+    }
+    await expect(service.updateProjectFolders({ action: 'initialize', projectPath: '//server/share/../Other' })).rejects.toThrow()
+    const roots = await service.updateProjectFolders({ action: 'addMountedRoot', projectPath: 'C:/First', path: 'D:/' })
+    expect(roots['c:/first']!.mountedRoots.some(item => item.path === 'D:/')).toBe(true)
+    expect(roots['c:/second']!.mountedRoots).toEqual([])
+  })
+
   test('returns defaults when desktop-ui.json does not exist', async () => {
     const service = new DesktopUiPreferencesService()
 

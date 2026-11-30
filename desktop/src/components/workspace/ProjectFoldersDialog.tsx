@@ -6,17 +6,19 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { useTranslation } from '@/i18n'
+import { useUIStore } from '@/stores/uiStore'
 import { EMPTY_PROJECT_FOLDERS, normalizeProjectFolderKey, useProjectFoldersStore } from '@/stores/projectFoldersStore'
 
 export function ProjectFoldersDialog({ projectPath, onClose }: { projectPath: string; onClose: () => void }) {
   const t = useTranslation()
+  const addToast = useUIStore((state) => state.addToast)
   const pickerLabelId = useId()
   const project = useProjectFoldersStore((state) => state.projects[normalizeProjectFolderKey(projectPath)] ?? EMPTY_PROJECT_FOLDERS)
   const [query, setQuery] = useState('')
   const [selectedPath, setSelectedPath] = useState('')
 
   useEffect(() => {
-    useProjectFoldersStore.getState().initializeProject(projectPath)
+    void useProjectFoldersStore.getState().initializeProject(projectPath).then(ok => { if (!ok) addToast({ type: 'error', message: t('common.error') }) })
     setSelectedPath('')
     setQuery('')
   }, [projectPath])
@@ -39,8 +41,10 @@ export function ProjectFoldersDialog({ projectPath, onClose }: { projectPath: st
           <div className="flex flex-wrap items-center gap-2">
             <DirectoryPicker value={selectedPath} onChange={setSelectedPath} />
             <Button size="sm" disabled={!canAdd} onClick={() => {
-              useProjectFoldersStore.getState().addMountedRoot(projectPath, selectedPath)
-              setSelectedPath('')
+              void useProjectFoldersStore.getState().addMountedRoot(projectPath, selectedPath).then(ok => {
+                if (ok) setSelectedPath('')
+                else addToast({ type: 'error', message: t('common.error') })
+              })
             }}>
               <FolderPlus size={14} aria-hidden="true" />{t('workspace.addAttachedFolder')}
             </Button>
@@ -55,7 +59,7 @@ export function ProjectFoldersDialog({ projectPath, onClose }: { projectPath: st
                 <div className="break-all text-xs text-[var(--color-text-secondary)]">{folder.path}</div>
               </div>
               <IconButton icon={<X size={16} aria-hidden="true" />} label={t('workspace.removeAttachedFolder', { folder: folder.label })} hoverTone="danger"
-                onClick={() => useProjectFoldersStore.getState().removeMountedRoot(projectPath, folder.path)} />
+                onClick={() => { void useProjectFoldersStore.getState().removeMountedRoot(projectPath, folder.path).then(ok => { if (!ok) addToast({ type: 'error', message: t('common.error') }) }) }} />
             </li>
           ))}
         </ul>

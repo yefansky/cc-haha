@@ -262,6 +262,61 @@ function normalizeDesktopUiPreferences(value: unknown): DesktopUiPreferences | n
   }
 }
 
+type ProjectFolder = { path: string; label: string }
+type ProjectFolders = { mountedRoots: ProjectFolder[]; pinnedFolders: ProjectFolder[]; showHiddenFolders: boolean }
+const EMPTY_PROJECT_FOLDERS: ProjectFolders = { mountedRoots: [], pinnedFolders: [], showHiddenFolders: false }
+function normalizeAbsolutePath(value: string): string {
+  if (typeof value !== 'string' || /[\u0000-\u001f]/.test(value)) return ''
+  const path = value.trim().replace(/\\/g, '/')
+  const drive = /^[A-Za-z]:\//.test(path)
+  const unc = path.startsWith('//')
+  if (!drive && !path.startsWith('/')) return ''
+  const parts = path.slice(drive ? 3 : unc ? 2 : 1).split('/').filter(Boolean)
+  const minimum = unc ? 2 : 0
+  if (unc && (parts.length < 2 || parts.slice(0, 2).some(part => part === '.' || part === '..' || part.includes(':')))) return ''
+  const resolved: string[] = []
+  for (const part of parts) {
+    if (part === '.') continue
+    if (part === '..') {
+      if (resolved.length <= minimum) return ''
+      resolved.pop()
+    } else {
+      if ((drive || unc) && /[:*?"<>|]/.test(part)) return ''
+      resolved.push(part)
+    }
+  }
+  return `${drive ? path.slice(0, 3) : unc ? '//' : '/'}${resolved.join('/')}`
+}
+
+function normalizeProjectFolderKey(path: string): string {
+  const normalized = normalizeAbsolutePath(path)
+  return /^[A-Za-z]:\//.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized
+}
+
+function folder(path: string): ProjectFolder {
+  return { path, label: path.split('/').filter(Boolean).at(-1) ?? path }
+}
+
+function inside(path: string, root: string): boolean {
+  const key = normalizeProjectFolderKey(path)
+  const rootKey = normalizeProjectFolderKey(root)
+  return !!key && !!rootKey && (key === rootKey || key.startsWith(`${rootKey.replace(/\/$/, '')}/`))
+}
+
+function readFolders(value: unknown): ProjectFolder[] {
+  if (!Array.isArray(value)) return []
+  const result: ProjectFolder[] = []
+  for (const entry of value) {
+    const path = normalizeAbsolutePath(typeof entry === 'string' ? entry : entry?.path)
+    if (path && !result.some(item => normalizeProjectFolderKey(item.path) === normalizeProjectFolderKey(path))) {
+      const label = typeof entry?.label === 'string' ? entry.label.trim() : ''
+      result.push({ path, label: label || folder(path).label })
+    }
+  }
+  return result
+}
+
+
 function errnoCode(error: unknown): string | undefined {
   return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
     ? error.code
@@ -353,6 +408,46 @@ export class DesktopUiPreferencesService {
       preferences,
       exists: existedBeforeRead && existsAfterRead,
     }
+  }
+
+  async updateProjectFolders(body: Record<string, unknown>): Promise<Record<string, ProjectFolders>> {
+    const key = normalizeProjectFolderKey(typeof body.projectPath === 'string' ? body.projectPath : '')
+    if (!key) throw ApiError.badRequest('Invalid project path')
+    const action = body.action
+    const valid = ['initialize', 'addMountedRoot', 'removeMountedRoot', 'pinFolder', 'unpinFolder', 'setShowHiddenFolders']
+    if (typeof action !== 'string' || !valid.includes(action)) throw ApiError.badRequest('Invalid folder action')
+    return this.withWriteLock(this.getPreferencesPath(), async () => {
+      const { preferences } = await this.readPreferences()
+      const old = preferences.projectFolders
+      const projects = old && typeof old === 'object' && !Array.isArray(old) ? { ...old as Record<string, ProjectFolders> } : {}
+      const existing = projects[key]
+      const legacy = body.legacy && typeof body.legacy === 'object' && !Array.isArray(body.legacy) ? body.legacy as Partial<ProjectFolders> : {}
+      const source = existing ?? (action === 'initialize' ? legacy : EMPTY_PROJECT_FOLDERS)
+      const claimLegacy = action === 'initialize' && !preferences.projectFoldersLegacyClaimedBy && body.claimLegacy === true
+      const mountedRoots = readFolders([...readFolders(source.mountedRoots), ...(claimLegacy && !existing ? readFolders(body.legacyRoots) : [])]).filter(item => normalizeProjectFolderKey(item.path) !== key)
+      let current: ProjectFolders = {
+        mountedRoots,
+        pinnedFolders: readFolders(source.pinnedFolders).filter(item => inside(item.path, key) || mountedRoots.some(root => inside(item.path, root.path))),
+        showHiddenFolders: source.showHiddenFolders === true,
+      }
+      const itemPath = typeof body.path === 'string' ? normalizeAbsolutePath(body.path) : ''
+      const itemKey = normalizeProjectFolderKey(itemPath)
+      if (!['initialize', 'setShowHiddenFolders'].includes(action) && !itemKey) throw ApiError.badRequest('Invalid folder path')
+      if (action === 'addMountedRoot' && itemKey !== key && !current.mountedRoots.some(root => normalizeProjectFolderKey(root.path) === itemKey)) current = { ...current, mountedRoots: [...current.mountedRoots, folder(itemPath)] }
+      if (action === 'removeMountedRoot') current = { ...current, mountedRoots: current.mountedRoots.filter(root => normalizeProjectFolderKey(root.path) !== itemKey), pinnedFolders: current.pinnedFolders.filter(item => !inside(item.path, itemPath)) }
+      if (action === 'pinFolder') {
+        if (!inside(itemPath, key) && !current.mountedRoots.some(root => inside(itemPath, root.path))) throw ApiError.badRequest('Folder is outside the project roots')
+        if (!current.pinnedFolders.some(item => normalizeProjectFolderKey(item.path) === itemKey)) current = { ...current, pinnedFolders: [...current.pinnedFolders, folder(itemPath)] }
+      }
+      if (action === 'unpinFolder') current = { ...current, pinnedFolders: current.pinnedFolders.filter(item => normalizeProjectFolderKey(item.path) !== itemKey) }
+      if (action === 'setShowHiddenFolders') {
+        if (typeof body.show !== 'boolean') throw ApiError.badRequest('Invalid visibility')
+        current = { ...current, showHiddenFolders: body.show }
+      }
+      projects[key] = current
+      await this.writePreferences({ ...preferences, projectFolders: projects, ...(claimLegacy ? { projectFoldersLegacyClaimedBy: key } : {}) })
+      return projects
+    })
   }
 
   async updateSidebarPreferences(sidebar: unknown): Promise<DesktopUiPreferences> {
