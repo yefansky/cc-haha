@@ -1,3 +1,4 @@
+import { isRetryableUpstreamStreamError } from './upstreamError.js'
 /**
  * Streaming SSE transformation: OpenAI Chat Completions → Anthropic Messages
  *
@@ -113,6 +114,7 @@ export function openaiChatStreamToAnthropic(
     async start(controller) {
       let errored = false
       let upstreamReadFailed = false
+      let transientUpstreamError = false
 
       try {
         while (!cancelled) {
@@ -150,7 +152,11 @@ export function openaiChatStreamToAnthropic(
             }
 
             if (options.strictStream) {
-              if ('error' in chunk || doneSeen) throw new Error('Upstream Chat stream failed')
+              if ('error' in chunk) {
+                transientUpstreamError = isRetryableUpstreamStreamError(chunk)
+                throw new Error('Upstream Chat stream failed')
+              }
+              if (doneSeen) throw new Error('Upstream Chat stream failed')
               for (const choice of chunk.choices ?? []) {
                 if (choicesFinished.has(choice.index) && Object.values(choice.delta ?? {}).some(value => value !== undefined && value !== null && value !== '')) throw new Error('Chat data arrived after choice completed')
                 choicesSeen.add(choice.index)
@@ -170,9 +176,9 @@ export function openaiChatStreamToAnthropic(
         errored = true
         if (options.strictStream) {
           controller.enqueue(encoder.encode(formatSse('error', {
-            // Only upstream read failures are transient. Malformed model output
-            // must remain non-retryable, rather than repeatedly replaying a bad turn.
-            type: 'error', error: { type: upstreamReadFailed ? 'api_error' : 'invalid_request_error', message: 'Provider response was interrupted or invalid. Please retry the turn.' },
+            // Retry known transient upstream failures; malformed output and
+            // unknown or permission errors remain non-retryable.
+            type: 'error', error: { type: upstreamReadFailed || transientUpstreamError ? 'api_error' : 'invalid_request_error', message: 'Provider response was interrupted or invalid. Please retry the turn.' },
           })))
           controller.close()
         } else controller.error(err)

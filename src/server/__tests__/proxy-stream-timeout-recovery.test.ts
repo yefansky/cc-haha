@@ -50,3 +50,47 @@ test.each(transforms)('$name malformed protocol remains non-retryable invalid_re
   expect(text).toContain('"type":"invalid_request_error"')
   expect(text).not.toContain('"type":"api_error"')
 })
+
+for (const { name, transform } of transforms) {
+  test.each([
+    { type: 'upstream_error', retryable: true },
+    { type: 'permission_error', retryable: false },
+    { type: 'invalid_request_error', retryable: false },
+    { type: 'unknown_error', retryable: false },
+  ])(`${name} classifies explicit $type stream errors`, async ({ type, retryable }) => {
+    const payload = JSON.stringify({ error: { type, message: 'remote-private-sentinel' } })
+    const data = `event: error\ndata: ${payload}\n\n`
+    const client = new Anthropic({ apiKey: 'synthetic-only', maxRetries: 0,
+      fetch: async () => new Response(transform(new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new TextEncoder().encode(data)); controller.close() },
+      }), 'synthetic', { strictStream: true }), { headers: { 'Content-Type': 'text/event-stream' } }),
+    })
+    let failure: unknown
+    try {
+      const result = await client.messages.create({ model: 'synthetic', max_tokens: 1, stream: true, messages: [] })
+      for await (const _event of result) { /* real SDK parser */ }
+    } catch (error) { failure = error }
+    expect(failure).toBeDefined()
+    expect(isRetryableStreamError(failure)).toBe(retryable)
+    expect(String(failure)).not.toContain('remote-private-sentinel')
+  })
+}
+
+test('Responses cancelled event is never reclassified as a transient error', async () => {
+  const data = 'event: response.cancelled\ndata: {"response":{"error":{"type":"upstream_error"}}}\n\n'
+  const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(data)); controller.close() } })
+  const text = await new Response(openaiResponsesStreamToAnthropic(body, 'synthetic', { strictStream: true })).text()
+  expect(text).toContain('invalid_request_error')
+  expect(text).not.toContain('"type":"api_error"')
+})
+
+test.each([
+  { type: 'upstream_error', expected: 'api_error' },
+  { type: 'permission_error', expected: 'invalid_request_error' },
+])('Responses failed event retains classification for $type', async ({ type, expected }) => {
+  const data = `event: response.failed\ndata: ${JSON.stringify({ response: { error: { type, message: 'remote-private-sentinel' } } })}\n\n`
+  const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(data)); controller.close() } })
+  const text = await new Response(openaiResponsesStreamToAnthropic(body, 'synthetic', { strictStream: true })).text()
+  expect(text).toContain(`"type":"${expected}"`)
+  expect(text).not.toContain('remote-private-sentinel')
+})

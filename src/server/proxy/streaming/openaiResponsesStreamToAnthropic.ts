@@ -1,3 +1,4 @@
+import { isRetryableUpstreamStreamError } from './upstreamError.js'
 /**
  * Streaming SSE transformation: OpenAI Responses API → Anthropic Messages
  * Derived from cc-switch (https://github.com/farion1231/cc-switch)
@@ -209,7 +210,7 @@ export function openaiResponsesStreamToAnthropic(
 }
 
 function strictProtocolError(upstreamReadFailed = false) {
-  // Preserve retryability for transport/idle-timeout failures only. Protocol
+  // Preserve retryability for known transient upstream failures. Protocol
   // violations stay non-retryable; neither case may look like successful EOF.
   return { type: 'error', error: { type: upstreamReadFailed ? 'api_error' : 'invalid_request_error', message: 'Provider response was interrupted or invalid. Please retry the turn.' } }
 }
@@ -458,7 +459,9 @@ function processEvent(
     case 'error': {
       if (!(options.strictStream ?? options.openAICodexOAuth)) break
       state.terminalSeen = true
-      const streamError = options.strictStream ? strictProtocolError().error : readStreamError(event, data)
+      const streamError = options.strictStream
+        ? strictProtocolError(event !== 'response.cancelled' && isRetryableUpstreamStreamError(data)).error
+        : readStreamError(event, data)
       controller.enqueue(encoder.encode(formatSse('error', {
         type: 'error',
         error: streamError,
