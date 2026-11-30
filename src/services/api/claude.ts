@@ -186,7 +186,6 @@ import { isMcpInstructionsDeltaEnabled } from "src/utils/mcpInstructionsDelta.js
 import { calculateUSDCost } from "src/utils/modelCost.js";
 import { isOpenAIResponsesModel } from "src/services/openaiAuth/models.js";
 import {
-  canRetryOpenAICodexStreamWithBufferedContent,
   resolveOpenAICodexFirstTokenTimeoutMs,
 } from "src/services/openaiAuth/streamPolicy.js";
 import { endQueryProfile, queryCheckpoint } from "src/utils/queryProfiler.js";
@@ -222,7 +221,7 @@ import {
   startSessionActivity,
   stopSessionActivity,
 } from "../../utils/sessionActivity.js";
-import { shouldTriggerNonStreamingFallbackForEmptyStream } from "./streamFallback.js";
+import { shouldRetryInterruptedStream, shouldTriggerNonStreamingFallbackForEmptyStream } from "./streamFallback.js";
 import { StreamAssistantCommitBuffer } from "./streamAssistantCommitBuffer.js";
 import {
   StreamWatchdogTimeoutError,
@@ -2616,6 +2615,38 @@ async function* queryModel(
           );
       }
 
+      // Some HTTP hosts turn an upstream stream failure into a clean EOF. A
+      // started message with no stop reason is incomplete even when the SDK
+      // reports no transport error. Retry only before any tool side effect.
+      const streamSnapshot = streamWatchdogState.snapshot();
+      if (
+        shouldRetryInterruptedStream({
+          hasMessageStart: partialMessage !== undefined,
+          stopReason,
+          messageStopReceived: streamSnapshot.messageStopReceived,
+          serverToolUseStarted: streamSnapshot.serverToolUseStarted,
+          localToolUseCompleted: streamSnapshot.localToolUseCompleted,
+          crossedSideEffectBoundary: assistantCommitBuffer.hasCrossedSideEffectBoundary(),
+          signalAborted: signal.aborted,
+        })
+      ) {
+        throw new RetriableStreamError(
+          new Error("Provider stream ended before the response completed"),
+          assistantCommitBuffer.flush(),
+        );
+      }
+
+      // Do not accept a truncated response as success after a tool side effect,
+      // and do not replay it through the non-streaming fallback either.
+      if (
+        partialMessage !== undefined && stopReason === null &&
+        !streamSnapshot.messageStopReceived && !signal.aborted &&
+        (streamSnapshot.serverToolUseStarted || streamSnapshot.localToolUseCompleted ||
+          assistantCommitBuffer.hasCrossedSideEffectBoundary())
+      ) {
+        throw new Error("Provider stream ended after tool activity before the response completed");
+      }
+
       // Detect when the stream completed without producing any assistant messages.
       // This covers two proxy failure modes:
       // 1. No events at all (!partialMessage): proxy returned 200 with non-SSE body
@@ -2735,6 +2766,10 @@ async function* queryModel(
         });
       }
 
+      if (streamingError instanceof RetriableStreamError) {
+        throw streamingError;
+      }
+
       if (streamingError instanceof APIUserAbortError) {
         // Check if the abort signal was triggered by the user (ESC key)
         // If the signal is aborted, it's a user-initiated abort
@@ -2797,7 +2832,8 @@ async function* queryModel(
         shouldRetryStreamAfterTransportDisconnect({
           error: streamingError,
           hasCrossedSideEffectBoundary:
-            assistantCommitBuffer.hasCrossedSideEffectBoundary(),
+            assistantCommitBuffer.hasCrossedSideEffectBoundary() ||
+            streamWatchdogState.snapshot().serverToolUseStarted,
           streamIdleAborted,
           signalAborted: signal.aborted,
         })
@@ -2819,11 +2855,8 @@ async function* queryModel(
       }
 
       if (
-        (newMessages.length === 0 ||
-          canRetryOpenAICodexStreamWithBufferedContent(
-            streamResponse as Response | undefined,
-            assistantCommitBuffer.hasCrossedSideEffectBoundary(),
-          )) &&
+        !assistantCommitBuffer.hasCrossedSideEffectBoundary() &&
+        !streamWatchdogState.snapshot().serverToolUseStarted &&
         !streamIdleAborted &&
         !signal.aborted &&
         isRetryableStreamError(streamingError)
@@ -2835,6 +2868,15 @@ async function* queryModel(
           { level: "warn" },
         );
         throw new RetriableStreamError(streamingError, assistantCommitBuffer.flush());
+      }
+
+      // The legacy non-streaming fallback also replays the full request. Once
+      // any tool side effect may have happened, surface the error instead.
+      if (
+        assistantCommitBuffer.hasCrossedSideEffectBoundary() ||
+        streamWatchdogState.snapshot().serverToolUseStarted
+      ) {
+        throw streamingError;
       }
 
       // When the flag is enabled, skip the non-streaming fallback and let the
