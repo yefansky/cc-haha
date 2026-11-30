@@ -13,16 +13,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'desktop\package.json'))) 
   throw "Claude Code Haha repository was not found at: $repoRoot"
 }
 $bunCommand = Get-Command bun -ErrorAction SilentlyContinue
-if (-not $bunCommand) {
-  throw 'Bun was not found. Install Bun before launching the source desktop app.'
-}
-$bunExe = if ($bunCommand.CommandType -eq 'Application') {
+$bunExe = if ($bunCommand -and $bunCommand.CommandType -eq 'Application') {
   $bunCommand.Source
 } else {
-  Join-Path $env:APPDATA 'npm\node_modules\bun\bin\bun.exe'
+  @(
+    (Join-Path $env:APPDATA 'npm\node_modules\bun\bin\bun.exe'),
+    (Join-Path $env:USERPROFILE '.bun\bin\bun.exe')
+  ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
-if (-not (Test-Path -LiteralPath $bunExe)) {
-  throw "A runnable bun.exe was not found. Install Bun or add it to PATH: $bunExe"
+if (-not $bunExe -or -not (Test-Path -LiteralPath $bunExe -PathType Leaf)) {
+  throw 'Bun was not found. Install Bun or add bun.exe to PATH before launching the source desktop app.'
 }
 # electron-dev.ts starts nested `bun` processes, which cannot resolve an npm
 # PowerShell shim. Put the real executable directory on PATH for those children.

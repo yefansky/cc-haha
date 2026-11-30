@@ -141,7 +141,7 @@ def build(target: str, output_dir: Path) -> Path:
         python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         bootstrap_pip(python, work, env)
         subprocess.run([str(python), "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
-                        "--require-hashes", "--only-binary=:all:", "-r", str(ROOT / "requirements-build.txt")], check=True, env=env, cwd=work)
+                        "--no-cache-dir", "--disable-pip-version-check", "--require-hashes", "--only-binary=:all:", "-r", str(ROOT / "requirements-build.txt")], check=True, env=env, cwd=work)
         subprocess.run([str(python), "-m", "pip", "check"], check=True, env=env, cwd=work)
         subprocess.run([str(python), "-I", "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
                         "--name", "cc-haha-tunnel", "--paths", str(ROOT / "src"),

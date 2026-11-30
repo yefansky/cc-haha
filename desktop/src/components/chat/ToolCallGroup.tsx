@@ -81,6 +81,7 @@ type Props = {
   agentTaskNotifications: Record<string, AgentTaskNotification>
   agentTaskStatuses?: Record<string, BackgroundAgentTask['status']>
   showOpenRun?: boolean
+  mobileActivityDetails?: boolean
   /** When true, the last tool is still executing. */
   isStreaming?: boolean
 }
@@ -173,6 +174,7 @@ function ToolCallGroupBody({
   agentTaskStatuses,
   showOpenRun = true,
   isStreaming,
+  mobileActivityDetails = false,
 }: Props) {
   const memoryActivity = getMemoryToolActivity(toolCalls, resultMap)
   if (memoryActivity) {
@@ -197,6 +199,7 @@ function ToolCallGroupBody({
             agentTaskStatuses={agentTaskStatuses}
             showOpenRun={showOpenRun}
             isStreaming={isStreaming}
+            mobileActivityDetails={mobileActivityDetails}
           />
         ) : null}
       </div>
@@ -213,6 +216,7 @@ function ToolCallGroupBody({
       agentTaskStatuses={agentTaskStatuses}
       showOpenRun={showOpenRun}
       isStreaming={isStreaming}
+      mobileActivityDetails={mobileActivityDetails}
     />
   )
 }
@@ -226,6 +230,7 @@ function ToolCallGroupContent({
   agentTaskStatuses,
   showOpenRun = true,
   isStreaming,
+  mobileActivityDetails = false,
 }: Props) {
   const hasImageGeneration = toolCalls.some((toolCall) => isImageGenerationToolName(toolCall.toolName))
   if (hasImageGeneration && !toolCalls.every((toolCall) => isImageGenerationToolName(toolCall.toolName))) {
@@ -276,6 +281,7 @@ function ToolCallGroupContent({
             agentTaskStatuses={agentTaskStatuses}
             showOpenRun={showOpenRun}
             isStreaming={isStreaming}
+            mobileActivityDetails={mobileActivityDetails}
           />
         ))}
       </div>
@@ -313,6 +319,8 @@ function ToolCallGroupContent({
         toolCall={tc}
         resultMap={resultMap}
         childToolCallsByParent={childToolCallsByParent}
+        compact={mobileActivityDetails}
+        hideDecorativeIcon={mobileActivityDetails}
       />
     )
   }
@@ -770,11 +778,13 @@ function ToolCallTree({
   resultMap,
   childToolCallsByParent,
   compact = false,
+  hideDecorativeIcon = false,
 }: {
   toolCall: ToolCall
   resultMap: Map<string, ToolResult>
   childToolCallsByParent: Map<string, ToolCall[]>
   compact?: boolean
+  hideDecorativeIcon?: boolean
 }) {
   const result = resultMap.get(toolCall.toolUseId)
   const childToolCalls = childToolCallsByParent.get(toolCall.toolUseId) ?? []
@@ -787,6 +797,7 @@ function ToolCallTree({
         input={toolCall.input}
         result={result ? { content: result.content, isError: result.isError } : null}
         compact={compact}
+        hideDecorativeIcon={hideDecorativeIcon}
         isPending={toolCall.isPending}
         status={toolCall.status}
         partialInput={toolCall.partialInput}
@@ -802,6 +813,7 @@ function ToolCallTree({
                 resultMap={resultMap}
                 childToolCallsByParent={childToolCallsByParent}
                 compact
+                hideDecorativeIcon={hideDecorativeIcon}
               />
             ))}
           </div>

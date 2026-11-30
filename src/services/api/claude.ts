@@ -1391,6 +1391,7 @@ async function* queryModel(
     normalizeMessagesForAPI(messages, filteredTools),
     options.model,
     normalizeModelStringForAPI,
+    { preserveReasoning: /(^|[/:_-])gemini(?:[/:_-]|$)/i.test(options.model) },
   );
   queryCheckpoint("query_message_normalization_end");
 

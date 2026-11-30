@@ -32,6 +32,17 @@ test('same model and unknown source keep reasoning, including normalized aliases
   expect(prepareHistoryForModel([old], 'other', x => x)[0]).toBe(old)
 })
 
+test('Gemini history keeps thought data across a model switch for signature-based tool calling', () => {
+  const old = createAssistantMessage({ content: [
+    { type: 'thinking', thinking: 'signed thought', signature: 'gemini-signature' },
+    { type: 'tool_use', id: 'call-1', name: 'Read', input: {} },
+  ] })
+  old.message.model = 'gemini-2.5-flash'
+  const prepared = prepareHistoryForModel([old], 'gemini-3-flash', x => x)
+  expect(prepared[0]).toBe(old)
+  expect(JSON.stringify(prepared)).toContain('gemini-signature')
+})
+
 test('foreign thinking-only fragments preserve the turn boundary', () => {
   const old = createAssistantMessage({ content: [{ type: 'thinking', thinking: 'x', signature: 'sig' }] })
   old.message.model = 'old'

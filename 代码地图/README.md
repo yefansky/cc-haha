@@ -4,6 +4,10 @@
 
 **核验快照：2026-09-09；分支 `main`；HEAD `eeca4362acd4d10e4f21e30678bd914ed216c89d`，包含当时尚未提交的工作区实现。** 这不是某个发行版本的能力保证。源码证据的内容哈希在 [snapshot.json](snapshot.json)，变化检测见下文。
 
+## 本机维护入口（2026-11-26）
+
+叶帆日用的源码版是 `G:/private_brain/实验室/cc-haha`，个人 fork 为 `yefansky/cc-haha`（Git remote `fork`），`origin` 是上游。维护本机源码版时先核对实际路径、工作区已有修改和运行中的 sidecar；源码变化不自动进入已编译运行进程。私人大脑任务及功能依赖入口：`G:/private_brain/私人文件夹/mission/2026-10-23-cc-haha-maintenance/INDEX.md`。
+
 ## 先记住五件事
 
 1. 桌面主线是 Electron → 本地 Server → 会话 CLI → `QueryEngine` → `query()`；相似名字的 `agentSdkTypes.query`、`sessionManager` 里有占位实现，不能用文件名猜入口。

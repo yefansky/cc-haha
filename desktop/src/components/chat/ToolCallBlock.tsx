@@ -1,5 +1,4 @@
 import { memo, useContext, useMemo, useState } from 'react'
-import { Button } from '@/components/ui/Button'
 import { useWorkspacePanelStore } from '@/stores/workspacePanelStore'
 import { ToolCallSessionContext } from './toolCallSessionContext'
 import { CircleStop, LoaderCircle } from 'lucide-react'
@@ -28,6 +27,7 @@ type Props = {
   result?: { content: unknown; isError: boolean } | null
   agentTaskNotification?: AgentTaskNotification
   compact?: boolean
+  hideDecorativeIcon?: boolean
   isPending?: boolean
   status?: 'stopped'
   partialInput?: string
@@ -124,7 +124,7 @@ type ContentStats = {
   windowed?: boolean
 }
 
-export const ToolCallBlock = memo(function ToolCallBlock({ sessionId, toolName, originId, input, result, compact = false, isPending = false, status, partialInput, defaultExpanded = false, durationMs }: Props) {
+export const ToolCallBlock = memo(function ToolCallBlock({ sessionId, toolName, originId, input, result, compact = false, hideDecorativeIcon = false, isPending = false, status, partialInput, defaultExpanded = false, durationMs }: Props) {
   const contextSessionId = useContext(ToolCallSessionContext)
   const owningSessionId = sessionId ?? contextSessionId
   const isExitPlanTool = isExitPlanModeTool(toolName)
@@ -210,6 +210,36 @@ export const ToolCallBlock = memo(function ToolCallBlock({ sessionId, toolName, 
     )
   }
 
+  // The mobile activity list exposes ordinary tool details without nested cards.
+  if (hideDecorativeIcon) {
+    const inputText = isPending && partialInput ? partialInput : Object.keys(obj).length ? JSON.stringify(obj, null, 2) : ''
+    const structured = !!result && typeof result.content !== 'string' && (!Array.isArray(result.content) || result.content.some((part) => typeof part !== 'string' && (typeof part !== 'object' || part === null || ((part as { type?: unknown }).type !== undefined && (part as { type?: unknown }).type !== 'text') || typeof (part as { text?: unknown }).text !== 'string')))
+    const outputText = result ? (structured ? JSON.stringify(result.content, null, 2) : extractTextContent(result.content)) : null
+    const running = !result && status !== 'stopped'
+    const hasDiff = (toolName === 'Edit' && typeof obj.old_string === 'string' && typeof obj.new_string === 'string') || (toolName === 'Write' && typeof obj.content === 'string')
+    return (
+      <div data-testid="mobile-plain-tool" className="border-b border-[var(--color-border)] py-1 text-[12px] text-[var(--color-text-secondary)]">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)} className="flex min-h-9 min-w-0 items-center gap-1 text-left">
+            <span aria-hidden="true">{expanded ? '▾' : '▸'}</span><strong className="shrink-0 text-[var(--color-text-primary)]">{toolName}</strong>
+            {!filePath && summary && <span className="min-w-0 max-w-[12rem] truncate text-[var(--color-text-tertiary)]">{summary}</span>}
+          </button>
+          {running && <span>{t('toolGroup.mobileRunning')}</span>}
+          {status === 'stopped' && !result && <span>{t('tool.stopped')}</span>}
+          {result?.isError && <span className="text-[var(--color-error)]">{t('tool.errorOutput')}</span>}
+          {durationSummary && <span>{durationSummary}</span>}
+          {toolName === 'Read' && filePath && owningSessionId ? <a href="#" className="min-w-0 break-all underline" onClick={(event) => { event.preventDefault(); event.stopPropagation(); void useWorkspacePanelStore.getState().openPreview(owningSessionId, filePath, 'file', undefined, typeof obj.offset === 'number' && obj.offset > 0 ? { line: obj.offset } : undefined) }}>{filePath}</a> : filePath ? <span className="min-w-0 break-all">{filePath}</span> : null}
+        </div>
+        {expanded && <>
+          {inputText && <div className="py-1"><div className="flex items-center justify-between"><span>{t('tool.toolInput')}</span><CopyButton text={inputText} /></div><pre className="whitespace-pre-wrap break-words font-mono">{inputText}</pre></div>}
+          {structured && <p className="py-1 text-[var(--color-text-tertiary)]">{t('toolGroup.mobileStructuredRaw')}</p>}
+          {outputText && <div className="py-1"><div className="flex items-center justify-between"><span>{result?.isError ? t('tool.errorOutput') : t('tool.toolOutput')}</span><CopyButton text={outputText} /></div><pre className={`whitespace-pre-wrap break-words font-mono ${result?.isError ? 'text-[var(--color-error)]' : ''}`}>{outputText}</pre><InlineImageGallery text={result ? extractTextContent(result.content) ?? '' : ''} /></div>}
+          {hasDiff && <details><summary className="cursor-pointer underline">{t('toolGroup.mobileDiff')}</summary>{preview}</details>}
+        </>}
+      </div>
+    )
+  }
+
   return (
     <div className={`overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] ${
       compact ? 'mb-0' : 'mb-2'
@@ -224,26 +254,20 @@ export const ToolCallBlock = memo(function ToolCallBlock({ sessionId, toolName, 
           }
         }}
         className={`flex min-w-0 flex-1 items-center text-left transition-colors hover:bg-[var(--color-surface-hover)] ${
-          compact ? 'gap-[11px] px-3.5 py-2.5' : 'gap-3 px-4 py-3'
+          hideDecorativeIcon ? 'gap-2 px-2 py-1.5' : compact ? 'gap-[11px] px-3.5 py-2.5' : 'gap-3 px-3 py-2'
         }`}
       >
-        {compact ? (
-          <span className="material-symbols-outlined shrink-0 text-[16px] text-[var(--color-text-secondary)]">{icon}</span>
-        ) : (
-          /* The ink square is the design's tool badge: solid `--t1` with the page
-             ground as its glyph color, which is exactly the primary-button pair. */
-          <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-[var(--color-btn-primary-bg)] text-[var(--color-btn-primary-fg)]">
-            <span className="material-symbols-outlined text-[16px]">{icon}</span>
-          </span>
-        )}
+        {compact && !hideDecorativeIcon ? (
+          <span aria-hidden="true" className="material-symbols-outlined shrink-0 text-[16px] text-[var(--color-text-secondary)]">{icon}</span>
+        ) : null}
         <span className={`shrink-0 font-bold text-[var(--color-text-primary)] ${compact ? 'text-[13px]' : 'text-[14px]'}`}>
           {toolName}
         </span>
-        {filePath ? (
+        {filePath && !(toolName === 'Read' && owningSessionId) ? (
           <span className={`min-w-0 flex-1 truncate font-mono text-[var(--color-text-secondary)] ${compact ? 'text-[12.5px]' : 'text-[13px]'}`}>
             {filePath.split('/').pop()}
           </span>
-        ) : summary ? (
+        ) : !filePath && summary ? (
           <span className={`min-w-0 flex-1 truncate font-mono text-[var(--color-text-secondary)] ${compact ? 'text-[12.5px]' : 'text-[13px]'}`}>
             {summary}
           </span>
@@ -306,14 +330,16 @@ export const ToolCallBlock = memo(function ToolCallBlock({ sessionId, toolName, 
         )}
       </button>
       {toolName === 'Read' && filePath && owningSessionId && (
-        <Button size="sm" variant="secondary" className="m-2 shrink-0" onClick={() => {
+        <a href="#" className="min-w-0 break-all px-3 pb-2 font-mono text-[12px] text-[var(--color-text-secondary)] underline" onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
           void useWorkspacePanelStore.getState().openPreview(
             owningSessionId, filePath, 'file', undefined,
             typeof obj.offset === 'number' && obj.offset > 0 ? { line: obj.offset } : undefined,
           )
         }}>
-          {t('tool.openCurrentFile')}
-        </Button>
+          {filePath}
+        </a>
       )}
       </div>
 
@@ -506,7 +532,7 @@ function renderPreview(
     // success and error bodies render here, so getVisibleResultText suppresses
     // the generic result box for shell tools to avoid a second copy.
     return (
-      <TerminalChrome title={typeof obj.description === 'string' ? obj.description : filePath}>
+      <TerminalChrome title={typeof obj.description === 'string' && obj.description.trim() ? obj.description : typeof obj.file_path === 'string' && obj.file_path.trim() ? obj.file_path : undefined}>
         <div className="px-3 py-2.5 font-mono text-[11px] leading-[1.3] text-[var(--color-terminal-fg)]">
           <span className="text-[var(--color-terminal-accent)]">$</span> {shellCommand}
         </div>
@@ -755,26 +781,12 @@ function renderResultOutput(
   return (
     <>
       <InlineImageGallery text={text} />
-      <div className={`overflow-hidden rounded-[var(--radius-lg)] border ${
-        result.isError
-          ? 'border-[var(--color-error)] bg-[var(--color-error-container)]'
-          : 'border-[var(--color-border)] bg-[var(--color-surface)]'
-      }`}>
-        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-3 py-2 text-[10px] uppercase tracking-[0.18em] text-[var(--color-outline)]">
-          <span>{result.isError ? t?.('tool.errorOutput') ?? 'Error Output' : t?.('tool.toolOutput') ?? 'Tool Output'}</span>
-          <CopyButton
-            text={text}
-            className="rounded-[var(--radius-sm)] border border-[var(--color-border)] px-2 py-1 text-[11px] normal-case tracking-normal text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)]"
-          />
+      {result.isError ? (
+        <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-error)] bg-[var(--color-error-container)]">
+          <div className="flex items-center justify-between border-b border-[var(--color-border)] px-3 py-2 text-[10px] text-[var(--color-outline)]"><span>{t?.('tool.errorOutput') ?? 'Error Output'}</span><CopyButton text={text} /></div>
+          <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words bg-[var(--color-code-bg)] px-3 py-2 font-mono text-[12px] leading-[1.45] text-[var(--color-error)]">{text}</pre>
         </div>
-        {result.isError ? (
-          <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words bg-[var(--color-code-bg)] px-3 py-2 font-mono text-[12px] leading-[1.45] text-[var(--color-error)]">
-            {text}
-          </pre>
-        ) : (
-          <CodeViewer code={text} language="plaintext" maxLines={18} />
-        )}
-      </div>
+      ) : <CodeViewer code={text} language="plaintext" maxLines={18} title={t?.('tool.toolOutput') ?? 'Tool Output'} />}
     </>
   )
 }
@@ -810,18 +822,7 @@ function renderDetails(
   }
 
   const text = JSON.stringify(displayed, null, 2)
-  return (
-    <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)]">
-      <div className="flex items-center justify-between border-b border-[var(--color-border)] px-3 py-2 text-[10px] uppercase tracking-[0.18em] text-[var(--color-outline)]">
-        <span>{t?.('tool.toolInput') ?? 'Tool Input'}</span>
-        <CopyButton
-          text={text}
-          className="rounded-[var(--radius-sm)] border border-[var(--color-border)] px-2 py-1 text-[11px] normal-case tracking-normal text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)]"
-        />
-      </div>
-      <CodeViewer code={text} language="json" maxLines={18} />
-    </div>
-  )
+  return <CodeViewer code={text} language="json" maxLines={18} title={t?.('tool.toolInput') ?? 'Tool Input'} />
 }
 
 function extractPartialJsonStringField(source: string, field: string): string | null {

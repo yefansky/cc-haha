@@ -7,6 +7,7 @@ import { isTreeCode, TreeCodeContent } from './TreeCodeContent'
 type Props = {
   code: string
   language?: string
+  title?: string
   maxLines?: number
   showLineNumbers?: boolean
   wrapLongLines?: boolean
@@ -289,7 +290,7 @@ function CodeArea({
   )
 }
 
-export function CodeViewer({ code, language, maxLines = 20, showLineNumbers = false, wrapLongLines = false }: Props) {
+export function CodeViewer({ code, language, title, maxLines = 20, showLineNumbers = false, wrapLongLines = false }: Props) {
   const t = useTranslation()
   const [expanded, setExpanded] = useState(false)
 
@@ -307,6 +308,7 @@ export function CodeViewer({ code, language, maxLines = 20, showLineNumbers = fa
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface-container)] px-3 py-1.5 text-[11px] text-[var(--color-text-tertiary)]">
         <div className="flex items-center gap-3">
+          {title && <span>{title}</span>}
           <span className="font-semibold uppercase tracking-[0.14em]">{languageLabel}</span>
           <span>{lineCountLabel}</span>
         </div>

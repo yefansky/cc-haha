@@ -7,6 +7,7 @@ import {
   buildRenderModel,
   buildVirtualItemOffsets,
   collapseEarlierToolActivity,
+  compactMobileToolActivity,
   getActiveConversationNavigationItemId,
   getConversationNavigationTargetScrollTop,
   getEditableTurnTargets,
@@ -2243,6 +2244,71 @@ describe('MessageList nested tool calls', () => {
 
     fireEvent.click(groupButton!)
     expect(screen.getByText('local_bash')).toBeTruthy()
+  })
+
+  it('groups mixed activity while retaining running status and message boundaries', () => {
+    const messages: UIMessage[] = [
+      { id: 'think-1', type: 'thinking', content: 'first thought', timestamp: 1 },
+      { id: 'tool-1', type: 'tool_use', toolName: 'Read', toolUseId: 'r1', input: { file_path: 'a.txt' }, timestamp: 2 },
+      { id: 'result-1', type: 'tool_result', toolUseId: 'r1', content: 'done', isError: true, timestamp: 3 },
+      { id: 'think-2', type: 'thinking', content: 'second thought', timestamp: 4 },
+      { id: 'running', type: 'tool_use', toolName: 'Bash', toolUseId: 'run', input: { command: 'working' }, timestamp: 5 },
+      { id: 'after', type: 'assistant_text', content: 'Answer', timestamp: 6 },
+    ]
+    const model = buildRenderModel(messages)
+    const compact = compactMobileToolActivity(model.renderItems, model.toolResultMap, model.childToolCallsByParent)
+    const history = compact.find((item) => item.kind === 'tool_history')
+    expect(history).toMatchObject({ id: 'mobile-tool-activity-think-1', mobileCompact: true, failedToolCount: 1 })
+    if (!history || history.kind !== 'tool_history') throw new Error('missing activity')
+    expect(history.items).toHaveLength(4)
+    expect(history.items.slice(-2).map((item) => item.kind === 'message' ? item.message.id : item.toolCalls[0]!.id)).toEqual(['think-2', 'running'])
+    expect(history.items.some((item) => item.kind === 'tool_group' && item.toolCalls.some((call) => call.id === 'running'))).toBe(true)
+    expect(compact.some((item) => item.kind === 'message' && item.message.id === 'after')).toBe(true)
+    expect(compactMobileToolActivity(model.renderItems, model.toolResultMap, model.childToolCallsByParent)[0]).toMatchObject({ id: 'mobile-tool-activity-think-1' })
+  })
+
+  it('shows running tool in mobile summary and preserves expansion when its result arrives', async () => {
+    const messages: UIMessage[] = [
+      { id: 'think-live', type: 'thinking', content: 'reviewing details', timestamp: 1 },
+      { id: 'tool-live', type: 'tool_use', toolName: 'Bash', toolUseId: 'r-live', input: { command: 'echo live' }, timestamp: 2 },
+    ]
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ messages, chatState: 'tool_executing' }) } })
+    render(<MessageList mobileLayout />)
+    const activity = await screen.findByTestId('mobile-tool-activity')
+    expect(within(activity).getByText(/echo live.*Running/)).toBeTruthy()
+    fireEvent.click(within(activity).getByRole('button', { name: /Activity/ }))
+    expect(within(activity).getByTestId('mobile-tool-activity-details')).toBeTruthy()
+    const done: UIMessage[] = [...messages, { id: 'result-live', type: 'tool_result', toolUseId: 'r-live', content: 'done', isError: false, timestamp: 3 }]
+    act(() => useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ messages: done }) } }))
+    expect(await screen.findByTestId('mobile-tool-activity-details')).toBeTruthy()
+  })
+
+  it('mobile activity expands existing tools and keeps expansion after new completed activity', async () => {
+    const messages: UIMessage[] = [
+      { id: 'think-1', type: 'thinking', content: 'first thought', timestamp: 1 },
+      { id: 'tool-1', type: 'tool_use', toolName: 'Bash', toolUseId: 'r1', input: { command: 'echo first' }, timestamp: 2 },
+      { id: 'result-1', type: 'tool_result', toolUseId: 'r1', content: 'done', isError: false, timestamp: 3 },
+      { id: 'think-2', type: 'thinking', content: 'second thought', timestamp: 4 },
+    ]
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ messages }) } })
+    render(<MessageList mobileLayout />)
+    const activity = await screen.findByTestId('mobile-tool-activity')
+    expect(within(activity).queryByText('first thought')).toBeNull()
+    expect(within(activity).getByText(/second thought/)).toBeTruthy()
+    fireEvent.click(within(activity).getByRole('button', { name: /Activity/ }))
+    expect(within(activity).getByTestId('mobile-tool-activity-details')).toBeTruthy()
+    const toolToggle = within(activity).getByRole('button', { name: /Bash/ })
+    expect(toolToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(within(activity).getByText(/echo first/)).toBeTruthy()
+    fireEvent.click(toolToggle)
+    expect(toolToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(within(activity).getByText(/\"command\"/)).toBeTruthy()
+    const newer: UIMessage[] = [...messages,
+      { id: 'tool-2', type: 'tool_use', toolName: 'Bash', toolUseId: 'r2', input: { command: 'echo second' }, timestamp: 5 },
+      { id: 'result-2', type: 'tool_result', toolUseId: 'r2', content: 'done', isError: false, timestamp: 6 },
+    ]
+    act(() => useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ messages: newer }) } }))
+    expect(await screen.findByTestId('mobile-tool-activity-details')).toBeTruthy()
   })
 
   it('folds the completed prefix of a thinking-separated tool streak and keeps the last three calls visible', () => {

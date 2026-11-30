@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from '../../i18n'
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer'
+import { CopyButton } from '@/components/ui/CopyButton'
 
-export function ThinkingBlock({ content, isActive = false }: { content: string; isActive?: boolean }) {
+export function ThinkingBlock({ content, isActive = false, inlineContent = false }: { content: string; isActive?: boolean; inlineContent?: boolean }) {
   const t = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -14,6 +15,19 @@ export function ThinkingBlock({ content, isActive = false }: { content: string; 
       contentRef.current.scrollTop = contentRef.current.scrollHeight
     }
   }, [displayContent, expanded, isActive])
+
+  if (inlineContent) {
+    return (
+      <div className="py-1 text-[12px] text-[var(--color-text-tertiary)]" data-thinking-content="inline">
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)} className="flex min-h-9 w-full items-center gap-1 text-left">
+          <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+          <span className="font-medium">{isActive ? t('thinking.label') : t('thinking.labelDone')}</span>
+          {!expanded && <span className="min-w-0 truncate">{displayContent.replace(/\s+/g, ' ')}</span>}
+        </button>
+        {expanded && hasDisplayContent && <><div className="flex justify-end"><CopyButton text={displayContent} /></div><MarkdownRenderer content={displayContent} variant="compact" cache={!isActive} streaming={isActive} className="thinking-markdown text-[var(--color-text-secondary)]" /></>}
+      </div>
+    )
+  }
 
   return (
     <div className="mb-1">

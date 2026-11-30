@@ -6,8 +6,14 @@ export function prepareHistoryForModel(
   messages: (UserMessage | AssistantMessage)[],
   targetModel: string,
   normalizeModel: (model: string) => string,
+  options: { preserveReasoning?: boolean } = {},
 ): (UserMessage | AssistantMessage)[] {
   const target = normalizeModel(targetModel)
+  // Gemini 2.5/3 thought signatures are part of the stateless tool-call
+  // protocol. Dropping them makes the next function-call turn invalid.
+  if (options.preserveReasoning || /(^|[/:_-])gemini(?:[/:_-]|$)/i.test(target)) {
+    return messages
+  }
   return messages.flatMap(message => {
     if (message.type !== 'assistant') return [message]
     const source = message.message.model

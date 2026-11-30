@@ -79,6 +79,7 @@ type RenderItem =
       items: ToolHistoryItem[]
       hiddenToolCount: number
       failedToolCount: number
+      mobileCompact?: boolean
     }
 
 type RenderModel = {
@@ -1684,7 +1685,7 @@ function getMessageMetricSignature(message: UIMessage): string {
 function getRenderItemMetricSignature(item: RenderItem): string {
   if (item.kind === 'message') return getMessageMetricSignature(item.message)
   if (item.kind === 'tool_history') {
-    return `${item.id}:${item.hiddenToolCount}:${item.failedToolCount}`
+    return `${item.id}:${item.hiddenToolCount}:${item.failedToolCount}:${item.mobileCompact ? item.items.map((entry) => entry.kind === 'message' ? getMessageMetricSignature(entry.message) : entry.toolCalls.map(getMessageMetricSignature).join(',')).join('|') : ''}`
   }
   return item.toolCalls.map(getMessageMetricSignature).join('|')
 }
@@ -1890,6 +1891,93 @@ const MeasuredRenderItem = memo(function MeasuredRenderItem({
     </div>
   )
 })
+
+
+/** Keep the existing fold boundaries and renderers; only the mobile H5 summary changes. */
+export function compactMobileToolActivity(
+  renderItems: BaseRenderItem[],
+  resultMap: Map<string, ToolResult>,
+  childrenByParent: Map<string, ToolCall[]>,
+): RenderItem[] {
+  const output: RenderItem[] = []
+  let streak: ToolHistoryItem[] = []
+  const flush = () => {
+    if (!streak.length) return
+    const first = streak[0]!
+    const firstId = first.kind === 'message' ? first.message.id : first.toolCalls[0]!.id
+    const calls = streak.flatMap((entry) => entry.kind === 'tool_group' ? entry.toolCalls : [])
+    output.push({
+      kind: 'tool_history', id: `mobile-tool-activity-${firstId}`,
+      items: streak, hiddenToolCount: calls.length,
+      failedToolCount: calls.filter((call) => toolCallHasFailedResult(call, resultMap, childrenByParent)).length,
+      mobileCompact: true,
+    })
+    streak = []
+  }
+  for (const item of renderItems) {
+    if (item.kind === 'message' && item.message.type === 'thinking') {
+      streak.push({ kind: 'message', message: item.message })
+      continue
+    }
+    if (item.kind === 'tool_group') {
+      for (const call of item.toolCalls) {
+        const isSpecial = call.toolName === 'AskUserQuestion' || call.toolName === 'Agent' || isImageGenerationToolName(call.toolName) || isEnterPlanModeTool(call.toolName) || isExitPlanModeTool(call.toolName) || isMemoryActivityToolCall(call)
+        if (isSpecial) {
+          flush()
+          output.push(singleToolGroup(call))
+        } else {
+          streak.push(singleToolGroup(call))
+        }
+      }
+      continue
+    }
+    flush()
+    output.push(item)
+  }
+  flush()
+  return output
+}
+
+function MobileToolActivity({ item, sessionId, resultMap, childToolCallsByParent, agentTaskNotifications, agentTaskStatuses, activeThinkingId, expanded, onToggle }: {
+  item: Extract<RenderItem, { kind: 'tool_history' }>
+  sessionId?: string | null
+  resultMap: Map<string, ToolResult>
+  childToolCallsByParent: Map<string, ToolCall[]>
+  agentTaskNotifications: Record<string, AgentTaskNotification>
+  agentTaskStatuses?: Record<string, BackgroundAgentTask['status']>
+  activeThinkingId: string | null
+  expanded: boolean
+  onToggle: () => void
+}) {
+  const t = useTranslation()
+  const runningCount = item.items.flatMap((entry) => entry.kind === 'tool_group' ? entry.toolCalls : []).filter((call) => !isResolvedToolActivity(call, resultMap, childToolCallsByParent)).length
+  return (
+    <section className="mb-2 text-[12px] text-[var(--color-text-tertiary)]" data-testid="mobile-tool-activity">
+      <button type="button" aria-expanded={expanded} onClick={onToggle} className="flex min-h-11 w-full items-center gap-1 text-left text-[var(--color-text-secondary)]">
+        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <span className="min-w-0 flex-1">{t('toolGroup.mobileActivity')}</span>
+        {runningCount > 0 && <span>{t('toolGroup.mobileRunningCount', { count: runningCount })}</span>}
+        {item.failedToolCount > 0 && <Badge tone="danger" bordered>{t('toolGroup.failedCalls', { count: item.failedToolCount })}</Badge>}
+        <span>{expanded ? t('toolGroup.mobileCollapse') : t('toolGroup.mobileExpand')}</span>
+      </button>
+      {!expanded && item.items.slice(-2).map((entry) => {
+        const isThinking = entry.kind === 'message'
+        const key = isThinking ? entry.message.id : entry.id
+        const input = !isThinking && entry.toolCalls[0]!.input && typeof entry.toolCalls[0]!.input === 'object' ? entry.toolCalls[0]!.input as Record<string, unknown> : null
+        const hint = input && [input.description, input.file_path, input.path, input.command, input.pattern].find((value) => typeof value === 'string' && value.trim())
+        const summary = isThinking ? entry.message.content.replace(/\s+/g, ' ').trim() : typeof hint === 'string' ? hint.replace(/\s+/g, ' ').trim() : t('toolGroup.mobileTool')
+        return <div key={key} className="truncate py-0.5">{isThinking ? (entry.message.id === activeThinkingId ? t('thinking.label') : t('thinking.labelDone')) : entry.toolCalls[0]!.toolName} · {summary}{!isThinking && !isResolvedToolActivity(entry.toolCalls[0]!, resultMap, childToolCallsByParent) ? ` · ${t('toolGroup.mobileRunning')}` : ''}</div>
+      })}
+      {expanded && (
+        <div className="max-h-[300px] overflow-y-auto overscroll-contain" data-testid="mobile-tool-activity-details">
+          {item.items.map((entry) => entry.kind === 'tool_group' ? (
+            <ToolCallGroup key={entry.id} sessionId={sessionId} toolCalls={entry.toolCalls} resultMap={resultMap} childToolCallsByParent={childToolCallsByParent} agentTaskNotifications={agentTaskNotifications} agentTaskStatuses={agentTaskStatuses} isStreaming={entry.toolCalls.some((call) => !isResolvedToolActivity(call, resultMap, childToolCallsByParent))} mobileActivityDetails />
+          ) : <ThinkingBlock key={entry.message.id} content={entry.message.content} isActive={entry.message.id === activeThinkingId} inlineContent />)}
+        </div>
+      )}
+    </section>
+  )
+}
 
 export function ToolActivityHistoryFold({
   item,
@@ -2538,9 +2626,11 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
     ),
     [activeAskUserQuestionToolUseId, askUserDecisionProjection.source, projectedMessages],
   )
+  const mobileActivityExpandedRef = useRef(new Map<string, boolean>())
+  const [, setMobileActivityVersion] = useState(0)
   const renderItems = useMemo(
-    () => collapseEarlierToolActivity(rawRenderItems, toolResultMap, childToolCallsByParent),
-    [childToolCallsByParent, rawRenderItems, toolResultMap],
+    () => mobileLayout ? compactMobileToolActivity(rawRenderItems, toolResultMap, childToolCallsByParent) : collapseEarlierToolActivity(rawRenderItems, toolResultMap, childToolCallsByParent),
+    [mobileLayout, childToolCallsByParent, rawRenderItems, toolResultMap],
   )
   const evidenceWorkDir = useWorkspacePanelStore((state) => resolvedSessionId ? state.statusBySession[resolvedSessionId]?.workDir ?? '' : '')
   const evidenceState = useMemo(() => ({ index: new AssistantFileEvidenceIndex(), extracted: new WeakMap<UIMessage, { text: unknown; files: string[] }>(), snapshots: new Map<string, MessageFileEvidence>() }), [resolvedSessionId, evidenceWorkDir])
@@ -3322,6 +3412,18 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
               chatState === 'tool_executing' &&
               item.toolCalls.some((tc) => !toolResultMap.has(tc.toolUseId))
             }
+          />
+        ) : item.kind === 'tool_history' && item.mobileCompact ? (
+          <MobileToolActivity
+            item={item} sessionId={resolvedSessionId} resultMap={toolResultMap}
+            childToolCallsByParent={childToolCallsByParent} agentTaskNotifications={agentTaskNotifications}
+            agentTaskStatuses={agentTaskStatuses} activeThinkingId={activeThinkingId}
+            expanded={mobileActivityExpandedRef.current.get(`${resolvedSessionId}:${item.id}`) ?? false}
+            onToggle={() => {
+              const key = `${resolvedSessionId}:${item.id}`
+              mobileActivityExpandedRef.current.set(key, !(mobileActivityExpandedRef.current.get(key) ?? false))
+              setMobileActivityVersion((version) => version + 1)
+            }}
           />
         ) : item.kind === 'tool_history' ? (
           <ToolActivityHistoryFold
