@@ -655,9 +655,15 @@ export function getRetryDelay(
   maxDelayMs = 32000,
 ): number {
   if (retryAfterHeader) {
-    const seconds = parseInt(retryAfterHeader, 10)
-    if (!isNaN(seconds)) {
-      return seconds * 1000
+    const value = retryAfterHeader.trim()
+    if (/^\d+$/.test(value)) {
+      const seconds = Number(value)
+      if (Number.isSafeInteger(seconds) && Number.isSafeInteger(seconds * 1000)) {
+        return seconds * 1000
+      }
+    } else if (/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), .+ GMT$/i.test(value)) {
+      const date = Date.parse(value)
+      if (Number.isFinite(date)) return Math.max(0, date - Date.now())
     }
   }
 

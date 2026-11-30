@@ -103,10 +103,14 @@ export function openaiResponsesStreamToAnthropic(
           return false
         }
 
+        // Heartbeats may carry plain text instead of JSON and are not model events.
+        if (eventName === 'ping') return false
+
         let data: Record<string, unknown>
         try {
           data = JSON.parse(dataText) as Record<string, unknown>
         } catch {
+          if (options.strictStream) throw new Error('Invalid upstream Responses stream JSON')
           return false
         }
 
@@ -473,6 +477,10 @@ function processEvent(
       state.terminalSeen = true
       const response = asRecord(data.response)
       const status = (response?.status as string) || 'completed'
+      if (options.strictStream && status !== 'completed') {
+        controller.enqueue(encoder.encode(formatSse('error', strictProtocolError())))
+        return true
+      }
       const usage = response?.usage as OpenAICompatibleUsage | undefined
       const hasToolUse = state.toolIndexByItemId.size > 0
 

@@ -214,6 +214,16 @@ export function withStreamIdleTimeout(
   })
 }
 
+/** Forward only retry directives needed by the caller, never arbitrary upstream headers. */
+function proxyResponseHeaders(upstream: Response, contentType: string): Headers {
+  const headers = new Headers({ 'content-type': contentType })
+  for (const name of ['retry-after', 'x-should-retry']) {
+    const value = upstream.headers.get(name)
+    if (value !== null) headers.set(name, value)
+  }
+  return headers
+}
+
 export async function handleProxyRequest(req: Request, url: URL, options?: { networkSettings?: NetworkSettings; traceCapture?: boolean }): Promise<Response> {
   const providerMatch = url.pathname.match(/^\/proxy\/providers\/([^/]+)\/v1\/messages$/)
   const scopeMatch = url.pathname.match(/^\/proxy\/scopes\/([^/]+)\/v1\/messages$/)
@@ -293,7 +303,7 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
         method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', Authorization: `Bearer ${config.apiKey}` },
         body: JSON.stringify(body), ...getNetworkProxyFetchOptions(networkSettings, transport.endpoint),
       }, networkSettings.aiRequestTimeoutMs, isStream, req.signal)
-      return new Response(isStream && upstream.body ? withStreamIdleTimeout(upstream.body, networkSettings.aiRequestTimeoutMs) : upstream.body, { status: upstream.status, headers: { 'content-type': upstream.headers.get('content-type') ?? 'application/json' } })
+      return new Response(isStream && upstream.body ? withStreamIdleTimeout(upstream.body, networkSettings.aiRequestTimeoutMs) : upstream.body, { status: upstream.status, headers: proxyResponseHeaders(upstream, upstream.headers.get('content-type') ?? 'application/json') })
     }
     if (format === 'openai_chat') {
       return await handleOpenaiChat(body, baseUrl, config.apiKey, isStream, networkSettings, traceContext, transport, req.signal)
@@ -417,7 +427,7 @@ async function handleOpenaiChat(
     }
     return Response.json(
       errorBody,
-      { status: upstream.status },
+      { status: upstream.status, headers: proxyResponseHeaders(upstream, 'application/json') },
     )
   }
 
@@ -591,7 +601,7 @@ async function handleOpenaiResponses(
     }
     return Response.json(
       errorBody,
-      { status: upstream.status },
+      { status: upstream.status, headers: proxyResponseHeaders(upstream, 'application/json') },
     )
   }
 
