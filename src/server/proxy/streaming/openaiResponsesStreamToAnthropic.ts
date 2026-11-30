@@ -140,10 +140,14 @@ export function openaiResponsesStreamToAnthropic(
       }
 
       const pump = async (): Promise<void> => {
+        let upstreamReadFailed = false
         try {
           let terminal = false
           while (!terminal && !cancelled) {
-            const { done, value } = await reader.read()
+            const { done, value } = await reader.read().catch(error => {
+              upstreamReadFailed = true
+              throw error
+            })
             if (done) break
 
             buffer += decoder.decode(value, { stream: true })
@@ -182,7 +186,7 @@ export function openaiResponsesStreamToAnthropic(
         } catch (error) {
           if (!cancelled) {
             if (options.strictStream) {
-              controller.enqueue(encoder.encode(formatSse('error', strictProtocolError())))
+              controller.enqueue(encoder.encode(formatSse('error', strictProtocolError(upstreamReadFailed))))
               controller.close()
             } else controller.error(error)
           }
@@ -204,10 +208,10 @@ export function openaiResponsesStreamToAnthropic(
   })
 }
 
-function strictProtocolError() {
-  // A protocol violation is not a retryable provider overload. An explicit SSE
-  // error survives the HTTP boundary; controller.error alone can look like EOF.
-  return { type: 'error', error: { type: 'invalid_request_error', message: 'Provider response was interrupted or invalid. Please retry the turn.' } }
+function strictProtocolError(upstreamReadFailed = false) {
+  // Preserve retryability for transport/idle-timeout failures only. Protocol
+  // violations stay non-retryable; neither case may look like successful EOF.
+  return { type: 'error', error: { type: upstreamReadFailed ? 'api_error' : 'invalid_request_error', message: 'Provider response was interrupted or invalid. Please retry the turn.' } }
 }
 
 function emitMessageStart(

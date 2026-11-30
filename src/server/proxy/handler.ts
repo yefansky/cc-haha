@@ -88,23 +88,31 @@ async function fetchUpstreamWithTimeout(
   init: Omit<UpstreamRequestInit, 'signal'>,
   timeoutMs: number,
   isStream: boolean,
+  callerSignal?: AbortSignal,
 ): Promise<Response> {
-  if (!isStream) {
-    return fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(timeoutMs),
-    })
+  // Streaming budgets stop at headers; non-streaming budgets cover the body.
+  // Caller cancellation must remain connected until the body is consumed.
+  const timeout = isStream ? createTimeoutController(timeoutMs) : null
+  const timeoutSignal = timeout?.signal ?? AbortSignal.timeout(timeoutMs)
+  const controller = new AbortController()
+  const abortTimeout = () => controller.abort(timeoutSignal.reason)
+  const abortCaller = () => controller.abort(callerSignal?.reason)
+  const cleanup = () => {
+    timeout?.clear()
+    timeoutSignal.removeEventListener('abort', abortTimeout)
+    callerSignal?.removeEventListener('abort', abortCaller)
   }
-
-  // For streaming requests, this timeout should only cover the connection and
-  // response headers. Keeping the signal alive aborts long generations mid-body.
-  const timeout = createTimeoutController(timeoutMs)
+  timeoutSignal.addEventListener('abort', abortTimeout, { once: true })
+  callerSignal?.addEventListener('abort', abortCaller, { once: true })
+  if (timeoutSignal.aborted) abortTimeout()
+  if (callerSignal?.aborted) abortCaller()
   try {
     const response = await fetch(url, {
       ...init,
-      signal: timeout.signal,
+      signal: controller.signal,
     })
-    if (!response.body) return response
+    timeout?.clear()
+    if (!response.body) { cleanup(); return response }
     // reader.cancel() alone does not reliably tear down Bun's HTTP fetch body.
     // Keep the request controller until the consumer finishes or cancels the body.
     const reader = response.body.getReader()
@@ -114,6 +122,7 @@ async function fetchUpstreamWithTimeout(
     const release = () => {
       if (released) return
       released = true
+      cleanup()
       reader.releaseLock()
     }
     const body = new ReadableStream<Uint8Array>({
@@ -135,7 +144,8 @@ async function fetchUpstreamWithTimeout(
         cancelled = true
         // Abort owns network teardown. A second reader.cancel races Bun's native
         // HTTP teardown and can segfault; release only after an outstanding read settles.
-        timeout.abort(reason)
+        controller.abort(reason)
+        cleanup()
         if (!reading) release()
       },
     })
@@ -144,8 +154,11 @@ async function fetchUpstreamWithTimeout(
       statusText: response.statusText,
       headers: response.headers,
     })
+  } catch (error) {
+    cleanup()
+    throw error
   } finally {
-    timeout.clear()
+    timeout?.clear()
   }
 }
 
@@ -279,13 +292,13 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
       const upstream = await fetchUpstreamWithTimeout(transport.endpoint, {
         method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', Authorization: `Bearer ${config.apiKey}` },
         body: JSON.stringify(body), ...getNetworkProxyFetchOptions(networkSettings, transport.endpoint),
-      }, networkSettings.aiRequestTimeoutMs, isStream)
+      }, networkSettings.aiRequestTimeoutMs, isStream, req.signal)
       return new Response(isStream && upstream.body ? withStreamIdleTimeout(upstream.body, networkSettings.aiRequestTimeoutMs) : upstream.body, { status: upstream.status, headers: { 'content-type': upstream.headers.get('content-type') ?? 'application/json' } })
     }
     if (format === 'openai_chat') {
-      return await handleOpenaiChat(body, baseUrl, config.apiKey, isStream, networkSettings, traceContext, transport)
+      return await handleOpenaiChat(body, baseUrl, config.apiKey, isStream, networkSettings, traceContext, transport, req.signal)
     } else {
-      return await handleOpenaiResponses(body, baseUrl, config.apiKey, isStream, networkSettings, traceContext, promptCacheKey, transport)
+      return await handleOpenaiResponses(body, baseUrl, config.apiKey, isStream, networkSettings, traceContext, promptCacheKey, transport, req.signal)
     }
   } catch (err) {
     if (config.modelCatalog?.some(entry => entry.transport)) err = new Error('Provider protocol request failed')
@@ -322,6 +335,7 @@ async function handleOpenaiChat(
   networkSettings: NetworkSettings,
   traceContext: ProxyTraceContext | null,
   transport?: ProviderModelTransport,
+  callerSignal?: AbortSignal,
 ): Promise<Response> {
   const deepSeekCompatible = shouldUseDeepSeekReasoningCompat(baseUrl)
   const transformed = anthropicToOpenaiChat(body, {
@@ -356,7 +370,7 @@ async function handleOpenaiChat(
       headers: upstreamRequestHeaders,
       body: JSON.stringify(transformed),
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream)
+    }, networkSettings.aiRequestTimeoutMs, isStream, callerSignal)
   } catch (err) {
     if (traceContext) {
       recordProxyTraceInBackground({
@@ -499,6 +513,7 @@ async function handleOpenaiResponses(
   traceContext: ProxyTraceContext | null,
   promptCacheKey?: string,
   transport?: ProviderModelTransport,
+  callerSignal?: AbortSignal,
 ): Promise<Response> {
   const transformed = anthropicToOpenaiResponses(body, { cacheKey: promptCacheKey, preserveOpenAIReasoning: transport?.features?.preserveReasoning })
   if (transport?.features?.preserveReasoning) transformed.include = ['reasoning.encrypted_content']
@@ -529,7 +544,7 @@ async function handleOpenaiResponses(
       headers: upstreamRequestHeaders,
       body: JSON.stringify(transformed),
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream)
+    }, networkSettings.aiRequestTimeoutMs, isStream, callerSignal)
   } catch (err) {
     if (traceContext) {
       recordProxyTraceInBackground({
