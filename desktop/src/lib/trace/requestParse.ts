@@ -24,8 +24,13 @@ const REQUEST_CORE_KEYS = new Set(['model', 'system', 'messages', 'tools'])
 export function parseTraceRequestBody(preview: string, source: 'anthropic' | 'proxy'): ParsedRequest | null {
   const parsed = parseJsonRecord(preview)
   if (!parsed) return null
-  const body = source === 'proxy' ? unwrapProxyEnvelope(parsed) : parsed
-  if (!isRecord(body)) return null
+  // Some captures retain the proxy envelope even when their source is tagged
+  // anthropic. Prefer the actual top-level request when it exists.
+  const body = source === 'proxy' || (!Array.isArray(parsed.messages) && 'anthropic' in parsed)
+    ? unwrapProxyEnvelope(parsed)
+    : parsed
+  // An unrelated JSON object or an incomplete envelope is not an empty request.
+  if (!isRecord(body) || !Array.isArray(body.messages)) return null
 
   const model = typeof body.model === 'string' && body.model ? body.model : undefined
   const system = extractSystemText(body.system)

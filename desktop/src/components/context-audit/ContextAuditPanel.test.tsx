@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildMessageSizeVisuals, buildMessageTimingVisuals, buildRelativeMetricVisuals, ContextAuditPanel } from './ContextAuditPanel'
 import { useSettingsStore } from '../../stores/settingsStore'
+import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 
 const auditApiMock = vi.hoisted(() => ({
   getTrace: vi.fn(),
@@ -89,10 +90,11 @@ describe('ContextAuditPanel tool result correlation', () => {
       calls: [testCall],
     })
     auditApiMock.getTraceCall.mockResolvedValue({ call: testCall })
-    const { container } = render(<ContextAuditPanel sessionId="session-1" />)
+    render(<ContextAuditPanel sessionId="session-1" />)
 
     await waitFor(() => expect(auditApiMock.getTrace).toHaveBeenCalledWith('session-1'))
-    const callSummary = container.querySelector('details > summary')
+    fireEvent.click(await screen.findByText(/请求快照与原始证据/))
+    const callSummary = (await screen.findByText('第 1 条上行')).closest('summary')
     expect(callSummary).not.toBeNull()
     fireEvent.click(callSummary!)
 
@@ -108,10 +110,45 @@ describe('ContextAuditPanel tool result correlation', () => {
     expect(screen.getAllByText('docs/process.md').length).toBeGreaterThan(0)
     fireEvent.click(resultSummary!)
 
-    expect(await screen.findByText(/关联的工具调用.*Glob/)).toBeInTheDocument()
-    expect(await screen.findByText(/关联的工具调用.*Read/)).toBeInTheDocument()
+    expect((await screen.findAllByText(/关联的工具调用.*Glob/)).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/关联的工具调用.*Read/)).length).toBeGreaterThan(0)
     expect(screen.getAllByText('**/*.md').length).toBeGreaterThan(0)
     expect(screen.getAllByText('docs/process.md').length).toBeGreaterThan(0)
+  })
+
+  it('shows separate tool blocks in order and opens a Read result with the owning session', async () => {
+    auditApiMock.getTrace.mockResolvedValue({ sessionId: 'session-1', summary: {}, calls: [testCall] })
+    auditApiMock.getTraceCall.mockResolvedValue({ call: testCall })
+    const openPreview = vi.fn().mockResolvedValue(undefined)
+    useWorkspacePanelStore.setState({ openPreview })
+    const { container } = render(<ContextAuditPanel sessionId="session-1" />)
+    const timeline = await screen.findByRole('region', { name: '上下文轨迹' })
+    await waitFor(() => expect(timeline.querySelectorAll('details > summary')).toHaveLength(4))
+    const summaries = Array.from(timeline.querySelectorAll('details > summary'))
+    expect(summaries.map((item) => item.textContent)).toEqual([
+      expect.stringContaining('Glob'), expect.stringContaining('Read'),
+      expect.stringContaining('Glob'), expect.stringContaining('Read'),
+    ])
+    fireEvent.click(summaries[3]!)
+    fireEvent.click(await within(summaries[3]!.closest('details')!).findByRole('button', { name: '打开文件：docs/process.md' }))
+    expect(openPreview).toHaveBeenCalledWith('session-1', 'docs/process.md', 'file')
+    expect(container.textContent).toContain('Process')
+  })
+
+  it('retains an unparseable request with its identity and a direct path to its evidence', async () => {
+    const broken = { ...testCall, request: { ...testCall.request, body: { ...testCall.request.body, preview: '{', truncated: true } } }
+    auditApiMock.getTrace.mockResolvedValue({ sessionId: 'session-1', summary: {}, calls: [broken] })
+    auditApiMock.getTraceCall.mockResolvedValue({ call: broken })
+    const scroll = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll })
+    render(<ContextAuditPanel sessionId="session-1" />)
+    const timeline = await screen.findByRole('region', { name: '上下文轨迹' })
+    const button = await within(timeline).findByRole('button', { name: '请求快照与原始证据' })
+    expect(button.parentElement).toHaveTextContent('请求 1')
+    expect(button.parentElement).toHaveTextContent('无法解析')
+    fireEvent.click(button)
+    expect(document.getElementById('audit-snapshot-call-1')).toHaveAttribute('open')
+    expect(scroll).toHaveBeenCalled()
   })
 
   it('exports the complete audit payload through a downloaded JSON blob', async () => {

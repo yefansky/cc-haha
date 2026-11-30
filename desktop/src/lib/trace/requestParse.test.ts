@@ -73,6 +73,19 @@ describe('parseTraceRequestBody', () => {
     expect(parsed?.messages).toHaveLength(3)
   })
 
+  it('unwraps captured anthropic envelopes regardless of the source label', () => {
+    const wrapped = JSON.stringify({ anthropic: anthropicRequest, upstream: { model: 'other', messages: [] } })
+    expect(parseTraceRequestBody(wrapped, 'anthropic')).toEqual(parseTraceRequestBody(JSON.stringify(anthropicRequest), 'anthropic'))
+    expect(parseTraceRequestBody(wrapped.slice(0, -10), 'anthropic')).toBeNull()
+    expect(parseTraceRequestBody(JSON.stringify({ anthropic: { model: 'x' } }), 'anthropic')).toBeNull()
+    expect(parseTraceRequestBody('{}', 'anthropic')).toBeNull()
+  })
+
+  it('prefers an actual top-level anthropic request over an unrelated nested field', () => {
+    const request = { ...anthropicRequest, anthropic: { messages: [] } }
+    expect(parseTraceRequestBody(JSON.stringify(request), 'anthropic')?.messages).toHaveLength(3)
+  })
+
   it('joins system content block arrays into plain text', () => {
     const body = JSON.stringify({
       model: 'claude-sonnet-4-5',

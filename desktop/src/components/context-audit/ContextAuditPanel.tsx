@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, Download, FileText, FolderOpen, Loader2, RefreshCw, ShieldCheck } from 'lucide-react'
 import { sessionsApi } from '../../api/sessions'
 import { tracesApi } from '../../api/traces'
@@ -6,8 +6,12 @@ import { formatBytes } from '../../lib/formatBytes'
 import { formatDurationMs } from '../../lib/trace/formatters'
 import { getDesktopHost } from '../../lib/desktopHost'
 import { parseTraceRequestBody } from '../../lib/trace/requestParse'
+import { buildAuditTimeline, type AuditSnapshot } from '../../lib/trace/auditTimeline'
+import { openPreviewLink } from '../../lib/openPreviewLink'
+import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
+import { useSettingsStore } from '../../stores/settingsStore'
 import { useTabStore } from '../../stores/tabStore'
 import type { NormalizedBlock, NormalizedMessage } from '../../lib/trace/types'
 import type { TraceCallRecord, TraceRawBody, TraceSession } from '../../types/trace'
@@ -20,6 +24,11 @@ const LARGE_BODY_BYTES = 100 * 1024
 const MAX_MARKDOWN_RENDER_CHARS = 500_000
 const HIGH_TOKEN_COUNT = 50_000
 type Translate = ReturnType<typeof useTranslation>
+
+const timelineText = {
+  zh: { title: '上下文轨迹', all: '全部', tools: '工具', thinking: '思考', files: '文件', loading: '正在读取请求快照，轨迹将逐步出现…', evidence: '请求快照与原始证据', description: '按首次出现在上行请求中的顺序展示；重复携带的历史只显示一次。尚未进入后续请求的回复不会出现在这里。', breakdown: '最新请求中的消息构成', note: '按消息内容块字节估算，不含系统提示和工具定义；文件回包包含在工具中', toolBytes: '工具调用与回包', thinkingBytes: '已记录的思考', fileBytes: 'Read 文件回包', incomplete: '部分请求正文缺失或无法解析，请查看请求快照及原文。', boundary: '请求不完整、上下文发生变化或无法确定连续性；以下作为独立片段展示。', request: '请求', openFile: '打开文件', openError: '打开文件失败', conflict: '工具调用标识不唯一，无法可靠关联结果。', empty: '暂无可展示的轨迹。', noNew: '以下请求未观察到新增消息，可在请求快照中查看', filtered: '筛选中，选择“全部”恢复上下文', shown: '条', first: '首次出现于请求', message: '消息', block: '内容块', carried: '次请求携带', sizeHint: '内容块序列化字节数及其在最新请求消息内容块中的占比，非 token', filters: '筛选轨迹' },
+  en: { title: 'Context timeline', all: 'All', tools: 'Tools', thinking: 'Thinking', files: 'Files', loading: 'Reading request snapshots; the timeline will appear progressively…', evidence: 'Request snapshots and raw evidence', description: 'Ordered by first appearance in outbound requests. Repeated history appears once. Replies not yet present in a later request are not shown.', breakdown: 'Message content in the latest request', note: 'Estimated from content-block bytes, excluding system prompt and tool definitions; file results are included in tools.', toolBytes: 'Tool calls and results', thinkingBytes: 'Recorded thinking', fileBytes: 'Read file results', incomplete: 'Some request bodies are missing or unparseable; inspect the snapshots and raw evidence.', boundary: 'The request is incomplete, context changed, or continuity is uncertain; the following is a separate segment.', request: 'Request', openFile: 'Open file', openError: 'Could not open file', conflict: 'Tool call identifiers are ambiguous; the result cannot be reliably matched.', empty: 'No timeline entries to show.', noNew: 'No new messages observed in these requests; inspect their snapshots', filtered: 'Filtered; select All to restore context', shown: 'shown', first: 'First seen in request', message: 'message', block: 'block', carried: 'requests contain it', sizeHint: 'Serialized content-block bytes and share of the latest request’s message blocks, not tokens', filters: 'Filter timeline' },
+} as const
 
 type BodyLoad = {
   text: string
@@ -55,20 +64,27 @@ type ContextAuditPanelProps = {
  */
 export function ContextAuditPanel({ sessionId }: ContextAuditPanelProps) {
   const t = useTranslation()
+  const l = timelineText[useSettingsStore((state) => state.locale).startsWith('zh') ? 'zh' : 'en']
   const [trace, setTrace] = useState<TraceSession | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [snapshots, setSnapshots] = useState<AuditSnapshot[]>([])
+  const [timelineLoading, setTimelineLoading] = useState(false)
+  const snapshotCache = useRef(new Map<string, AuditSnapshot>())
+  const activeSession = useRef(sessionId)
+  activeSession.current = sessionId
 
   const refresh = async () => {
     try {
       const next = await sessionsApi.getTrace(sessionId)
+      if (activeSession.current !== sessionId) return
       setTrace(next)
       setError(null)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (activeSession.current === sessionId) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      setLoading(false)
+      if (activeSession.current === sessionId) setLoading(false)
     }
   }
 
@@ -81,12 +97,57 @@ export function ContextAuditPanel({ sessionId }: ContextAuditPanelProps) {
     return () => window.clearInterval(timer)
   }, [sessionId])
 
+  useEffect(() => { snapshotCache.current.clear(); setSnapshots([]) }, [sessionId])
+
   const calls = useMemo(
     () => (trace?.calls ?? []).slice().sort((left, right) => right.startedAt.localeCompare(left.startedAt)),
     [trace?.calls],
   )
   const totalRequestBytes = calls.reduce((total, call) => total + call.request.body.bytes, 0)
   const capturedFullCount = calls.filter((call) => Boolean(call.request.body.fullCapture)).length
+  // The polling response is a fresh object every time. Depend on captured body
+  // identity instead, so a refresh does not repeatedly reread every raw body.
+  const callsKey = JSON.stringify(calls.map((call) => [call.id, call.startedAt, call.completedAt, call.request.body.sha256, call.request.body.fullCapture?.file]))
+  useEffect(() => {
+    let cancelled = false
+    if (!trace || calls.length === 0) { setSnapshots([]); setTimelineLoading(false); return }
+    setTimelineLoading(true)
+    const ordered = calls.slice().sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    void (async () => {
+      const next: AuditSnapshot[] = []
+      for (let index = 0; index < ordered.length; index += 4) {
+        const batch = await Promise.all(ordered.slice(index, index + 4).map(async (item) => {
+          const cacheKey = JSON.stringify([item.id, item.startedAt, item.completedAt, item.request.body.sha256, item.request.body.fullCapture?.file])
+          const cached = snapshotCache.current.get(cacheKey)
+          if (cached) return cached
+          try {
+            const detail = await sessionsApi.getTraceCall(sessionId, item.id)
+            const body = await loadRequestBody(sessionId, detail.call)
+            const parsed = parseTraceRequestBody(body.text, detail.call.source)
+            const snapshot = { call: detail.call, messages: parsed?.messages ?? null, complete: Boolean(parsed && (body.isFull || !detail.call.request.body.truncated)) }
+            if (!cancelled && snapshot.complete) snapshotCache.current.set(cacheKey, snapshot)
+            return snapshot
+          } catch {
+            return { call: item, messages: null, complete: false }
+          }
+        }))
+        if (cancelled) return
+        next.push(...batch)
+        if (next.length === ordered.length || next.length % 20 === 0) setSnapshots([...next])
+      }
+      if (!cancelled) setTimelineLoading(false)
+    })()
+    return () => { cancelled = true }
+    // callsKey intentionally represents the captured identities, not polling object identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, callsKey])
+  const timeline = useMemo(() => buildAuditTimeline(snapshots), [snapshots])
+  const history = useMemo(() => snapshots.flatMap((snapshot) => {
+    const call = calls.find((item) => item.id === snapshot.call.id)
+    return call && snapshot.complete && snapshot.messages ? [{ call, messages: snapshot.messages }] : []
+  // callsKey changes when the captured records relevant to history change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [snapshots, callsKey])
 
   const download = async () => {
     setExporting(true)
@@ -164,36 +225,143 @@ export function ContextAuditPanel({ sessionId }: ContextAuditPanelProps) {
         {loading && !trace ? <LoadingState /> : null}
         {error ? <div role="alert" className="rounded-md border border-[var(--color-error)]/30 bg-[var(--color-error)]/10 p-3 text-xs text-[var(--color-error)]">{error}</div> : null}
         {!loading && !error && calls.length === 0 ? <EmptyState /> : null}
-        <div className="flex flex-col gap-2">
+        <AuditTimelineView sessionId={sessionId} timeline={timeline} loading={timelineLoading} onOpenSnapshot={(callId) => {
+          const target = document.getElementById(`audit-snapshot-${callId}`) as HTMLDetailsElement | null
+          const parent = target?.parentElement?.closest('details')
+          if (parent) parent.open = true
+          if (target) { target.open = true; target.scrollIntoView({ block: 'start', behavior: 'smooth' }) }
+        }} />
+        <details className="mt-5 rounded-lg border border-[var(--color-border)]">
+          <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-[var(--color-text-secondary)]">{l.evidence}（{calls.length}）</summary>
+        <div className="flex flex-col gap-2 border-t border-[var(--color-border)] p-2">
           {calls.map((call, index) => (
             <ContextAuditCall
               key={call.id}
               sessionId={sessionId}
               call={call}
               previous={findPreviousCall(trace?.calls ?? [], call)}
-              allCalls={trace?.calls ?? []}
+              history={history}
               newestIndex={index}
               callCount={calls.length}
             />
           ))}
         </div>
+        </details>
       </div>
     </div>
   )
+}
+
+function AuditTimelineView({ sessionId, timeline, loading, onOpenSnapshot }: { sessionId: string; timeline: ReturnType<typeof buildAuditTimeline>; loading: boolean; onOpenSnapshot: (callId: string) => void }) {
+  const t = useTranslation()
+  const l = timelineText[useSettingsStore((state) => state.locale).startsWith('zh') ? 'zh' : 'en']
+  const [filter, setFilter] = useState<'all' | 'tools' | 'thinking' | 'files'>('all')
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const [openRows, setOpenRows] = useState<Set<string>>(() => new Set())
+  useEffect(() => { setOpenRows(new Set()); setPreviewError(null) }, [sessionId])
+  const labels = { all: l.all, tools: l.tools, thinking: l.thinking, files: l.files } as const
+  const orderedSnapshots = timeline.segments.flatMap((segment) => segment.snapshots)
+  const latest = loading ? undefined : orderedSnapshots.at(-1)
+  const latestMessages = latest?.complete ? latest.messages : null
+  const latestCalls = collectToolCalls(latestMessages ?? [])
+  const blocks = (latestMessages ?? []).flatMap((message) => message.content)
+  const sizeOf = (block: NormalizedBlock) => byteLength(JSON.stringify(block))
+  const total = blocks.reduce((sum, block) => sum + sizeOf(block), 0)
+  const toolBytes = blocks.filter((block) => block.type === 'tool_use' || block.type === 'tool_result').reduce((sum, block) => sum + sizeOf(block), 0)
+  const thinkingBytes = blocks.filter((block) => block.type === 'thinking').reduce((sum, block) => sum + sizeOf(block), 0)
+  const fileBytes = blocks.filter((block) => block.type === 'tool_result' && block.toolUseId && latestCalls.get(block.toolUseId)?.name.toLowerCase() === 'read').reduce((sum, block) => sum + sizeOf(block), 0)
+  const share = (bytes: number) => `${formatBytes(bytes)} · ${total ? Math.round(bytes / total * 100) : 0}%`
+  let sequence = 0
+  return <section aria-label={l.title}>
+    <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+      <div><h3 className="text-sm font-semibold text-[var(--color-text-primary)]">{l.title}</h3>
+        <p className="mt-1 text-[11px] text-[var(--color-text-tertiary)]">{l.description}</p></div>
+      <div className="flex gap-1" aria-label={l.filters}>
+        {(['all', 'tools', 'thinking', 'files'] as const).map((item) => <button key={item} type="button" onClick={() => setFilter(item)} aria-pressed={filter === item} className={`rounded-md px-2 py-1 text-[11px] ${filter === item ? 'bg-[var(--color-info)]/15 font-medium text-[var(--color-info)]' : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]'}`}>{labels[item]}</button>)}
+      </div>
+    </div>
+    {latestMessages ? <div className="mb-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-container-low)] p-3">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-1"><span className="text-xs font-medium text-[var(--color-text-primary)]">{l.breakdown}</span><span className="text-[10px] text-[var(--color-text-tertiary)]">{l.note}</span></div>
+      <div className="grid grid-cols-3 gap-2"><Metric label={l.toolBytes} value={share(toolBytes)} /><Metric label={l.thinkingBytes} value={share(thinkingBytes)} /><Metric label={l.fileBytes} value={share(fileBytes)} /></div>
+    </div> : null}
+    {loading ? <p className="mb-2 text-[11px] text-[var(--color-text-tertiary)]">{l.loading}</p> : null}
+    {previewError ? <p role="alert" className="mb-2 text-[11px] text-[var(--color-error)]">{l.openError}: {previewError}</p> : null}
+    {timeline.segments.map((segment, segmentIndex) => {
+      const allRows = segment.events.flatMap((event) => event.message.content.map((block, blockIndex) => ({ event, block, blockIndex, sequence: ++sequence, link: event.toolLinks.find((item) => item.blockIndex === blockIndex) })))
+      const rows = allRows.filter(({ block, link }) => filter === 'all'
+          || (filter === 'thinking' && block.type === 'thinking')
+          || (filter === 'tools' && (block.type === 'tool_use' || block.type === 'tool_result'))
+          || (filter === 'files' && Boolean(link?.path && link.name?.toLowerCase() === 'read')))
+      type Entry = ({ kind: 'row' } & typeof rows[number]) | { kind: 'empty'; snapshot: AuditSnapshot }
+      const entries = segment.snapshots.flatMap<Entry>((snapshot) => {
+        const present = allRows.some((row) => row.event.callId === snapshot.call.id)
+        if (!present) return [{ kind: 'empty' as const, snapshot }]
+        return rows.filter((row) => row.event.callId === snapshot.call.id).map((row) => ({ kind: 'row' as const, ...row }))
+      })
+      return <div key={segment.id} className="mb-3">
+        {segmentIndex > 0 || segment.reason !== 'first' ? <div className="my-2 rounded border border-[var(--color-warning)]/30 bg-[var(--color-warning)]/10 px-3 py-2 text-[11px] text-[var(--color-text-secondary)]">{l.boundary}</div> : null}
+        {segment.snapshots.some((snapshot) => !snapshot.complete || !snapshot.messages) ? <p className="my-2 text-[11px] text-[var(--color-warning)]">{l.incomplete}</p> : null}
+        {filter !== 'all' ? <p className="mb-2 text-[10px] text-[var(--color-text-tertiary)]">{l.filtered}: {rows.length} {l.shown} · {allRows.length - rows.length} {l === timelineText.zh ? '条已隐藏' : 'hidden'}</p> : null}
+        <div className="overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
+          {entries.map((entry, rowIndex) => {
+            if (entry.kind === 'empty') {
+              const requestIndex = orderedSnapshots.findIndex((snapshot) => snapshot.call.id === entry.snapshot.call.id)
+              return <div key={`empty:${entry.snapshot.call.id}`} className="border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-3 py-2 text-[10px] text-[var(--color-text-tertiary)]">{l.request} {requestIndex + 1} · {formatDate(entry.snapshot.call.startedAt)} · {entry.snapshot.complete && entry.snapshot.messages ? l.noNew : l.incomplete} <button type="button" onClick={() => onOpenSnapshot(entry.snapshot.call.id)} className="text-[var(--color-info)] underline">{l.evidence}</button></div>
+            }
+            const { event, block, blockIndex, link, sequence: rowNumber } = entry
+            const toolCalls = new Map<string, ToolCallReference>()
+            if (link?.status === 'paired' && link.toolUseId && link.name) toolCalls.set(link.toolUseId, { id: link.toolUseId, name: link.name, input: link.input })
+            const singleMessage = { ...event.message, content: [block] }
+            const label = block.type === 'thinking' ? t('contextAudit.thinkingContent') : messageSummaryLabel(singleMessage, toolCalls, t)
+            const params = messageToolParameterSummary(singleMessage, toolCalls, t)
+            const excerpt = block.type === 'text' ? block.text : block.type === 'thinking' ? block.thinking : ''
+            const summary = params || excerpt.replace(/\s+/g, ' ').trim().slice(0, 140)
+            const path = link?.name?.toLowerCase() === 'read' && (block.type === 'tool_use' || link.status === 'paired') ? link.path : undefined
+            const bytes = sizeOf(block)
+            const inLatest = event.observations.some((observation) => observation.callId === latest?.call.id)
+            const requestIndex = orderedSnapshots.findIndex((snapshot) => snapshot.call.id === event.callId)
+            const requestTime = orderedSnapshots[requestIndex]?.call.startedAt
+            const previous = entries[rowIndex - 1]
+            const firstInRequest = !previous || previous.kind === 'empty' || previous.event.callId !== event.callId
+            const rowId = `${event.id}:${blockIndex}`
+            return <div key={rowId}>
+              {firstInRequest ? <div className="border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-3 py-1 text-[10px] text-[var(--color-text-tertiary)]">{l.request} {requestIndex + 1}{requestTime ? ` · ${formatDate(requestTime)}` : ''}</div> : null}
+              <details className="group border-b border-[var(--color-border)] last:border-b-0" onToggle={(toggle) => { const open = toggle.currentTarget.open; setOpenRows((previous) => { const next = new Set(previous); if (open) next.add(rowId); else next.delete(rowId); return next }) }}>
+              <summary className="flex cursor-pointer list-none items-center gap-3 px-3 py-2.5 hover:bg-[var(--color-surface-hover)]">
+                <ChevronDown size={14} className="shrink-0 text-[var(--color-text-tertiary)] transition-transform group-open:rotate-180" />
+                <span className="w-7 shrink-0 text-right font-mono text-[10px] text-[var(--color-text-tertiary)]">{rowNumber}</span>
+                <span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium text-[var(--color-text-primary)]">{label}</span>
+                  {summary ? <span className="mt-0.5 block truncate text-[10px] text-[var(--color-text-tertiary)]" title={summary}>{summary}</span> : null}
+                  <span className="mt-0.5 block text-[10px] text-[var(--color-text-tertiary)]">{l.request} {requestIndex + 1}{requestTime ? ` · ${formatDate(requestTime)}` : ''}</span></span>
+                <span className="shrink-0 font-mono text-[11px] text-[var(--color-text-secondary)]" title={l.sizeHint}>{formatBytes(bytes)}{inLatest && total ? ` · ${Math.round(bytes / total * 100)}%` : ''}</span>
+              </summary>
+              {openRows.has(rowId) ? <div className="space-y-2 border-t border-[var(--color-border)] bg-[var(--color-surface-container-low)] p-3">
+                <p className="text-[10px] text-[var(--color-text-tertiary)]">{l.first} {event.callId} · {l.message} {event.messageIndex + 1} / {l.block} {blockIndex + 1} · {event.observations.length} {l.carried}</p>
+                {link?.status === 'conflict' ? <p className="text-[11px] text-[var(--color-warning)]">{l.conflict}</p> : null}
+                {path ? <button type="button" onClick={() => { setPreviewError(null); void useWorkspacePanelStore.getState().openPreview(sessionId, path, 'file').catch((error: unknown) => setPreviewError(error instanceof Error ? error.message : String(error))) }} className="max-w-full truncate text-left font-mono text-[11px] text-[var(--color-info)] underline" title={path}>{l.openFile}：{path}</button> : null}
+                <ContextBlockView block={block} toolCalls={toolCalls} sessionId={sessionId} />
+              </div> : null}
+            </details></div>
+          })}
+        </div>
+      </div>
+    })}
+    {!loading && timeline.segments.length === 0 ? <p className="py-4 text-xs text-[var(--color-text-tertiary)]">{l.empty}</p> : null}
+  </section>
 }
 
 function ContextAuditCall({
   sessionId,
   call,
   previous,
-  allCalls,
+  history,
   newestIndex,
   callCount,
 }: {
   sessionId: string
   call: TraceCallRecord
   previous: TraceCallRecord | undefined
-  allCalls: TraceCallRecord[]
+  history: HistoricalRequest[]
   newestIndex: number
   callCount: number
 }) {
@@ -219,17 +387,16 @@ function ContextAuditCall({
         ])
         const nextCall = currentDetail.call
         const priorCall = priorDetail?.call ?? null
-        const [request, priorRequest, historicalRequests] = await Promise.all([
+        const [request, priorRequest] = await Promise.all([
           loadRequestBody(sessionId, nextCall),
           priorCall ? loadRequestBody(sessionId, priorCall) : Promise.resolve(null),
-          loadHistoricalRequests(sessionId, allCalls),
         ])
         if (cancelled) return
         setDetail(nextCall)
         setCurrentBody(request)
         setPreviousBody(priorRequest)
         const parsedCurrent = parseTraceRequestBody(request.text, nextCall.source)
-        setMessageTimings(parsedCurrent ? buildMessageTimingVisuals(parsedCurrent.messages, historicalRequests) : null)
+        setMessageTimings(parsedCurrent ? buildMessageTimingVisuals(parsedCurrent.messages, history) : null)
         setLoadError(null)
       } catch (cause) {
         if (!cancelled) setLoadError(cause instanceof Error ? cause.message : String(cause))
@@ -237,7 +404,7 @@ function ContextAuditCall({
     }
     void load()
     return () => { cancelled = true }
-  }, [allCalls, call.id, open, previous?.id, sessionId])
+  }, [history, call.id, open, previous?.id, sessionId])
 
   const activeCall = detail ?? call
   const analysis = useMemo(
@@ -271,6 +438,7 @@ function ContextAuditCall({
 
   return (
     <details
+      id={`audit-snapshot-${call.id}`}
       className="group overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-container-low)]"
       onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
     >
@@ -357,7 +525,7 @@ function ContextAuditCall({
                 {currentBody.file ? <span className="truncate font-mono">{currentBody.file}</span> : null}
                 <CopyButton text={currentBody.text} label={t('contextAudit.copyBody')} copiedLabel={t('contextAudit.copied')} className="ml-auto shrink-0 rounded border border-[var(--color-border)] px-1.5 py-0.5 hover:text-[var(--color-text-primary)]" />
               </div>
-          <FormattedRequestView call={activeCall} text={currentBody.text} messageTimings={messageTimings} />
+          <FormattedRequestView call={activeCall} text={currentBody.text} messageTimings={messageTimings} sessionId={sessionId} />
               <details className="mt-2 rounded border border-[var(--color-border)] bg-[var(--color-surface-container-low)]">
                 <summary className="cursor-pointer px-2 py-1.5 text-[10px] text-[var(--color-text-secondary)]">{t('contextAudit.rawJson')}</summary>
                 <pre className="max-h-[520px] overflow-auto whitespace-pre-wrap break-words border-t border-[var(--color-border)] p-2 font-mono text-[10px] leading-4 text-[var(--color-text-secondary)]">{currentBody.text || t('contextAudit.emptyBody')}</pre>
@@ -557,7 +725,7 @@ function MaterialWatch({ materials }: { materials: ReadMaterial[] }) {
   )
 }
 
-function FormattedRequestView({ call, text, messageTimings }: { call: TraceCallRecord; text: string; messageTimings: MessageTimingVisual[] | null }) {
+function FormattedRequestView({ call, text, messageTimings, sessionId }: { call: TraceCallRecord; text: string; messageTimings: MessageTimingVisual[] | null; sessionId: string }) {
   const t = useTranslation()
   const request = useMemo(() => parseTraceRequestBody(text, call.source), [call.source, text])
   if (!request) {
@@ -581,7 +749,7 @@ function FormattedRequestView({ call, text, messageTimings }: { call: TraceCallR
         <summary className="cursor-pointer px-2 py-1.5 text-[11px] font-medium text-[var(--color-text-primary)]">{t('contextAudit.messageChain', { count: request.messages.length })}</summary>
         <div className="flex flex-col gap-1.5 border-t border-[var(--color-border)] p-2">
           <p className="text-[10px] leading-4 text-[var(--color-text-tertiary)]">{t('contextAudit.barExplanation')}</p>
-          {request.messages.map((message, index) => <ContextMessageView key={index} message={message} index={index} toolCalls={toolCalls} sizeVisual={messageSizeVisuals[index]!} timing={messageTimings?.[index]} />)}
+          {request.messages.map((message, index) => <ContextMessageView key={index} message={message} index={index} toolCalls={toolCalls} sizeVisual={messageSizeVisuals[index]!} timing={messageTimings?.[index]} sessionId={sessionId} />)}
           {request.messages.length === 0 ? <div className="text-[10px] text-[var(--color-text-tertiary)]">{t('contextAudit.noMessages')}</div> : null}
         </div>
       </details>
@@ -610,7 +778,7 @@ function roleLabel(role: NormalizedMessage['role'], t: Translate): string {
   return t(`contextAudit.role.${role}` as TranslationKey)
 }
 
-function ContextMessageView({ message, index, toolCalls, sizeVisual, timing }: { message: NormalizedMessage; index: number; toolCalls: Map<string, ToolCallReference>; sizeVisual: MessageSizeVisual; timing: MessageTimingVisual | undefined }) {
+function ContextMessageView({ message, index, toolCalls, sizeVisual, timing, sessionId }: { message: NormalizedMessage; index: number; toolCalls: Map<string, ToolCallReference>; sizeVisual: MessageSizeVisual; timing: MessageTimingVisual | undefined; sessionId: string }) {
   const t = useTranslation()
   const contentBytes = message.content.reduce((total, block) => total + byteLength(blockText(block)), 0)
   const summaryLabel = messageSummaryLabel(message, toolCalls, t)
@@ -629,7 +797,7 @@ function ContextMessageView({ message, index, toolCalls, sizeVisual, timing }: {
         </span>
       </summary>
       <div className="flex flex-col gap-2 border-t border-[var(--color-border)] p-2">
-        {message.content.map((block, blockIndex) => <ContextBlockView key={blockIndex} block={block} toolCalls={toolCalls} />)}
+        {message.content.map((block, blockIndex) => <ContextBlockView key={blockIndex} block={block} toolCalls={toolCalls} sessionId={sessionId} />)}
       </div>
     </details>
   )
@@ -687,13 +855,13 @@ function compactValue(value: unknown): string {
   return text.length > 96 ? `${text.slice(0, 93)}…` : text
 }
 
-function ContextBlockView({ block, toolCalls }: { block: NormalizedBlock; toolCalls: Map<string, ToolCallReference> }) {
+function ContextBlockView({ block, toolCalls, sessionId }: { block: NormalizedBlock; toolCalls: Map<string, ToolCallReference>; sessionId: string }) {
   const t = useTranslation()
   switch (block.type) {
     case 'text':
-      return <ContentBlock label={t('contextAudit.textContent')}><ReadableContent value={block.text} /></ContentBlock>
+      return <ContentBlock label={t('contextAudit.textContent')}><ReadableContent value={block.text} sessionId={sessionId} /></ContentBlock>
     case 'thinking':
-      return <ContentBlock label={t('contextAudit.thinkingContent')}><ReadableContent value={block.thinking} /></ContentBlock>
+      return <ContentBlock label={t('contextAudit.thinkingContent')}><ReadableContent value={block.thinking} sessionId={sessionId} /></ContentBlock>
     case 'tool_use':
       return <ContentBlock label={t('contextAudit.toolLabel', { tool: block.name || t('contextAudit.unnamedTool') })} meta={block.id}><JsonValueView value={block.input} /></ContentBlock>
     case 'tool_result': {
@@ -701,7 +869,7 @@ function ContextBlockView({ block, toolCalls }: { block: NormalizedBlock; toolCa
       const toolName = toolCall?.name
       return <ContentBlock label={t('contextAudit.toolListSummary', { status: block.isError ? t('contextAudit.toolFailed') : t('contextAudit.toolResult'), tools: toolName ?? block.toolUseId ?? t('contextAudit.unknownTool') })} meta={block.toolUseId}>
         {toolCall ? <AssociatedToolCallView toolCall={toolCall} /> : <div className="mb-2 rounded border border-[var(--color-warning)]/30 bg-[var(--color-warning)]/10 px-2 py-1 text-[10px] text-[var(--color-text-secondary)]">{t('contextAudit.missingToolCall')}</div>}
-        <ReadableContent value={block.content} stripReadLineNumbers={toolName?.toLowerCase() === 'read'} />
+        <ReadableContent value={block.content} stripReadLineNumbers={toolName?.toLowerCase() === 'read'} sessionId={sessionId} />
       </ContentBlock>
     }
     case 'image':
@@ -737,7 +905,7 @@ function ContentBlock({ label, meta, children }: { label: string; meta?: string;
   )
 }
 
-function ReadableContent({ value, stripReadLineNumbers = false }: { value: unknown; stripReadLineNumbers?: boolean }) {
+function ReadableContent({ value, stripReadLineNumbers = false, sessionId }: { value: unknown; stripReadLineNumbers?: boolean; sessionId?: string }) {
   const t = useTranslation()
   const rawText = contentToText(value)
   const text = stripReadLineNumbers ? stripToolReadLineNumbers(rawText) : rawText
@@ -752,7 +920,7 @@ function ReadableContent({ value, stripReadLineNumbers = false }: { value: unkno
   }
   return <>
     <EncodingNotice text={text} />
-    <MarkdownRenderer content={beautifyDisplayText(text)} variant="compact" cache={false} className="context-audit-markdown break-words text-xs leading-5" />
+    <MarkdownRenderer content={beautifyDisplayText(text)} variant="compact" cache={false} onLinkClick={sessionId ? (href) => openPreviewLink(href, sessionId) : undefined} className="context-audit-markdown break-words text-xs leading-5" />
   </>
 }
 
@@ -890,22 +1058,6 @@ async function loadRequestBody(sessionId: string, call: TraceCallRecord): Promis
   } catch {
     return { text: call.request.body.preview, isFull: false }
   }
-}
-
-async function loadHistoricalRequests(sessionId: string, calls: TraceCallRecord[]): Promise<HistoricalRequest[]> {
-  const orderedCalls = calls.slice().sort((left, right) => left.startedAt.localeCompare(right.startedAt))
-  const requests: HistoricalRequest[] = []
-  // Raw bodies can be large; bound parallel local reads so opening an audit item
-  // does not make the desktop app contend with hundreds of files at once.
-  for (let index = 0; index < orderedCalls.length; index += 4) {
-    const batch = await Promise.all(orderedCalls.slice(index, index + 4).map(async (historicalCall) => {
-      const body = await loadRequestBody(sessionId, historicalCall)
-      const parsed = parseTraceRequestBody(body.text, historicalCall.source)
-      return parsed ? { call: historicalCall, messages: parsed.messages } : null
-    }))
-    requests.push(...batch.filter((request): request is HistoricalRequest => request !== null))
-  }
-  return requests
 }
 
 export function buildMessageTimingVisuals(
