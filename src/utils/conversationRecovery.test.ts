@@ -1,7 +1,36 @@
 import { describe, expect, test } from 'bun:test'
 import type { Message } from '../types/message.js'
 import { deserializeMessages } from './conversationRecovery.js'
-import { normalizeMessagesForAPI } from './messages.js'
+import { createAssistantMessage, createUserMessage, normalizeMessagesForAPI } from './messages.js'
+
+test('resume salvages intact text around damaged blocks without changing the transcript', () => {
+  const prompt = createUserMessage({ content: 'original question' })
+  const assistant = createAssistantMessage({ content: [{ type: 'text', text: 'partial answer' }] })
+  ;(assistant.message.content as unknown[]).push(null, { type: 'tool_use', id: null, name: 'Read' })
+  ;(assistant.message.content as unknown[]).push({ type: 'thinking', thinking: null, signature: 'bad' })
+  const next = createUserMessage({ content: 'continue' })
+  const stored = [prompt, assistant, next]
+  const before = JSON.stringify(stored)
+  const recovered = deserializeMessages(stored)
+  expect(recovered.find(m => m.type === 'assistant' && m.uuid === assistant.uuid)?.message.content).toEqual([{ type: 'text', text: 'partial answer' }, { type: 'text', text: '[Damaged tool call: Read]' }])
+  expect(recovered.some(m => m.type === 'user' && m.uuid === next.uuid)).toBe(true)
+  expect(JSON.stringify(stored)).toBe(before)
+})
+
+test('resume keeps readable content of a tool result whose ID was damaged', () => {
+  const msg = createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'x', content: 'valuable result' }] })
+  ;(msg.message.content as any[])[0].tool_use_id = null
+  const recovered = deserializeMessages([msg])
+  expect(recovered[0]?.message.content).toEqual([{ type: 'text', text: '[Recovered tool result without an ID]\nvaluable result' }])
+})
+
+test('resume removes invalid permission mode without mutating stored message', () => {
+  const msg = createUserMessage({ content: 'hello' })
+  ;(msg as any).permissionMode = 'damaged-mode'
+  const recovered = deserializeMessages([msg])
+  expect((recovered[0] as any).permissionMode).toBeUndefined()
+  expect((msg as any).permissionMode).toBe('damaged-mode')
+})
 
 describe('deserializeMessages malformed attachments', () => {
   test.each([

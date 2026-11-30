@@ -2973,20 +2973,18 @@ export function filterUnresolvedToolUses(messages: Message[]): Message[] {
     return messages
   }
 
-  // Filter out assistant messages whose tool_use blocks are all unresolved
-  return messages.filter(msg => {
-    if (msg.type !== 'assistant') return true
+  // Discard only unresolved calls. A partial response may also contain useful
+  // text or completed calls; dropping the whole message loses that history.
+  return messages.flatMap(msg => {
+    if (msg.type !== 'assistant') return [msg]
     const content = msg.message.content
-    if (!Array.isArray(content)) return true
-    const toolUseBlockIds: string[] = []
-    for (const b of content) {
-      if (b.type === 'tool_use') {
-        toolUseBlockIds.push(b.id)
-      }
-    }
-    if (toolUseBlockIds.length === 0) return true
-    // Remove message only if ALL its tool_use blocks are unresolved
-    return !toolUseBlockIds.every(id => unresolvedIds.has(id))
+    if (!Array.isArray(content)) return [msg]
+    const kept = content.filter(
+      block => block.type !== 'tool_use' || !unresolvedIds.has(block.id),
+    )
+    if (kept.length === content.length) return [msg]
+    if (kept.length === 0) return []
+    return [{ ...msg, message: { ...msg.message, content: kept } }]
   })
 }
 

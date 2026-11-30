@@ -225,6 +225,45 @@ function dropMalformedAttachments(messages: Message[]): Message[] {
   return filtered
 }
 
+// Transcripts are untrusted JSON: a damaged block must not prevent loading the
+// rest of the session. Repair an in-memory copy; never rewrite the transcript.
+function recoverMalformedMessageBlocks(messages: Message[]): Message[] {
+  return messages.flatMap(message => {
+    if (!message || typeof message !== 'object') return []
+    if (message.type !== 'user' && message.type !== 'assistant') return [message]
+    const payload = message.message
+    if (!payload || typeof payload !== 'object') return []
+    const content = payload.content
+    if (typeof content === 'string') {
+      return message.type === 'assistant'
+        ? [{ ...message, message: { ...payload, content: [{ type: 'text' as const, text: content }] } }]
+        : [message]
+    }
+    if (!Array.isArray(content)) return []
+    let changed = false
+    const blocks = content.flatMap(block => {
+      if (!block || typeof block !== 'object' || typeof block.type !== 'string') { changed = true; return [] }
+      if (block.type === 'text' && typeof block.text !== 'string') { changed = true; return [] }
+      if (block.type === 'thinking' && (typeof block.thinking !== 'string' || (block.signature !== undefined && typeof block.signature !== 'string'))) { changed = true; return [] }
+      if (block.type === 'redacted_thinking' && typeof block.data !== 'string') { changed = true; return [] }
+      if (block.type === 'tool_use' && (typeof block.id !== 'string' || !block.id || typeof block.name !== 'string' || !block.name)) {
+        changed = true
+        const name = typeof block.name === 'string' && block.name ? block.name : 'unknown'
+        return [{ type: 'text' as const, text: `[Damaged tool call: ${name}]` }]
+      }
+      if (block.type === 'tool_result' && (typeof block.tool_use_id !== 'string' || !block.tool_use_id)) {
+        changed = true
+        const text = typeof block.content === 'string' ? block.content : Array.isArray(block.content)
+          ? block.content.filter(part => part && part.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n') : ''
+        return [{ type: 'text' as const, text: `[Recovered tool result without an ID]${text ? `\n${text}` : ''}` }]
+      }
+      return [block]
+    })
+    if (blocks.length === 0) return []
+    return !changed ? [message] : [{ ...message, message: { ...payload, content: blocks } }]
+  })
+}
+
 export type TeleportRemoteResponse = {
   log: Message[]
   branch?: string
@@ -260,22 +299,12 @@ export function deserializeMessagesWithInterruptDetection(
 ): DeserializeResult {
   try {
     // Transform legacy attachment types before processing
-    const migratedMessages = dropMalformedAttachments(serializedMessages).map(
-      migrateLegacyAttachmentTypes,
-    )
-
-    // Strip invalid permissionMode values from deserialized user messages.
-    // The field is unvalidated JSON from disk and may contain modes from a different build.
     const validModes = new Set<string>(PERMISSION_MODES)
-    for (const msg of migratedMessages) {
-      if (
-        msg.type === 'user' &&
-        msg.permissionMode !== undefined &&
-        !validModes.has(msg.permissionMode)
-      ) {
-        msg.permissionMode = undefined
-      }
-    }
+    const migratedMessages = dropMalformedAttachments(recoverMalformedMessageBlocks(serializedMessages))
+      .map(migrateLegacyAttachmentTypes)
+      .map(msg => msg.type === 'user' && msg.permissionMode !== undefined && !validModes.has(msg.permissionMode)
+        ? { ...msg, permissionMode: undefined }
+        : msg)
 
     // Filter out unresolved tool uses and any synthetic messages that follow them
     const filteredToolUses = filterUnresolvedToolUses(
@@ -643,12 +672,12 @@ export async function loadConversationForResume(
       // Copy file history for resume
       void copyFileHistoryForResume(log)
 
-      messages = log.messages
+      messages = recoverMalformedMessageBlocks(log.messages)
       checkResumeConsistency(messages)
     }
 
     // Filter unsafe persisted payloads before any resume-side effects.
-    messages = dropMalformedAttachments(messages!)
+    messages = dropMalformedAttachments(recoverMalformedMessageBlocks(messages!))
 
     // Restore skill state from invoked_skills attachments before deserialization.
     // This ensures skills survive multiple compaction cycles after resume.

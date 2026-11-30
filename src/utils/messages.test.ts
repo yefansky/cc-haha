@@ -5,9 +5,26 @@ import type { Attachment } from './attachments.js'
 import {
   createAssistantMessage,
   createUserMessage,
+  filterUnresolvedToolUses,
   normalizeAttachmentForAPI,
   normalizeMessagesForAPI,
 } from './messages.js'
+
+test('resume preserves text and completed calls from a partially interrupted assistant', () => {
+  const msg = assistant('response', [
+    { type: 'text', text: 'useful partial answer' },
+    toolUse('complete'),
+    toolUse('interrupted'),
+  ])
+  const result = toolResult('complete')
+  const before = JSON.stringify(msg)
+  const recovered = filterUnresolvedToolUses([msg, result])
+  expect(recovered[0]?.message.content).toEqual([
+    { type: 'text', text: 'useful partial answer' }, toolUse('complete'),
+  ])
+  expect(recovered[1]).toBe(result)
+  expect(JSON.stringify(msg)).toBe(before)
+})
 
 function assistant(
   messageId: string,
