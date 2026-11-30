@@ -109,6 +109,56 @@ export function createProjectFoldersStore(storage = defaultStorage()) {
     // Serialize requests in this renderer; the server applies operations to its latest state.
     let queue: Promise<unknown> = Promise.resolve()
     const initialized = new Set<string>()
+    const saveLocal = (state: PersistedState): boolean => {
+      try {
+        storage?.setItem(PROJECT_FOLDERS_STORAGE_KEY, JSON.stringify(state))
+        set(state)
+        return true
+      } catch {
+        return false
+      }
+    }
+    // A development server or an externally managed config directory can be read-only.
+    // Keep the old per-origin preference behavior as a fallback in that case, so a failed
+    // server write never turns a previously working pin action into a silent data loss.
+    const applyLocalFallback = (projectPath: string, action: string, extra: Record<string, unknown>): boolean => {
+      const key = normalizeProjectFolderKey(projectPath)
+      if (!key) return false
+      const state = get()
+      const legacy = extra.legacy && typeof extra.legacy === 'object' && !Array.isArray(extra.legacy)
+        ? extra.legacy as Partial<ProjectFolders>
+        : EMPTY_PROJECT_FOLDERS
+      const existing = state.projects[key]
+      const source = existing ?? (action === 'initialize' ? legacy : EMPTY_PROJECT_FOLDERS)
+      const mountedRoots = readFolders(source.mountedRoots).filter(item => normalizeProjectFolderKey(item.path) !== key)
+      let current: ProjectFolders = {
+        mountedRoots,
+        pinnedFolders: readFolders(source.pinnedFolders).filter(item => inside(item.path, key) || mountedRoots.some(root => inside(item.path, root.path))),
+        showHiddenFolders: source.showHiddenFolders === true,
+      }
+      const itemPath = typeof extra.path === 'string' ? normalizeAbsolutePath(extra.path) : ''
+      const itemKey = normalizeProjectFolderKey(itemPath)
+      if (!['initialize', 'setShowHiddenFolders'].includes(action) && !itemKey) return false
+      if (action === 'addMountedRoot') {
+        if (itemKey === key || current.mountedRoots.some(root => normalizeProjectFolderKey(root.path) === itemKey)) return false
+        current = { ...current, mountedRoots: [...current.mountedRoots, folder(itemPath)] }
+      }
+      if (action === 'removeMountedRoot') current = { ...current, mountedRoots: current.mountedRoots.filter(root => normalizeProjectFolderKey(root.path) !== itemKey), pinnedFolders: current.pinnedFolders.filter(item => !inside(item.path, itemPath)) }
+      if (action === 'pinFolder') {
+        if (!inside(itemPath, key) && !current.mountedRoots.some(root => inside(itemPath, root.path))) return false
+        if (current.pinnedFolders.some(item => normalizeProjectFolderKey(item.path) === itemKey)) return false
+        current = { ...current, pinnedFolders: [...current.pinnedFolders, folder(itemPath)] }
+      }
+      if (action === 'unpinFolder') {
+        if (!current.pinnedFolders.some(item => normalizeProjectFolderKey(item.path) === itemKey)) return false
+        current = { ...current, pinnedFolders: current.pinnedFolders.filter(item => normalizeProjectFolderKey(item.path) !== itemKey) }
+      }
+      if (action === 'setShowHiddenFolders') {
+        if (typeof extra.show !== 'boolean') return false
+        current = { ...current, showHiddenFolders: extra.show }
+      }
+      return saveLocal({ version: 1, projects: { ...state.projects, [key]: current }, legacyClaimedBy: state.legacyClaimedBy ?? key })
+    }
     const perform = (projectPath: string, action: string, extra: Record<string, unknown> = {}) => {
       const key = normalizeProjectFolderKey(projectPath)
       if (!key) return Promise.resolve(false)
@@ -120,7 +170,9 @@ export function createProjectFoldersStore(storage = defaultStorage()) {
           if (revision !== getApiContextRevision()) return false
           if (JSON.stringify(get().projects) !== JSON.stringify(response.projectFolders)) set({ projects: response.projectFolders })
           return true
-        } catch { return false }
+        } catch {
+          return applyLocalFallback(projectPath, action, extra)
+        }
       }
       const result = queue.then(run, run)
       queue = result

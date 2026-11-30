@@ -43,17 +43,17 @@ describe('projectFoldersStore', () => {
     expect(secondOrigin.getState().projects['c:/project']!.showHiddenFolders).toBe(true)
     expect(storage.getItem(PROJECT_FOLDERS_STORAGE_KEY)).toBe(original)
   })
-  it('retains local data and rejects mutations when migration fails; recovers on retry', async () => {
+  it('falls back to the current origin when the server preference write fails, then recovers on retry', async () => {
     const storage = memoryStorage()
     const original = JSON.stringify({ version: 1, projects: { '/repo': { mountedRoots: [], pinnedFolders: [{ path: '/repo/docs' }], showHiddenFolders: false } } })
     storage.setItem(PROJECT_FOLDERS_STORAGE_KEY, original)
     const store = createProjectFoldersStore(storage)
     vi.mocked(api.post).mockRejectedValueOnce(new Error('offline'))
-    expect(await store.getState().unpinFolder('/repo', '/repo/docs')).toBe(false)
-    expect(store.getState().projects['/repo']!.pinnedFolders).toHaveLength(1)
-    expect(storage.getItem(PROJECT_FOLDERS_STORAGE_KEY)).toBe(original)
+    expect(await store.getState().unpinFolder('/repo', '/repo/docs')).toBe(true)
+    expect(store.getState().projects['/repo']!.pinnedFolders).toHaveLength(0)
+    expect(storage.getItem(PROJECT_FOLDERS_STORAGE_KEY)).not.toBe(original)
     expect(await store.getState().initializeProject('/repo')).toBe(true)
-    expect(store.getState().projects['/repo']!.pinnedFolders).toHaveLength(1)
+    expect(store.getState().projects['/repo']!.pinnedFolders).toHaveLength(0)
   })
   it('keeps browsing with unavailable or corrupt legacy storage and rejects out-of-root pins', async () => {
     const unavailable = { getItem: () => { throw new Error('disabled') }, setItem: () => { throw new Error('disabled') } }
