@@ -2,12 +2,13 @@ import type { ProviderModelCatalogEntry } from '../../types/provider.js'
 import { ApiError } from '../../middleware/errorHandler.js'
 
 export type SeasunManagerCredentials = { accessToken: string; refreshToken?: string }
-type SeasunAuthorization = { apiKey: string; modelCatalog: ProviderModelCatalogEntry[]; identityConnected: true; credentials?: SeasunManagerCredentials }
+type SeasunAuthorization = { apiKey: string; baseUrl?: string; modelCatalog: ProviderModelCatalogEntry[]; identityConnected: true; credentials?: SeasunManagerCredentials }
 
 export const seasunReconnectRequired = () => new ApiError(401, 'Reconnect Seasun to refresh models', 'PROVIDER_RECONNECT_REQUIRED')
 const modelRefreshFailed = () => new ApiError(502, 'Seasun model refresh failed; cached models were retained', 'PROVIDER_MODEL_REFRESH_FAILED')
 
 export const SEASUN_GATEWAY = 'https://aihub.seasungame.com/airoute'
+export const SEASUN_DIRECT_GATEWAY = 'https://aihub.seasungame.com/aidirect'
 export const SEASUN_MANAGER = 'https://aihub.seasungame.com/aimanager'
 export const SEASUN_LOGIN = 'https://sso.seasungame.com/seasun-login/#/auth/login?channel=tokenHub&redirect=ccswitch%3A%2F%2Fseasun-sso%2Fcallback'
 
@@ -24,7 +25,22 @@ export function parseSeasunCallback(raw: string) {
   return { token, verifySign, tokenType }
 }
 
-export function parseSeasunModels(raw: unknown): ProviderModelCatalogEntry[] {
+export function parseSeasunRoute(raw: unknown): string {
+  const value = raw as { base_url?: unknown; is_direct?: unknown } | undefined
+  if (value?.is_direct === false && value.base_url === SEASUN_GATEWAY) return SEASUN_GATEWAY
+  if (value?.is_direct === true && value.base_url === SEASUN_DIRECT_GATEWAY) return SEASUN_DIRECT_GATEWAY
+  throw modelRefreshFailed()
+}
+
+export function seasunModelEndpoint(baseUrl: string, apiFormat: string): string {
+  if (![SEASUN_GATEWAY, SEASUN_DIRECT_GATEWAY].includes(baseUrl)) throw modelRefreshFailed()
+  const suffix = apiFormat === 'openai_responses' ? '/responses' : apiFormat === 'openai_chat' ? '/v1/chat/completions'
+    : apiFormat === 'anthropic' ? baseUrl === SEASUN_DIRECT_GATEWAY ? '/v1/messages' : '/anthropic/v1/messages' : undefined
+  if (!suffix) throw modelRefreshFailed()
+  return baseUrl + suffix
+}
+
+export function parseSeasunModels(raw: unknown, baseUrl = SEASUN_GATEWAY): ProviderModelCatalogEntry[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
   return raw.flatMap(value => {
@@ -32,14 +48,15 @@ export function parseSeasunModels(raw: unknown): ProviderModelCatalogEntry[] {
     if (value.enabled !== true || value.available !== true || !['active', 'available'].includes(value.status)) return []
     const clients = Array.isArray(value.clients) ? value.clients : []
     const capabilities = Array.isArray(value.capabilities) ? value.capabilities : []
-    const apiFormat = capabilities.includes('responses') && clients.includes('codex') ? 'openai_responses'
-      : capabilities.includes('chat') && clients.includes('grok') ? 'openai_chat'
-        : clients.includes('claude') ? 'anthropic' : undefined
+    // This catalog launches Claude Code: prefer its native route when a model
+    // also advertises transports for other clients.
+    const apiFormat = clients.includes('claude') ? 'anthropic'
+      : capabilities.includes('responses') && clients.includes('codex') ? 'openai_responses'
+        : capabilities.includes('chat') && clients.includes('grok') ? 'openai_chat' : undefined
     if (!apiFormat) return []
     seen.add(value.public_model)
-    const suffix = apiFormat === 'openai_responses' ? '/responses' : apiFormat === 'openai_chat' ? '/v1/chat/completions' : '/anthropic/v1/messages'
     return [{ id: value.public_model, capabilities: [], transport: {
-      apiFormat, endpoint: SEASUN_GATEWAY + suffix,
+      apiFormat, endpoint: seasunModelEndpoint(baseUrl, apiFormat),
       ...(apiFormat !== 'anthropic' ? { features: { preserveReasoning: true, strictStream: true } } : {}),
     } } satisfies ProviderModelCatalogEntry]
   })
@@ -78,16 +95,8 @@ export async function exchangeSeasunCallback(raw: string, signal: AbortSignal, r
   const refreshToken = refreshTokens[0]
   if (!validToken(accessToken) || refreshTokens.length > 1 || (refreshToken !== undefined && !validToken(refreshToken))) throw new Error('login_failed')
   const credentials = { accessToken, ...(refreshToken ? { refreshToken } : {}) }
-  const keys = await request(`${SEASUN_MANAGER}/api/v1/auth/me/api-key`, {
-    headers: { Authorization: `Bearer ${accessToken}` }, redirect: 'error',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
-  })
-  if (keys.status === 403) return { apiKey: '', modelCatalog: [], identityConnected: true, credentials }
-  if (!keys.ok) throw new Error('login_failed')
-  const payload = await boundedJson(keys)
-  if (payload.code !== 0 || !payload.data || typeof payload.data !== 'object') throw new Error('login_failed')
-  const data = payload.data
-  return { apiKey: typeof data.apiKey === 'string' ? data.apiKey : '', modelCatalog: parseSeasunModels(data.models), identityConnected: true, credentials }
+  const result = await fetchSeasunModels(credentials, async updated => Object.assign(credentials, updated), request, signal, true)
+  return { ...result, identityConnected: true, credentials }
 }
 
 export function validToken(value: unknown): value is string {
@@ -100,24 +109,44 @@ export async function fetchSeasunModels(
   persist: (credentials: SeasunManagerCredentials) => Promise<void>,
   request: typeof fetch = fetch,
   signal?: AbortSignal,
+  allowEmpty = false,
 ) {
-  const payload = await fetchSeasunManagement(credentials, persist, 'api-key', request, signal)
-  if (!payload?.data || !validToken(payload.data.apiKey)) throw modelRefreshFailed()
+  // Bound the complete route/catalog/key resolution, not each lookup separately.
+  const deadline = AbortSignal.timeout(20000)
+  signal = signal ? AbortSignal.any([deadline, signal]) : deadline
+  let current = credentials
+  const save = async (updated: SeasunManagerCredentials) => { await persist(updated); current = updated }
+  const route = await fetchSeasunManagement(current, save, 'base-url', request, signal)
+  const baseUrl = parseSeasunRoute(route.data)
+  let payload
+  try { payload = await fetchSeasunManagement(current, save, 'api-key', request, signal) }
+  catch (error) {
+    if (allowEmpty && error instanceof ApiError && error.statusCode === 403) return { apiKey: '', baseUrl, modelCatalog: [] }
+    throw error
+  }
+  if (!payload?.data || (baseUrl === SEASUN_GATEWAY && !validToken(payload.data.apiKey))) throw modelRefreshFailed()
   const raw = payload.data.models
   if (!Array.isArray(raw) || raw.some(value => !value || typeof value.public_model !== 'string' || !value.public_model.trim() ||
     typeof value.enabled !== 'boolean' || typeof value.available !== 'boolean' || typeof value.status !== 'string' ||
     !Array.isArray(value.clients) || !value.clients.every((v: unknown) => typeof v === 'string') ||
     !Array.isArray(value.capabilities) || !value.capabilities.every((v: unknown) => typeof v === 'string'))) throw modelRefreshFailed()
-  const modelCatalog = parseSeasunModels(raw)
-  if (!modelCatalog.length) throw modelRefreshFailed()
-  return { apiKey: payload.data.apiKey as string, modelCatalog }
+  const modelCatalog = parseSeasunModels(raw, baseUrl)
+  if (!modelCatalog.length && !allowEmpty) throw modelRefreshFailed()
+  if (!modelCatalog.length) return { apiKey: '', baseUrl, modelCatalog }
+  if (baseUrl === SEASUN_DIRECT_GATEWAY) {
+    // Query only: ensure can create a key and must never be retried implicitly.
+    const direct = await fetchSeasunManagement(current, save, 'direct-key', request, signal)
+    if (!validToken(direct.data?.api_key) || direct.data.base_url !== baseUrl || direct.data.key_status !== 'active' || direct.data.lifecycle_status !== 'active' || direct.data.configuration_status !== 'configured') throw seasunReconnectRequired()
+    return { apiKey: direct.data.api_key as string, baseUrl, modelCatalog }
+  }
+  return { apiKey: payload.data.apiKey as string, baseUrl, modelCatalog }
 }
 
 /** Only fixed manager resources may receive the management identity. */
 export async function fetchSeasunManagement(
   credentials: SeasunManagerCredentials,
   persist: (credentials: SeasunManagerCredentials) => Promise<void>,
-  resource: 'api-key' | 'quota-usage',
+  resource: 'api-key' | 'quota-usage' | 'base-url' | 'direct-key',
   request: typeof fetch = fetch,
   callerSignal?: AbortSignal,
 ) {

@@ -213,6 +213,12 @@ export type ServerMessage =
       effortLevel?: string
     }
   | {
+      type: 'runtime_config_deferred'
+      requestId: string
+      providerId: string | null
+      modelId: string
+    }
+  | {
       type: 'runtime_config_failed'
       requestId?: string
       providerId: string | null

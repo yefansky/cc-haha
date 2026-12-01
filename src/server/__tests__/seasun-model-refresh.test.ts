@@ -6,6 +6,7 @@ import { SeasunAuthService } from '../providerIntegrations/seasun/auth.js'
 import { exchangeSeasunCallback, SEASUN_MANAGER } from '../providerIntegrations/seasun/protocol.js'
 import { ProviderService } from '../services/providerService.js'
 import { handleApiRequest } from '../router.js'
+import { reconnectSeasunProvider } from '../providerIntegrations/seasun/credentials.js'
 
 const model = (id: string, clients = ['codex'], capabilities = ['responses']) => ({ public_model: id, clients, capabilities, enabled: true, available: true, status: 'active' })
 let home: string
@@ -13,6 +14,7 @@ let previous: string | undefined
 let originalFetch: typeof fetch
 let directory: unknown
 let unauthorized = false
+let direct = false
 let calls: { path: string; authorization: string | null }[]
 beforeEach(async () => {
   previous = process.env.CLAUDE_CONFIG_DIR
@@ -20,7 +22,7 @@ beforeEach(async () => {
   process.env.CLAUDE_CONFIG_DIR = home
   originalFetch = globalThis.fetch
   directory = [model('kept'), model('removed')]
-  unauthorized = false; calls = []
+  unauthorized = false; direct = false; calls = []
   globalThis.fetch = (async (input, init) => {
     const url = new URL(String(input))
     expect(url.origin).toBe(new URL(SEASUN_MANAGER).origin)
@@ -32,9 +34,11 @@ beforeEach(async () => {
       expect(JSON.parse(String(init?.body))).toEqual({ refresh_token: 'fake-refresh' })
       return Response.json({ code: 0, data: { access_token: 'fake-renewed', refresh_token: 'fake-rotated', expires_in: 3600 } })
     }
-    expect(url.pathname).toBe('/aimanager/api/v1/auth/me/api-key')
     expect(init?.redirect).toBe('error')
     if (unauthorized && authorization !== 'Bearer fake-renewed') return Response.json({}, { status: 401 })
+    if (url.pathname.endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: `https://aihub.seasungame.com/${direct ? 'aidirect' : 'airoute'}`, is_direct: direct } })
+    if (url.pathname.endsWith('/direct-key')) return Response.json({ code: 0, data: { api_key: 'fake-direct-key', base_url: 'https://aihub.seasungame.com/aidirect', key_status: 'active', lifecycle_status: 'active', configuration_status: 'configured' } })
+    expect(url.pathname).toBe('/aimanager/api/v1/auth/me/api-key')
     return Response.json({ code: 0, data: { apiKey: 'fake-model-key', models: directory } })
   }) as typeof fetch
 })
@@ -205,4 +209,61 @@ test('activation with no default is rejected without changing the active provide
   const service = new ProviderService()
   await expect(service.activateProvider(provider.id)).rejects.toThrow('Select a default model')
   expect((await service.listProviders()).activeId).toBeNull()
+})
+
+
+test('route mode changes require explicit reconnect and retain the previously confirmed key and cache', async () => {
+  const provider = await login()
+  direct = true
+  const response = await refresh(provider.id)
+  expect(response.status).toBe(401)
+  expect(await response.json()).toMatchObject({ error: 'PROVIDER_RECONNECT_REQUIRED' })
+  const saved = await new ProviderService().getProvider(provider.id)
+  expect(saved.apiKey).toBe(provider.apiKey)
+  expect(saved.baseUrl).toBe(provider.baseUrl)
+  expect(saved.modelCatalog).toEqual(provider.modelCatalog)
+})
+
+test('explicit reconnect commits the matching direct authorization and rebinds later refreshes', async () => {
+  const provider = await login()
+  direct = true
+  const service = new ProviderService()
+  await reconnectSeasunProvider(provider, async authorization => {
+    await service.upsertIntegratedProvider('seasun', authorization)
+  })
+  const saved = await service.getProvider(provider.id)
+  expect(saved.apiKey).toBe('fake-direct-key')
+  expect(saved.baseUrl).toBe('https://aihub.seasungame.com/aidirect')
+  expect((await refresh(provider.id)).status).toBe(200)
+  expect(calls.every(c => !c.path.includes('ensure'))).toBe(true)
+})
+
+test('failed explicit reconnect commit leaves the old provider credential binding usable', async () => {
+  const provider = await login()
+  direct = true
+  await expect(reconnectSeasunProvider(provider, async () => { throw new Error('save rejected') })).rejects.toThrow()
+  direct = false
+  expect((await refresh(provider.id)).status).toBe(200)
+  expect((await new ProviderService().getProvider(provider.id)).apiKey).toBe(provider.apiKey)
+})
+
+
+test('direct reconnect carries a rotated manager token through every lookup and persists it for later refreshes', async () => {
+  const provider = await login()
+  direct = true
+  unauthorized = true
+  const before = calls.length
+  const service = new ProviderService()
+  await reconnectSeasunProvider(provider, async authorization => {
+    await service.upsertIntegratedProvider('seasun', authorization)
+  })
+  const reconnectCalls = calls.slice(before)
+  expect(reconnectCalls.filter(c => c.path.endsWith('/auth/refresh'))).toHaveLength(1)
+  for (const suffix of ['/api-key', '/direct-key']) {
+    expect(reconnectCalls.filter(c => c.path.endsWith(suffix)).map(c => c.authorization)).toEqual(['Bearer fake-renewed'])
+  }
+  const refreshedBefore = calls.length
+  expect((await refresh(provider.id)).status).toBe(200)
+  expect(calls.slice(refreshedBefore).every(c => c.authorization === 'Bearer fake-renewed')).toBe(true)
+  expect(calls.filter(c => c.path.endsWith('/auth/refresh'))).toHaveLength(1)
 })

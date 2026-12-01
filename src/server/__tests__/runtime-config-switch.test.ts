@@ -7,6 +7,7 @@ import { conversationService } from '../services/conversationService.js'
 import { sessionService } from '../services/sessionService.js'
 import { ProviderService } from '../services/providerService.js'
 import { SettingsService } from '../services/settingsService.js'
+import { diagnosticsService } from '../services/diagnosticsService.js'
 
 let directory: string
 let previousConfig: string | undefined
@@ -25,6 +26,8 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'runtime-pair-test-'))
   previousConfig = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = directory
+  // Background diagnostic writes must not outlive this test's temporary config.
+  spyOn(diagnosticsService, 'recordEvent').mockResolvedValue({ ok: false, error: 'disabled in runtime switch tests' })
   running = false; failProvider = undefined; starts.length = 0; metadata.clear(); callbacks.clear(); sentUserMessages = 0
   const sent: any[] = []
   socket = { data: { sessionId: crypto.randomUUID(), channel: 'client', connectedAt: Date.now(), clientKind: 'full', sdkToken: null, serverPort: 1, serverHost: '127.0.0.1' },
@@ -60,7 +63,7 @@ afterEach(async () => {
   __resetWebSocketHandlerStateForTests(); mock.restore()
   if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = previousConfig
-  await rm(directory, { recursive: true, force: true })
+  await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
 async function settle(predicate: () => boolean) {
@@ -89,9 +92,17 @@ it('acknowledges the actual startup model during an active turn without waiting 
   expect(starts).toHaveLength(1)
 
   select('b', 'shared', 'actually-different')
-  await new Promise(resolve => setTimeout(resolve, 35))
+  await settle(() => socket.sent.some((m: any) => m.type === 'runtime_config_deferred' && m.requestId === 'actually-different'))
+  expect(socket.sent.find((m: any) => m.type === 'runtime_config_deferred')).toMatchObject({
+    requestId: 'actually-different', providerId: 'b', modelId: 'shared',
+  })
   expect(applied('actually-different')).toBe(false)
   expect(starts).toHaveLength(1)
+  const followupUuid = crypto.randomUUID()
+  handleWebSocket.message(socket, JSON.stringify({ type: 'user_message', content: 'follow up on original runtime', messageUuid: followupUuid }))
+  await settle(() => sentUserMessages === 2)
+  expect(starts).toHaveLength(1)
+  for (const callback of [...callbacks]) callback({ type: 'user', isReplay: true, uuid: followupUuid, message: { role: 'user', content: [] } })
   for (const callback of [...callbacks]) callback({ type: 'result', subtype: 'success', result: '', usage: {} })
   await settle(() => applied('actually-different'))
   expect(starts).toHaveLength(2)
@@ -189,7 +200,11 @@ it('defers rapid selections until the active turn completes and restores the ori
   handleWebSocket.message(socket, JSON.stringify({ type: 'user_message', content: 'offline turn', messageUuid: crypto.randomUUID() }))
   await settle(() => sentUserMessages === 1)
   select('b', 'b-main', 'deferred-first'); select('b', 'shared', 'deferred-last')
-  await new Promise(resolve => setTimeout(resolve, 35))
+  await settle(() => socket.sent.some((m: any) => m.type === 'runtime_config_deferred' && m.requestId === 'deferred-last'))
+  expect(socket.sent.filter((m: any) => m.type === 'runtime_config_deferred')).toEqual([
+    { type: 'runtime_config_deferred', requestId: 'deferred-first', providerId: 'b', modelId: 'b-main' },
+    { type: 'runtime_config_deferred', requestId: 'deferred-last', providerId: 'b', modelId: 'shared' },
+  ])
   expect(starts).toHaveLength(0)
   expect(applied('deferred-first') || applied('deferred-last')).toBe(false)
   expect(metadata.get(socket.data.sessionId).runtimeProviderId).toBe('a')
@@ -199,4 +214,96 @@ it('defers rapid selections until the active turn completes and restores the ori
   expect(starts).toHaveLength(1)
   expect(starts[0]).toMatchObject({ providerId: 'b', model: 'shared' })
   expect(metadata.get(socket.data.sessionId)).toMatchObject({ runtimeProviderId: 'a', runtimeModelId: 'shared' })
+  expect(socket.sent.find((m: any) => m.type === 'runtime_config_failed' && m.requestId === 'deferred-last')).toMatchObject({
+    providerId: 'b', modelId: 'shared', restored: { providerId: 'a', modelId: 'shared' },
+  })
+})
+
+
+it.each([false, true])('applies the deferred selection only after a stopped turn reaches its boundary (force=%s)', async force => {
+  spyOn(conversationService, 'sendInterrupt').mockReturnValue(true)
+  let forceKill: (() => void) | undefined
+  const schedule = globalThis.setTimeout
+  spyOn(globalThis, 'setTimeout').mockImplementation(((callback: (...args: any[]) => void, delay?: number, ...args: any[]) => {
+    if (delay === 3_000) {
+      forceKill = () => callback(...args)
+      return schedule(() => {}, 0)
+    }
+    return schedule(callback, delay, ...args)
+  }) as typeof setTimeout)
+  select('a', 'shared', 'confirmed'); await settle(() => applied('confirmed'))
+  running = true
+  handleWebSocket.message(socket, JSON.stringify({ type: 'user_message', content: 'offline turn', messageUuid: crypto.randomUUID() }))
+  await settle(() => sentUserMessages === 1)
+  select('b', 'shared', 'deferred-before-stop')
+  await settle(() => socket.sent.some((m: any) => m.type === 'runtime_config_deferred' && m.requestId === 'deferred-before-stop'))
+  handleWebSocket.message(socket, JSON.stringify({ type: 'user_message', content: 'queued before stop', messageUuid: crypto.randomUUID() }))
+  await settle(() => sentUserMessages === 2)
+  handleWebSocket.message(socket, JSON.stringify({ type: 'stop_generation' }))
+  expect(starts).toHaveLength(0)
+  expect(applied('deferred-before-stop')).toBe(false)
+  expect(forceKill).toBeDefined()
+  if (force) forceKill!()
+  else for (const callback of [...callbacks]) callback({ type: 'result', subtype: 'error_during_execution', is_error: true, result: '', usage: {} })
+  await settle(() => applied('deferred-before-stop'))
+  expect(starts).toHaveLength(1)
+  expect(starts[0]).toMatchObject({ providerId: 'b', model: 'shared' })
+  expect(metadata.get(socket.data.sessionId)).toMatchObject({ runtimeProviderId: 'b', runtimeModelId: 'shared' })
+  // A late stopped-turn result or its fallback timer cannot restart twice.
+  if (!force) forceKill!()
+  for (const callback of [...callbacks]) callback({ type: 'result', subtype: 'error_during_execution', is_error: true, result: '', usage: {} })
+  await new Promise(resolve => schedule(resolve, 10))
+  expect(starts).toHaveLength(1)
+})
+
+
+it.each([1, 2])('retains the old runtime until queued follow-ups are consumed and completed (followups=%s)', async count => {
+  select('a', 'shared', 'confirmed'); await settle(() => applied('confirmed'))
+  running = true
+  const emit = (message: any) => { for (const callback of [...callbacks]) callback(message) }
+  handleWebSocket.message(socket, JSON.stringify({ type: 'user_message', content: 'original turn', messageUuid: crypto.randomUUID() }))
+  await settle(() => sentUserMessages === 1)
+  select('b', 'shared', 'queued-switch')
+  await settle(() => socket.sent.some((m: any) => m.type === 'runtime_config_deferred' && m.requestId === 'queued-switch'))
+  const followups: string[] = []
+  for (let i = 0; i < count; i++) {
+    const uuid = crypto.randomUUID()
+    followups.push(uuid)
+    handleWebSocket.message(socket, JSON.stringify({ type: 'user_message', content: `follow-up ${i}`, messageUuid: uuid }))
+    await settle(() => sentUserMessages === i + 2)
+  }
+  // Socket delivery is not SDK consumption: the first result only ends the old input.
+  emit({ type: 'result', subtype: 'success', result: '', usage: {} })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  expect(starts).toHaveLength(0)
+  expect(applied('queued-switch')).toBe(false)
+  expect(metadata.get(socket.data.sessionId)).toMatchObject({ runtimeProviderId: 'a', runtimeModelId: 'shared' })
+  // The CLI can batch several follow-ups into one query and one terminal result.
+  for (const uuid of followups) emit({ type: 'user', isReplay: true, uuid, message: { role: 'user', content: [] } })
+  expect(applied('queued-switch')).toBe(false)
+  emit({ type: 'result', subtype: 'success', result: '', usage: {} })
+  await settle(() => applied('queued-switch'))
+  expect(starts).toHaveLength(1)
+  expect(starts[0]).toMatchObject({ providerId: 'b', model: 'shared' })
+})
+
+
+it('uses an explicit local-command consumption marker when a follow-up has no user replay', async () => {
+  select('a', 'shared', 'confirmed'); await settle(() => applied('confirmed'))
+  running = true
+  const emit = (message: any) => { for (const callback of [...callbacks]) callback(message) }
+  handleWebSocket.message(socket, JSON.stringify({ type: 'user_message', content: 'original turn', messageUuid: crypto.randomUUID() }))
+  await settle(() => sentUserMessages === 1)
+  select('b', 'shared', 'local-switch')
+  await settle(() => socket.sent.some((m: any) => m.type === 'runtime_config_deferred' && m.requestId === 'local-switch'))
+  handleWebSocket.message(socket, JSON.stringify({ type: 'user_message', content: '/goal clear', messageUuid: crypto.randomUUID() }))
+  await settle(() => sentUserMessages === 2)
+  emit({ type: 'result', subtype: 'success', result: '', usage: {} })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  expect(starts).toHaveLength(0)
+  expect(applied('local-switch')).toBe(false)
+  emit({ type: 'system', subtype: 'local_command', content: '<command-name>/goal</command-name>\n<command-args>clear</command-args>' })
+  emit({ type: 'result', subtype: 'success', result: '', usage: {} })
+  await settle(() => applied('local-switch'))
+  expect(starts).toHaveLength(1)
 })

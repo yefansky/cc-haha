@@ -72,8 +72,31 @@ function withSavedCredentials<T>(provider: SavedProvider, operation: (saved: Cre
 export function refreshSeasunModelCatalog(provider: SavedProvider, options?: { signal?: AbortSignal }) {
   return withSavedCredentials(provider, async (saved, persist) => {
     const result = await fetchSeasunModels(saved, persist, fetch, options?.signal)
-    if (result.apiKey !== provider.apiKey) throw seasunReconnectRequired()
+    if (result.apiKey !== provider.apiKey || result.baseUrl !== provider.baseUrl) throw seasunReconnectRequired()
     return result.modelCatalog
+  }, options?.signal)
+}
+
+/** Internal credential-bearing result for an explicit, atomic authorization migration.
+ * Never serialize it; normal directory refresh must not combine new routes with old keys.
+ */
+export function resolveSeasunProviderAuthorization(provider: SavedProvider, options?: { signal?: AbortSignal }) {
+  return withSavedCredentials(provider, (saved, persist) => fetchSeasunModels(saved, persist, fetch, options?.signal), options?.signal)
+}
+
+/** Explicit reconnect with the saved management identity. The callback commits the
+ * matching provider route/key together; the credential binding follows that commit.
+ */
+export function reconnectSeasunProvider(
+  provider: SavedProvider,
+  saveAuthorization: (authorization: Awaited<ReturnType<typeof fetchSeasunModels>>) => Promise<void>,
+  options?: { signal?: AbortSignal },
+) {
+  return withSavedCredentials(provider, async (saved, persist) => {
+    const result = await fetchSeasunModels(saved, async updated => { await persist(updated); Object.assign(saved, updated) }, fetch, options?.signal)
+    options?.signal?.throwIfAborted()
+    await saveAuthorization(result)
+    await writeCredentials(credentialsPath(), { ...saved, apiKeyHash: fingerprint(result.apiKey) })
   }, options?.signal)
 }
 

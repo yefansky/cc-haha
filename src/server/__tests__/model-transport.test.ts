@@ -23,6 +23,23 @@ const catalog = () => parseSeasunModels([
 ])
 const stream = (text: string) => new Response(text).body!
 
+test('a multi-client TokenHub model completes its connectivity check through the Claude-specific Anthropic endpoint', async () => {
+  const modelId = 'deepseek-v4.1-flash-1017'
+  const service = new ProviderService()
+  const provider = await service.upsertIntegratedProvider('seasun', { apiKey: 'fake-model-key', baseUrl: '', modelCatalog: parseSeasunModels([
+    { public_model: modelId, enabled: true, available: true, status: 'active', clients: ['codex', 'claude'], capabilities: ['responses', 'chat'] },
+  ]) })
+  const calls: string[] = []
+  globalThis.fetch = (async (input, init) => {
+    calls.push(String(input))
+    expect(JSON.parse(String(init?.body))).toMatchObject({ model: modelId, max_tokens: 64 })
+    return Response.json({ id: 'native', type: 'message', role: 'assistant', model: modelId, content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' })
+  }) as typeof fetch
+  const result = await service.testProvider(provider.id, { modelId })
+  expect(result.connectivity).toMatchObject({ success: true, httpStatus: 200, modelUsed: modelId })
+  expect(calls).toEqual(['https://aihub.seasungame.com/airoute/anthropic/v1/messages'])
+})
+
 test('integrated provider connectivity reports upstream status and known channel failure without leaking response text', async () => {
   const service = new ProviderService()
   const provider = await service.upsertIntegratedProvider('seasun', { apiKey: 'secret-key', baseUrl: '', modelCatalog: catalog() })
@@ -36,6 +53,26 @@ test('integrated provider connectivity reports upstream status and known channel
   const rejected = await service.testProvider(provider.id, { modelId: 'c' })
   expect(rejected.connectivity.error).toBe('Provider returned HTTP 401')
   expect(JSON.stringify(rejected)).not.toContain('private-token')
+})
+
+test.each([
+  { stop: 'max_tokens', thinking: 'synthetic reasoning', status: 200, success: true },
+  { stop: 'end_turn', thinking: 'synthetic reasoning', status: 200, success: true },
+  { stop: null, thinking: 'unfinished reasoning', status: 200, success: false },
+  { stop: 'max_tokens', thinking: '', status: 200, success: false },
+  { stop: 'max_tokens', thinking: 'synthetic reasoning', status: 503, success: false },
+])('connectivity recognises a finished reasoning response without raising its token budget: %j', async ({ stop, thinking, status, success }) => {
+  const service = new ProviderService()
+  const provider = await service.upsertIntegratedProvider('seasun', { apiKey: 'fake-model-key', baseUrl: '', modelCatalog: catalog() })
+  let requests = 0
+  globalThis.fetch = (async (_input, init) => {
+    requests++
+    expect(JSON.parse(String(init?.body)).max_tokens).toBe(64)
+    return Response.json({ id: 'reasoning', type: 'message', role: 'assistant', model: 'a', content: [{ type: 'thinking', thinking }], stop_reason: stop }, { status })
+  }) as typeof fetch
+  const result = await service.testProvider(provider.id, { modelId: 'a' })
+  expect(result.connectivity).toMatchObject({ success, httpStatus: status, modelUsed: 'a' })
+  expect(requests).toBe(1)
 })
 
 test('one immutable provider snapshot dispatches three protocols; reauthorization and release do not mutate inflight requests', async () => {
@@ -179,4 +216,27 @@ test('strict protocol failures cross real HTTP as SDK errors, without normal com
       expect(received).not.toContain('message_stop')
     } finally { server.stop(true) }
   }
+})
+
+test('direct TokenHub authorization reaches its model endpoint through the saved-provider connectivity path', async () => {
+  const modelId = 'deepseek-v4.1-flash-1017'
+  const baseUrl = 'https://aihub.seasungame.com/aidirect'
+  const service = new ProviderService()
+  const provider = await service.upsertIntegratedProvider('seasun', {
+    apiKey: 'fake-direct-key', baseUrl,
+    modelCatalog: parseSeasunModels([
+      { public_model: modelId, enabled: true, available: true, status: 'active', clients: ['claude', 'codex'], capabilities: ['chat', 'responses'] },
+    ], baseUrl),
+  })
+  const requests: string[] = []
+  globalThis.fetch = (async (input, init) => {
+    requests.push(String(input))
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fake-direct-key')
+    expect(JSON.parse(String(init?.body))).toMatchObject({ model: modelId, max_tokens: 64 })
+    return Response.json({ id: 'direct', type: 'message', role: 'assistant', model: modelId, content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' })
+  }) as typeof fetch
+  const result = await service.testProvider(provider.id, { modelId })
+  expect(result.connectivity).toMatchObject({ success: true, httpStatus: 200, modelUsed: modelId })
+  expect(requests).toEqual([`${baseUrl}/v1/messages`])
+  expect((await service.getProvider(provider.id)).baseUrl).toBe(baseUrl)
 })

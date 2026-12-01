@@ -801,7 +801,15 @@ export class ProviderService {
         const url = new URL(`http://localhost/proxy/scopes/${scope}/v1/messages`)
         const response = await handleProxyRequest(new Request(url, { method: 'POST', body: JSON.stringify({ model: modelId, max_tokens: 64, messages: [{ role: 'user', content: 'Say ok.' }] }) }), url)
         const body = await response.json().catch(() => null)
-        const success = response.ok && Array.isArray(body?.content) && body.content.some((part: { type?: string; text?: string }) => part.type === 'text' && !!part.text)
+        const content = Array.isArray(body?.content) ? body.content : []
+        const hasText = content.some((part: { type?: string; text?: string }) => part.type === 'text' && !!part.text)
+        // A short connectivity completion can exhaust its budget while reasoning.
+        // A valid, terminated model response still proves the request succeeded.
+        const hasReasoning = body?.type === 'message' && body.role === 'assistant'
+          && (body.stop_reason === 'max_tokens' || body.stop_reason === 'end_turn')
+          && content.some((part: { type?: string; thinking?: unknown }) =>
+            part.type === 'thinking' && typeof part.thinking === 'string' && part.thinking.trim().length > 0)
+        const success = response.ok && (hasText || hasReasoning)
         let error = 'Provider returned no completed text response'
         if (!response.ok) {
           // Only expose the status and explicitly recognised codes, never arbitrary upstream text.

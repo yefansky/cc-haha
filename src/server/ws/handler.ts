@@ -300,6 +300,7 @@ type ActiveUserTurnState = {
   interruptBoundaryPending?: boolean
   replacementAfterStop?: boolean
   expectedReplayUuid?: string
+  awaitingConsumptionReplay?: boolean
   expectedLocalCommand?: NonNullable<ReturnType<typeof parseSlashCommand>>
   cancelled?: boolean
 }
@@ -919,6 +920,10 @@ async function handleUserMessage(
   activeTurn.expectedLocalCommand = desktopSlashCommand ?? undefined
   activeTurn.replacementAfterStop =
     sessionStopRequested.has(sessionId) || agentStopRequestedSessions.has(sessionId)
+  const precedingTurn = activeUserTurns.get(sessionId)
+  // A socket write can queue input behind the current CLI query. Its result
+  // cannot complete this follow-up until the SDK acknowledges consumption.
+  activeTurn.awaitingConsumptionReplay = precedingTurn?.messageSent === true && !precedingTurn.cancelled
   activeUserTurns.set(sessionId, activeTurn)
 
   // The renderer intentionally becomes editable as soon as Stop is clicked.
@@ -1160,7 +1165,10 @@ function removePendingInterruptedTurnResult(sessionId: string): void {
   pendingInterruptedTurnResults.set(sessionId, count - 1)
 }
 
-function forceStopSharedRuntimeForAgentCancellation(sessionId: string): void {
+function forceStopSharedRuntimeForAgentCancellation(
+  sessionId: string,
+  ws?: ServerWebSocket<WebSocketData>,
+): void {
   // A killed runtime cannot emit the foreground turn's interrupted result.
   // Remove that boundary before admitting a replacement (including a local
   // slash command), otherwise its result can be consumed as the dead turn's.
@@ -1173,6 +1181,8 @@ function forceStopSharedRuntimeForAgentCancellation(sessionId: string): void {
     stoppedTurn.replacementAfterStop !== true
   ) {
     clearActiveUserTurn(sessionId, stoppedTurn)
+    const client = ws ?? activeSessions.get(sessionId)?.values().next().value
+    if (client) applyDeferredRuntimeRestartAfterActiveTurn(client, sessionId)
   }
   void emitStoppedForNonAgentTasksAfterRuntimeExit(sessionId)
 }
@@ -1251,13 +1261,19 @@ function bindActiveUserTurnCompletion(
         if (stillOwnsTurn) {
           settleSessionChatActivity(sessionId, cliMsg)
           clearActiveUserTurn(sessionId, activeTurn)
+          applyDeferredPermissionModeAfterActiveTurn(ws, sessionId)
+          applyDeferredRuntimeRestartAfterActiveTurn(ws, sessionId)
         }
       }
       return
     }
 
+    if (
+      activeTurn.awaitingConsumptionReplay &&
+      (matchesActiveTurnReplay(activeTurn, cliMsg) || matchesActiveTurnLocalCommand(activeTurn, cliMsg))
+    ) activeTurn.awaitingConsumptionReplay = false
     acknowledgeActiveTurnReplay(sessionId, cliMsg)
-    if (activeTurn.replacementAfterStop || interruptedResult) return
+    if (activeTurn.replacementAfterStop || interruptedResult || activeTurn.awaitingConsumptionReplay) return
     if (
       cliMsg?.type !== 'result' ||
       (!activeTurn.messageSent && !cliMsg.is_error)
@@ -1311,9 +1327,14 @@ function applyDeferredRuntimeRestartAfterActiveTurn(
       !currentOverride ||
       currentOverride.providerId !== deferred.providerId ||
       currentOverride.modelId !== deferred.modelId ||
-      currentOverride.effort !== deferred.effort ||
-      !conversationService.hasSession(sessionId)
+      currentOverride.effort !== deferred.effort
     ) {
+      return
+    }
+    // A forced stop has no surviving CLI, but still completes the old turn.
+    // Keep the selection deferred if a newer turn won this coordinator slot.
+    if (shouldDeferRuntimeRestartForActiveTurn(sessionId)) {
+      deferredRuntimeRestarts.set(sessionId, currentOverride)
       return
     }
     await restartSessionWithRuntimeConfig(ws, sessionId, true)
@@ -2411,6 +2432,13 @@ async function handleSetRuntimeConfig(
 
     if (shouldDeferRuntimeRestartForActiveTurn(sessionId)) {
       deferredRuntimeRestarts.set(sessionId, nextOverride)
+      // Legacy clients without request IDs still receive the final applied/failed event.
+      if (requestId) sendMessage(ws, {
+        type: 'runtime_config_deferred',
+        requestId,
+        providerId: nextOverride.providerId,
+        modelId: nextOverride.modelId,
+      })
       return
     }
 
@@ -2754,7 +2782,7 @@ function handleStopGeneration(ws: ServerWebSocket<WebSocketData>) {
         conversationService.hasSession(sessionId)
       ) {
         console.log(`[WS] Force-killing CLI subprocess for session: ${sessionId}`)
-        forceStopSharedRuntimeForAgentCancellation(sessionId)
+        forceStopSharedRuntimeForAgentCancellation(sessionId, ws)
         void emitAuthoritativeStoppedForActiveAgents(sessionId)
       }
     }, 3_000)
@@ -2873,7 +2901,7 @@ async function requestStopTrackedAgentTask(
       activeAgentTasks.get(sessionId)?.get(current.taskId) === current &&
       conversationService.hasSession(sessionId)
     ) {
-      forceStopSharedRuntimeForAgentCancellation(sessionId)
+      forceStopSharedRuntimeForAgentCancellation(sessionId, ws)
       current.localStopConfirmed = true
     }
     return
@@ -2888,7 +2916,7 @@ async function requestStopTrackedAgentTask(
     shouldForceStopLatchedAgent(sessionId) &&
     conversationService.hasSession(sessionId)
   ) {
-    forceStopSharedRuntimeForAgentCancellation(sessionId)
+    forceStopSharedRuntimeForAgentCancellation(sessionId, ws)
     current.localStopConfirmed = true
     await emitAuthoritativeAgentStopped(sessionId, current, ws)
     return

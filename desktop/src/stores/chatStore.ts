@@ -2160,7 +2160,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
 
   sendMessage: (sessionId, content, attachments, options) => {
     const runtimeState = get().sessions[sessionId]
-    if (runtimeState?.pendingRuntimeConfig || runtimeState?.runtimeConfigError) return false
+    if (runtimeState?.chatState === 'idle'
+        && (runtimeState.pendingRuntimeConfig || runtimeState.runtimeConfigError)) return false
     const isMemberSession = !!useTeamStore.getState().getMemberBySessionId(sessionId)
     const messageUuid = isMemberSession
       ? undefined
@@ -3371,6 +3372,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             ?? (current?.chatState === 'idle' ? current.queuedUserMessages?.[0] : undefined)
           if (queued) get().sendQueuedUserMessage(sessionId, queued.id)
         }
+        break
+      }
+
+      case 'runtime_config_deferred': {
+        const session = get().sessions[sessionId]
+        const pending = session?.pendingRuntimeConfig
+        if (!pending || msg.requestId !== pending.requestId || msg.providerId !== pending.selection.providerId || msg.modelId !== pending.selection.modelId) break
+        if (session.runtimeConfigTimer) clearTimeout(session.runtimeConfigTimer)
+        update(() => ({ runtimeConfigTimer: undefined, runtimeConfigError: undefined }))
         break
       }
 

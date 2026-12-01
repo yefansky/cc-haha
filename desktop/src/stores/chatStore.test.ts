@@ -3730,6 +3730,50 @@ describe('chatStore history mapping', () => {
     expect(useSessionRuntimeStore.getState().pendingKeys[TEST_SESSION_ID]).toBe(false)
   })
 
+  it('re-correlates a deferred switch on reconnect and only cancels the new timer for the new request', () => {
+    vi.useFakeTimers()
+    try {
+      useChatStore.setState({ sessions: {} })
+      useSessionRuntimeStore.getState().setSelection(TEST_SESSION_ID, { providerId: 'a', modelId: 'shared' })
+      const store = useChatStore.getState()
+      store.connectToSession(TEST_SESSION_ID, { prewarm: false, minimalBootstrap: true })
+      const onMessage = vi.mocked(wsManager.onMessage).mock.calls.at(-1)![1]
+      onMessage({ type: 'connected', sessionId: TEST_SESSION_ID })
+      const first = useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig!
+      onMessage({ type: 'runtime_config_deferred', requestId: first.requestId, ...first.selection })
+      connectionStateHandlers.get(TEST_SESSION_ID)!('reconnecting')
+      onMessage({ type: 'connected', sessionId: TEST_SESSION_ID })
+      const retry = useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig!
+      expect(retry.requestId).not.toBe(first.requestId)
+      onMessage({ type: 'runtime_config_deferred', requestId: first.requestId, ...first.selection })
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.runtimeConfigTimer).toBeDefined()
+      onMessage({ type: 'runtime_config_deferred', requestId: retry.requestId, ...retry.selection })
+      vi.advanceTimersByTime(90_000)
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.runtimeConfigError).toBeUndefined()
+      onMessage({ type: 'runtime_config_applied', requestId: retry.requestId, ...retry.selection })
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.confirmedRuntimeConfig).toEqual(retry.selection)
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig).toBeUndefined()
+      store.disconnectSession(TEST_SESSION_ID)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('restores the confirmed model when a deferred switch fails after the running turn ends', () => {
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle' }) } })
+    const store = useChatStore.getState()
+    const original = { providerId: 'a', modelId: 'shared' }
+    store.handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_applied', ...original })
+    store.handleServerMessage(TEST_SESSION_ID, { type: 'status', state: 'thinking' })
+    store.setSessionRuntime(TEST_SESSION_ID, { providerId: 'b', modelId: 'glm5.1-flash' })
+    const pending = useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig!
+    store.handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_deferred', requestId: pending.requestId, ...pending.selection })
+    store.handleServerMessage(TEST_SESSION_ID, { type: 'status', state: 'idle' })
+    store.handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_failed', requestId: pending.requestId, ...pending.selection, code: 'CLI_RESTART_FAILED', restored: original })
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.confirmedRuntimeConfig).toEqual(original)
+    expect(useSessionRuntimeStore.getState().selections[TEST_SESSION_ID]).toEqual(original)
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig).toBeUndefined()
+    expect(store.sendMessage(TEST_SESSION_ID, 'retain after failure')).toBe(false)
+  })
+
   it('times out without sending and permits a fresh correlated retry', () => {
     vi.useFakeTimers()
     try {
@@ -3747,6 +3791,53 @@ describe('chatStore history mapping', () => {
       expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig?.requestId).toBe(retry.requestId)
       store.handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_applied', requestId: retry.requestId, ...retry.selection })
       expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.runtimeConfigError).toBeUndefined()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps a deferred switch pending beyond the confirmation timeout while delivering follow-ups to the running turn', () => {
+    vi.useFakeTimers()
+    try {
+      useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle' }) } })
+      const store = useChatStore.getState()
+      const original = { providerId: 'a', modelId: 'shared' }
+      store.handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_applied', ...original })
+      store.handleServerMessage(TEST_SESSION_ID, { type: 'status', state: 'thinking' })
+      store.setSessionRuntime(TEST_SESSION_ID, { providerId: 'b', modelId: 'glm5.1-flash' })
+      const pending = useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig!
+      store.handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_deferred', requestId: pending.requestId, ...pending.selection })
+      vi.advanceTimersByTime(90_000)
+      const deferred = useChatStore.getState().sessions[TEST_SESSION_ID]!
+      expect(deferred.runtimeConfigTimer).toBeUndefined()
+      expect(deferred.runtimeConfigError).toBeUndefined()
+      expect(deferred.pendingRuntimeConfig).toEqual(pending)
+      expect(deferred.confirmedRuntimeConfig).toEqual(original)
+      expect(useSessionRuntimeStore.getState().pendingKeys[TEST_SESSION_ID]).toBe(true)
+      expect(store.sendMessage(TEST_SESSION_ID, 'follow up on the running turn')).not.toBe(false)
+      expect(sendMock).toHaveBeenCalledWith(TEST_SESSION_ID, expect.objectContaining({ type: 'user_message', content: 'follow up on the running turn' }))
+      store.handleServerMessage(TEST_SESSION_ID, { type: 'status', state: 'idle' })
+      expect(store.sendMessage(TEST_SESSION_ID, 'wait for the new runtime')).toBe(false)
+      store.handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_applied', requestId: pending.requestId, ...pending.selection })
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig).toBeUndefined()
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.confirmedRuntimeConfig).toEqual(pending.selection)
+      expect(useSessionRuntimeStore.getState().pendingKeys[TEST_SESSION_ID]).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['requestId', 'providerId', 'modelId'] as const)('ignores deferred events with a mismatched %s', (field) => {
+    vi.useFakeTimers()
+    try {
+      const store = useChatStore.getState()
+      store.setSessionRuntime(TEST_SESSION_ID, { providerId: 'b', modelId: 'glm5.1-flash' })
+      const pending = useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig!
+      store.handleServerMessage(TEST_SESSION_ID, {
+        type: 'runtime_config_deferred', requestId: pending.requestId, ...pending.selection, [field]: 'stale',
+      })
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.runtimeConfigTimer).toBeDefined()
+      vi.advanceTimersByTime(45_000)
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.runtimeConfigError).toBe('timeout')
+      store.handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_deferred', requestId: pending.requestId, ...pending.selection })
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.runtimeConfigError).toBeUndefined()
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.pendingRuntimeConfig).toEqual(pending)
     } finally { vi.useRealTimers() }
   })
 

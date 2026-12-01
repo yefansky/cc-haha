@@ -86,7 +86,7 @@ export class SeasunAuthService {
           const { ProviderService } = await import('../../services/providerService.js')
           return new ProviderService().upsertIntegratedProvider('seasun', authorization)
         })
-        const provider = await save({ apiKey: result.apiKey, baseUrl: SEASUN_GATEWAY, modelCatalog: result.modelCatalog })
+        const provider = await save({ apiKey: result.apiKey, baseUrl: result.baseUrl ?? SEASUN_GATEWAY, modelCatalog: result.modelCatalog })
         if (result.credentials) await saveSeasunCredentials(provider.id, result.apiKey, result.credentials)
         else await clearSeasunCredentials()
       } else await clearSeasunCredentials()

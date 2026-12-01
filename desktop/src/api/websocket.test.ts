@@ -254,6 +254,21 @@ describe('wsManager reconnect buffering', () => {
     )
   })
 
+  it('forwards deferred runtime correlation intact after reconnect', async () => {
+    wsManager.connect('deferred-reconnect')
+    const onMessage = vi.fn()
+    wsManager.onMessage('deferred-reconnect', onMessage)
+    const first = FakeWebSocket.instances[0]!
+    first.open()
+    first.fail()
+    await vi.advanceTimersByTimeAsync(1000)
+    const second = FakeWebSocket.instances[1]!
+    second.open()
+    const deferred = { type: 'runtime_config_deferred', requestId: 'latest', providerId: 'provider-b', modelId: 'glm5.1-flash' } as const
+    second.receive(deferred)
+    expect(onMessage).toHaveBeenCalledExactlyOnceWith(deferred)
+  })
+
   it('upgrades https backends to wss', () => {
     clientMocks.baseUrl = 'https://remote.example.com'
 

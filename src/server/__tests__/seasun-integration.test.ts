@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { SeasunAuthService } from '../providerIntegrations/seasun/auth.js'
-import { exchangeSeasunCallback, parseSeasunCallback, parseSeasunModels, SEASUN_GATEWAY } from '../providerIntegrations/seasun/protocol.js'
+import { exchangeSeasunCallback, parseSeasunCallback, parseSeasunModels, SEASUN_GATEWAY, SEASUN_DIRECT_GATEWAY, fetchSeasunModels, parseSeasunRoute } from '../providerIntegrations/seasun/protocol.js'
 import { ProviderService } from '../services/providerService.js'
 import { matchesDesktopCapability } from '../providerIntegrations/desktopCapability.js'
 import { handleApiRequest } from '../router.js'
@@ -33,6 +33,7 @@ test('actual exchange contract saves one provider, keeps KSCC active and never c
       return new Response(null, { status: 302, headers: { location: 'https://aihub.seasungame.com/#access_token=fake-manager' } })
     }
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fake-manager')
+    if (url.pathname.endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: SEASUN_GATEWAY, is_direct: false } })
     return Response.json({ code: 0, data: { apiKey: 'fake-model-key', models } })
   }) as typeof fetch
   const auth = new SeasunAuthService({ exchange: (raw, signal) => exchangeSeasunCallback(raw, signal, request) })
@@ -48,9 +49,9 @@ test('actual exchange contract saves one provider, keeps KSCC active and never c
   const provider = index.providers.find(value => value.presetId === 'seasun')!
   expect(provider.models.main).toBe('')
   expect(provider.modelCatalog?.map(value => value.transport?.apiFormat)).toEqual(['openai_responses', 'openai_chat', 'anthropic'])
-  expect(calls).toHaveLength(2)
+  expect(calls).toHaveLength(3)
   await auth.complete({ ...attempt, callbackUrl: callback })
-  expect(calls).toHaveLength(2)
+  expect(calls).toHaveLength(3)
   expect(await fs.readFile(path.join(home, 'cc-haha/provider-integrations/seasun-state.json'), 'utf8')).not.toMatch(/fake-|token|secret/i)
 })
 
@@ -80,4 +81,98 @@ test('no coding models remains identity connected and unknown; malformed callbac
   const url = new URL('http://localhost/api/provider-integrations/seasun/start')
   expect((await handleApiRequest(new Request(url, { method: 'POST' }), url)).status).toBe(403)
   expect(parseSeasunModels(models).every(value => value.transport!.endpoint.startsWith(SEASUN_GATEWAY))).toBe(true)
+})
+
+test('Claude Code prefers Anthropic for multi-client models without changing Codex-only or Grok-only routes', () => {
+  const catalog = parseSeasunModels([
+    { public_model: 'deepseek-v4.1-flash-1017', enabled: true, available: true, status: 'active', clients: ['codex', 'grok', 'claude'], capabilities: ['responses', 'chat'] },
+    ...models,
+  ])
+  expect(catalog[0]?.transport).toEqual({ apiFormat: 'anthropic', endpoint: `${SEASUN_GATEWAY}/anthropic/v1/messages` })
+  expect(catalog.slice(1).map(value => value.transport?.apiFormat)).toEqual(['openai_responses', 'openai_chat', 'anthropic'])
+})
+
+
+test('direct login saves a matching direct key and model-specific routes without ensure', async () => {
+  const paths: string[] = []
+  const request = (async (input, init) => {
+    const url = new URL(String(input)); paths.push(url.pathname)
+    if (url.pathname.endsWith('/it-sso/callback')) return new Response(null, { status: 302, headers: { location: 'https://aihub.seasungame.com/#access_token=fake-manager' } })
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fake-manager')
+    expect(init?.method ?? 'GET').toBe('GET')
+    if (url.pathname.endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: SEASUN_DIRECT_GATEWAY, is_direct: true } })
+    if (url.pathname.endsWith('/api-key')) return Response.json({ code: 0, data: { apiKey: 'routed-key-must-not-be-saved', models } })
+    expect(url.pathname.endsWith('/direct-key')).toBe(true)
+    return Response.json({ code: 0, data: { api_key: 'fake-direct-key', base_url: SEASUN_DIRECT_GATEWAY, key_status: 'active', lifecycle_status: 'active', configuration_status: 'configured' } })
+  }) as typeof fetch
+  const auth = new SeasunAuthService({ exchange: (raw, signal) => exchangeSeasunCallback(raw, signal, request) })
+  const attempt = await auth.start()
+  expect((await auth.complete({ ...attempt, callbackUrl: callback })).phase).toBe('connected')
+  const provider = (await new ProviderService().listProviders()).providers.find(p => p.presetId === 'seasun')!
+  expect(provider.apiKey).toBe('fake-direct-key')
+  expect(provider.baseUrl).toBe(SEASUN_DIRECT_GATEWAY)
+  expect(provider.modelCatalog?.map(m => m.transport?.endpoint)).toEqual([
+    `${SEASUN_DIRECT_GATEWAY}/responses`, `${SEASUN_DIRECT_GATEWAY}/v1/chat/completions`, `${SEASUN_DIRECT_GATEWAY}/v1/messages`,
+  ])
+  expect(paths).toHaveLength(4)
+  expect(paths.some(p => p.includes('ensure'))).toBe(false)
+})
+
+test('untrusted or mismatched manager routes fail before requesting model credentials', async () => {
+  for (const route of [
+    { base_url: SEASUN_DIRECT_GATEWAY, is_direct: false },
+    { base_url: SEASUN_GATEWAY, is_direct: true },
+    { base_url: SEASUN_DIRECT_GATEWAY, is_direct: 'true' },
+    { base_url: `${SEASUN_DIRECT_GATEWAY}?secret=omit`, is_direct: true },
+    { base_url: 'https://other.invalid/aidirect', is_direct: true },
+    { base_url: 'http://aihub.seasungame.com/aidirect', is_direct: true },
+  ]) {
+    let calls = 0
+    const request = (async () => { calls++; return Response.json({ code: 0, data: route }) }) as typeof fetch
+    await expect(fetchSeasunModels({ accessToken: 'fake-manager' }, async () => {}, request)).rejects.toThrow()
+    expect(calls).toBe(1)
+    expect(() => parseSeasunRoute(route)).toThrow()
+  }
+})
+
+test('missing, inactive or differently routed direct keys never fall back to the routed key or create keys', async () => {
+  for (const invalid of [{ api_key: '' }, { key_status: 'disabled' }, { lifecycle_status: 'expired' }, { configuration_status: 'pending' }, { base_url: SEASUN_GATEWAY }]) {
+    const paths: string[] = []
+    const request = (async input => {
+      const url = new URL(String(input)); paths.push(url.pathname)
+      if (url.pathname.endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: SEASUN_DIRECT_GATEWAY, is_direct: true } })
+      if (url.pathname.endsWith('/api-key')) return Response.json({ code: 0, data: { apiKey: 'fake-routed-key', models } })
+      return Response.json({ code: 0, data: { api_key: 'fake-direct-key', base_url: SEASUN_DIRECT_GATEWAY, key_status: 'active', lifecycle_status: 'active', configuration_status: 'configured', ...invalid } })
+    }) as typeof fetch
+    await expect(fetchSeasunModels({ accessToken: 'fake-manager' }, async () => {}, request)).rejects.toMatchObject({ statusCode: 401, code: 'PROVIDER_RECONNECT_REQUIRED' })
+    expect(paths.some(p => p.includes('ensure'))).toBe(false)
+    expect(paths).toHaveLength(3)
+  }
+})
+
+
+test('direct resolution uses the catalog without requiring a routed model key', async () => {
+  const request = (async input => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: SEASUN_DIRECT_GATEWAY, is_direct: true } })
+    if (url.pathname.endsWith('/api-key')) return Response.json({ code: 0, data: { models } })
+    return Response.json({ code: 0, data: { api_key: 'fake-direct-key', base_url: SEASUN_DIRECT_GATEWAY, key_status: 'active', lifecycle_status: 'active', configuration_status: 'configured' } })
+  }) as typeof fetch
+  expect((await fetchSeasunModels({ accessToken: 'fake-manager' }, async () => {}, request)).apiKey).toBe('fake-direct-key')
+})
+
+test('one total deadline covers route, catalog and direct key resolution', async () => {
+  const total = new AbortController()
+  let timeouts = 0, calls = 0
+  const timeout = spyOn(AbortSignal, 'timeout').mockImplementation(() => ++timeouts === 1 ? total.signal : new AbortController().signal)
+  try {
+    const request = (async input => {
+      calls++
+      if (String(input).endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: SEASUN_DIRECT_GATEWAY, is_direct: true } })
+      total.abort()
+      return Response.json({ code: 0, data: { apiKey: 'fake-routed-key', models } })
+    }) as typeof fetch
+    await expect(fetchSeasunModels({ accessToken: 'fake-manager' }, async () => {}, request)).rejects.toThrow()
+    expect(calls).toBe(2)
+  } finally { timeout.mockRestore() }
 })
