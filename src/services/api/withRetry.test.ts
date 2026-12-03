@@ -195,6 +195,92 @@ describe('context overflow wrapped in 401 (#1162)', () => {
   })
 })
 
+describe('permanent TokenHub channel errors', () => {
+  test('still retries a transient 503 without a permanent channel code', async () => {
+    const transient = new APIError(
+      503,
+      { type: 'error', error: { type: 'api_error', message: 'temporary upstream failure' } },
+      undefined,
+      undefined,
+    )
+    let attempts = 0
+
+    const generator = withRetry(
+      async () => ({} as Anthropic),
+      async () => {
+        attempts += 1
+        if (attempts === 1) throw transient
+        return 'ok'
+      },
+      {
+        model: 'deepseek-v4.1-flash-1017',
+        thinkingConfig: { type: 'disabled' },
+        maxRetries: 1,
+      },
+    )
+
+    let result: string | undefined
+    while (true) {
+      const next = await generator.next()
+      if (next.done) {
+        result = next.value
+        break
+      }
+    }
+
+    expect(result).toBe('ok')
+    expect(attempts).toBe(2)
+  })
+
+  test('does not retry a 503 no_available_channel response', async () => {
+    const upstreamBody = JSON.stringify({
+      error: {
+        code: 'no_available_channel',
+        message: 'model has no compatible available channel',
+      },
+    })
+    const error = new APIError(
+      503,
+      {
+        type: 'error',
+        error: {
+          type: 'api_error',
+          message: `Upstream returned HTTP 503: ${upstreamBody}`,
+        },
+      },
+      undefined,
+      undefined,
+    )
+    let attempts = 0
+
+    const generator = withRetry(
+      async () => ({} as Anthropic),
+      async () => {
+        attempts += 1
+        throw error
+      },
+      {
+        model: 'deepseek-v4.1-flash-1017',
+        thinkingConfig: { type: 'disabled' },
+        maxRetries: 1,
+      },
+    )
+
+    let thrown: unknown
+    try {
+      while (!(await generator.next()).done) {
+        // Drain retry status messages until the generator terminates.
+      }
+    } catch (caught) {
+      thrown = caught
+    }
+
+    expect(thrown).toBeInstanceOf(CannotRetryError)
+    expect((thrown as CannotRetryError).originalError).toBe(error)
+    expect(attempts).toBe(1)
+  })
+})
+
 describe('isRetryableStreamError', () => {
   // The SDK embeds the serialized error body in `error.message`; mirror that so
   // the matcher sees the same shape it does in production.

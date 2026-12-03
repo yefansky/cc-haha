@@ -48,6 +48,7 @@ import {
 } from '../rateLimitMocking.js'
 import {
   isContextOverflowErrorText,
+  isNoAvailableChannelError,
   REPEATED_529_ERROR_MESSAGE,
 } from './errors.js'
 import { extractConnectionErrorDetails } from './errorUtils.js'
@@ -824,6 +825,13 @@ function handleGcpCredentialError(error: unknown): boolean {
 function shouldRetry(error: APIError): boolean {
   // Never retry mock errors - they're from /mock-limits command for testing
   if (isMockRateLimitError(error)) {
+    return false
+  }
+
+  // A missing compatible channel is a permanent provider configuration state,
+  // not a transient 5xx. Retrying the same request amplifies load and can turn
+  // it into a user-level concurrency-limit error.
+  if (isNoAvailableChannelError(error)) {
     return false
   }
 

@@ -85,6 +85,35 @@ export function isContextOverflowErrorText(text: string): boolean {
   return CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(text))
 }
 
+/** Detect the exact permanent TokenHub availability error inside SDK/gateway envelopes. */
+export function isNoAvailableChannelError(
+  error: unknown,
+): error is APIError {
+  if (!(error instanceof APIError) || error.status !== 503) return false
+
+  const containsCode = (value: unknown, depth = 0): boolean => {
+    if (depth > 6) return false
+    if (typeof value === 'string') {
+      if (value.length > 64_000) return false
+      const start = value.indexOf('{')
+      if (start < 0) return false
+      try {
+        return containsCode(JSON.parse(value.slice(start)), depth + 1)
+      } catch {
+        // SDK and proxy messages can prefix serialized JSON with status text.
+        return false
+      }
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+
+    const record = value as Record<string, unknown>
+    if (record.code === 'no_available_channel') return true
+    return containsCode(record.error, depth + 1) || containsCode(record.message, depth + 1)
+  }
+
+  return containsCode(error.error) || containsCode(error.message)
+}
+
 export function isPromptTooLongMessage(msg: AssistantMessage): boolean {
   if (!msg.isApiErrorMessage) {
     return false
@@ -992,6 +1021,18 @@ export function getAssistantMessageFromError(
         ? `${API_ERROR_MESSAGE_PREFIX} (${model}): ${error.message}. Try ${switchCmd} to switch to ${fallbackSuggestion}.`
         : `${API_ERROR_MESSAGE_PREFIX} (${model}): ${error.message}. Run ${switchCmd} to pick a different model.`,
       error: 'invalid_request',
+    })
+  }
+
+  // A gateway can return a 503 when the selected model has no compatible
+  // upstream channel. This is a provider-side availability/configuration
+  // failure, not a transient stream disconnect; show a useful hint without
+  // echoing the gateway's nested response body.
+  if (isNoAvailableChannelError(error)) {
+    const switchCmd = getIsNonInteractiveSession() ? '--model' : '/model'
+    return createAssistantAPIErrorMessage({
+      content: `${API_ERROR_MESSAGE_PREFIX}: The selected model has no compatible upstream channel (HTTP 503). Check the provider's model availability or use ${switchCmd} to choose another model.`,
+      error: 'unknown',
     })
   }
 
