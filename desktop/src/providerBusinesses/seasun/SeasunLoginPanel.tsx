@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { providersApi } from '@/api/providers'
 import type { ProviderTestResult } from '@/types/provider'
 import { Button } from '@/components/ui/Button'
 import { useTranslation } from '@/i18n'
@@ -50,8 +49,7 @@ export function SeasunLoginPanel() {
         return
       }
       // Change the default for future work, without switching live session models.
-      await providersApi.update(provider.id, { models: { main: candidate, haiku: candidate, sonnet: candidate, opus: candidate } })
-      await useProviderStore.getState().fetchProviders()
+      await useProviderStore.getState().updateProvider(provider.id, { models: { main: candidate, haiku: candidate, sonnet: candidate, opus: candidate } })
     } catch { setSaveFailed(true) }
     finally { setSaving(false) }
   }

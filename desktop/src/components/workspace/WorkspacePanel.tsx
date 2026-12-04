@@ -1969,6 +1969,16 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
     }
   }
 
+  const refreshFileTree = async () => {
+    const pathsToRefresh = new Set(['', ...expandedPaths, ...mountedRoots.map((root) => root.path)])
+    const requests: Promise<unknown>[] = [
+      loadStatus(sessionId, { force: true, invalidatePreviews: false }),
+      ...[...pathsToRefresh].map((path) => loadTree(sessionId, path)),
+    ]
+    if (hasWorkspaceSearch) setWorkspaceSearchRevision((revision) => revision + 1)
+    await Promise.allSettled(requests)
+  }
+
   const handleRefresh = () => {
     requestDirtyAction('refresh', activePreviewTab ? [activePreviewTab] : [], performRefresh)
   }
@@ -3043,6 +3053,17 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
                 aria-pressed={showHiddenFolders}
                 onClick={() => { void useProjectFoldersStore.getState().setShowHiddenFolders(projectPath, !showHiddenFolders).then(ok => { if (!ok) addToast({ type: 'error', message: t('common.error') }) }) }}
                 size="md" tone="muted" />
+              {activeView === 'all' && !versionManagement && (
+                <IconButton
+                  icon={<RefreshCw size={16} strokeWidth={1.9} aria-hidden="true" />}
+                  label={t('workspace.refreshFiles')}
+                  onClick={() => void refreshFileTree()}
+                  loading={rootTreeLoading || statusLoading}
+                  size="md"
+                  tone="muted"
+                  showTooltip={false}
+                />
+              )}
               {navigatorView === 'all' && (
                 <IconButton
                   icon={<FolderPlus size={16} strokeWidth={1.9} aria-hidden="true" />}

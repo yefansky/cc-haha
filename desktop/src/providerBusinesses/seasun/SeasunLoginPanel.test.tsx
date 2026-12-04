@@ -19,6 +19,7 @@ describe('registered Seasun business UI', () => {
   let connected: boolean
   let access: 'ready' | 'unassigned' | 'unknown'
   let activeId: string
+  let currentModelId: string
   let requestPaths: string[]
   let savedProvider: typeof provider
   let refreshError: string | undefined
@@ -27,7 +28,7 @@ describe('registered Seasun business UI', () => {
   let modelTestGate: Promise<void> | undefined
   const status = () => parseSeasunStatus({ phase: connected ? 'connected' : 'idle', identityConnected: connected, loggedIn: connected, modelAccess: access, providerId: connected ? provider.id : undefined, active: activeId === provider.id })
   beforeEach(() => {
-    connected = false; access = 'unknown'; activeId = 'other-test'; requestPaths = []
+    connected = false; access = 'unknown'; activeId = 'other-test'; currentModelId = models[0]!; requestPaths = []
     savedProvider = structuredClone(provider); refreshError = undefined; autoRefresh = false; modelTestStatus = undefined; modelTestGate = undefined
     useSeasunStore.setState(initialSeasun)
     useProviderStore.setState({ ...initialProviders, providers: [], activeId: null })
@@ -56,7 +57,11 @@ describe('registered Seasun business UI', () => {
       }
       if (url.pathname === `/api/providers/${provider.id}/activate`) { activeId = provider.id; return Response.json({ ok: true }) }
       if (url.pathname === '/api/providers/other-test/activate') { activeId = 'other-test'; return Response.json({ ok: true }) }
-      if (url.pathname === '/api/models/current') return Response.json({ model: { id: models[0], name: models[0] } })
+      if (url.pathname === '/api/models/current' && init?.method === 'PUT') {
+        currentModelId = JSON.parse(String(init.body)).modelId
+        return Response.json({ ok: true, model: currentModelId })
+      }
+      if (url.pathname === '/api/models/current') return Response.json({ model: { id: currentModelId, name: currentModelId } })
       if (url.pathname === '/api/models') return Response.json({ models: [], provider: { id: activeId, name: 'test' } })
       if (url.pathname === '/api/effort') return Response.json({ level: 'medium', available: ['medium'] })
       if (url.pathname === '/api/permissions/mode') return Response.json({ mode: 'default' })
@@ -102,6 +107,20 @@ describe('registered Seasun business UI', () => {
     expect(savedProvider.models.main).toBe(models[1])
     expect(useProviderStore.getState().activeId).toBe('other-test')
     expect(requestPaths.some(path => path.endsWith('/activate'))).toBe(false)
+  })
+
+  it('persists the selected default as the current model when Token Hub is active', async () => {
+    connected = true
+    activeId = provider.id
+    render(<ProviderBusinessSections />); await act(flush)
+    fireEvent.change(screen.getByLabelText('选择默认模型'), { target: { value: models[1] } })
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '保存为默认模型' })); await flush() })
+
+    expect(savedProvider.models.main).toBe(models[1])
+    expect(currentModelId).toBe(models[1])
+    expect(useSettingsStore.getState().currentModel?.id).toBe(models[1])
+    expect(requestPaths).toContain('PUT /api/models/current')
   })
 
   it('tests the selected model before saving and never saves a failing model', async () => {

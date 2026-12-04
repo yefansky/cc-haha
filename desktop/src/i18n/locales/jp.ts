@@ -319,6 +319,7 @@ export const jp: Record<TranslationKey, string> = {
   'workspace.itemsCount': '{count} 項目',
   'workspace.filteredItemsCount': '{total} 項目中 {visible} 項目',
   'workspace.refresh': 'ワークスペースを更新',
+  'workspace.refreshFiles': 'フォルダービューを更新',
   'workspace.closePanel': 'ワークスペースパネルを閉じる',
   'workspace.addFolder': 'フォルダーを追加',
   'workspace.addFolderFailed': 'フォルダーを追加できませんでした。',

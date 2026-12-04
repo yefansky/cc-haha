@@ -318,6 +318,7 @@ export const en = {
   'workspace.itemsCount': '{count} items',
   'workspace.filteredItemsCount': '{visible} of {total} items',
   'workspace.refresh': 'Refresh workspace',
+  'workspace.refreshFiles': 'Refresh folder view',
   'workspace.closePanel': 'Close workspace panel',
   'workspace.addFolder': 'Add folder',
   'workspace.addFolderFailed': 'Could not add folder.',

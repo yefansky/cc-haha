@@ -319,6 +319,7 @@ export const zh: Record<TranslationKey, string> = {
   'workspace.itemsCount': '{count} 個項目',
   'workspace.filteredItemsCount': '{visible} / {total} 個項目',
   'workspace.refresh': '重新整理工作區',
+  'workspace.refreshFiles': '重新整理資料夾檢視',
   'workspace.closePanel': '關閉工作區面板',
   'workspace.addFolder': '加入資料夾',
   'workspace.addFolderFailed': '無法加入資料夾。',

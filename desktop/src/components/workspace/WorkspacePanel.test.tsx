@@ -4103,6 +4103,40 @@ describe('WorkspacePanel', () => {
     })
   })
 
+  it('refreshes the folder listing after files change on disk', async () => {
+    await setWorkspaceState((state) => ({
+      ...state,
+      panelBySession: {
+        ...state.panelBySession,
+        'session-folder-list-refresh': { isOpen: true, activeView: 'all' },
+      },
+      treeBySessionPath: {
+        ...state.treeBySessionPath,
+        'session-folder-list-refresh': {
+          '': { state: 'ok', path: '', entries: [{ name: 'before.txt', path: 'before.txt', isDirectory: false }] },
+        },
+      },
+    }))
+
+    getMocks().getWorkspaceTreeMock.mockResolvedValue({
+      state: 'ok',
+      path: '',
+      entries: [{ name: 'after.txt', path: 'after.txt', isDirectory: false }],
+    })
+
+    const view = await renderPanel('session-folder-list-refresh')
+    expect(view.getByText('before.txt')).toBeTruthy()
+
+    await clickElement(view.getByRole('button', { name: 'Refresh folder view' }))
+
+    await waitFor(() => {
+      expect(view.getByText('after.txt')).toBeTruthy()
+      expect(view.queryByText('before.txt')).toBeNull()
+      expect(getMocks().getWorkspaceTreeMock).toHaveBeenCalledWith('session-folder-list-refresh', '')
+      expect(getMocks().getWorkspaceStatusMock).toHaveBeenCalledWith('session-folder-list-refresh')
+    })
+  })
+
   it('localizes an initial missing preview without describing it as a refresh failure', async () => {
     await setSettingsState({ ...settingsInitialState, locale: 'zh' })
     await setWorkspaceState((state) => ({

@@ -319,6 +319,7 @@ export const kr: Record<TranslationKey, string> = {
   'workspace.itemsCount': '항목 {count}개',
   'workspace.filteredItemsCount': '항목 {total}개 중 {visible}개',
   'workspace.refresh': '작업 공간 새로 고침',
+  'workspace.refreshFiles': '폴더 보기 새로 고침',
   'workspace.closePanel': '작업 공간 패널 닫기',
   'workspace.addFolder': '폴더 추가',
   'workspace.addFolderFailed': '폴더를 추가할 수 없습니다.',
