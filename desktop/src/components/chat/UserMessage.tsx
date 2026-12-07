@@ -1,9 +1,10 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { SendHorizontal, Undo2 } from 'lucide-react'
 import type { UIAttachment } from '../../types/chat'
 import { useTranslation } from '../../i18n'
 import { openPreviewLink } from '../../lib/openPreviewLink'
+import { isTouchH5Document } from '../../lib/touchH5'
 import { splitTextByUrls } from '../../lib/urlBoundary'
 import { AttachmentGallery } from './AttachmentGallery'
 import {
@@ -35,6 +36,17 @@ export const UserMessage = memo(function UserMessage({ content, attachments, bra
     const end = textareaRef.current.value.length
     textareaRef.current.setSelectionRange(end, end)
   }, [isEditing])
+
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current
+    if (!isEditing || !textarea || isTouchH5Document()) return
+
+    const maxHeight = Math.max(96, Math.floor(window.innerHeight * 0.6))
+    textarea.style.height = 'auto'
+    const contentHeight = textarea.scrollHeight
+    textarea.style.height = `${Math.min(contentHeight, maxHeight)}px`
+    textarea.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden'
+  }, [editComposer?.value, isEditing])
 
   // The prompt is literal text, NOT markdown — `**`, `#` and file paths have to
   // stay exactly as the user typed them. So instead of running it through the
