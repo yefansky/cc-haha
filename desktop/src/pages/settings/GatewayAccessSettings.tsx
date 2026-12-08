@@ -48,6 +48,14 @@ function safeCode(error: unknown): GatewayErrorCode {
   return typeof code === 'string' && Object.hasOwn(errorKeys, code) ? code as GatewayErrorCode : 'CONNECTION_FAILED'
 }
 
+function gatewayLoginUrl(origin: string): string {
+  const url = new URL(origin)
+  url.pathname = '/gateway/login'
+  url.search = ''
+  url.hash = ''
+  return url.toString()
+}
+
 export function GatewayAccessSettings() {
   const t = useTranslation()
   const [host] = useState(getDesktopHost)
@@ -79,14 +87,16 @@ export function GatewayAccessSettings() {
     setAutoStart(next.autoStart)
   }
 
+  const loginUrl = config?.gatewayUrl ? gatewayLoginUrl(config.gatewayUrl) : ''
+
   useEffect(() => {
     let active = true
-    if (!config?.hasKey || !config.gatewayUrl) { setQrDataUrl(''); return }
-    void QRCode.toDataURL(config.gatewayUrl, { errorCorrectionLevel: 'M', margin: 1, width: 128 })
+    if (!config?.hasKey || !loginUrl) { setQrDataUrl(''); return }
+    void QRCode.toDataURL(loginUrl, { errorCorrectionLevel: 'M', margin: 1, width: 128 })
       .then(value => { if (active) setQrDataUrl(value) })
       .catch(() => { if (active) setQrDataUrl('') })
     return () => { active = false }
-  }, [config?.gatewayUrl, config?.hasKey])
+  }, [loginUrl, config?.hasKey])
 
   async function load(isActive: () => boolean = () => mounted.current) {
     const revision = statusRevision.current
@@ -142,6 +152,17 @@ export function GatewayAccessSettings() {
   const shownError = error ?? (keyUnavailable ? 'STORAGE_ERROR' : undefined) ?? result?.code ?? status.code
   const warningClass = 'text-xs rounded-[var(--radius-md)] bg-[var(--color-warning-container)] text-[var(--color-on-warning-container)] p-3'
 
+  async function openGatewayLogin() {
+    if (!loginUrl) return
+    try {
+      await host.shell.open(loginUrl)
+    } catch {
+      // The Electron navigation guard routes this fallback to the system browser.
+      window.open(loginUrl, '_blank', 'noopener,noreferrer')
+    }
+    setNotice(t('settings.gateway.opened'))
+  }
+
   async function run(action: () => Promise<void>) {
     if (actionLock.current) return
     actionLock.current = true
@@ -175,14 +196,14 @@ export function GatewayAccessSettings() {
         {config?.hasKey ? <div className="space-y-2">
           <p className="text-sm font-semibold text-[var(--color-success)]">{t('settings.gateway.bound')}</p>
           <label className="block text-sm font-medium text-[var(--color-text-primary)]" htmlFor={`${titleId}-origin`}>{t('settings.gateway.gatewayUrl')}</label>
-          <Input id={`${titleId}-origin`} value={config.gatewayUrl} readOnly disabled={locked} size="md" />
+          <Input id={`${titleId}-origin`} value={loginUrl} readOnly disabled={locked} size="md" />
           <p className="text-xs text-[var(--color-text-secondary)]">{t('settings.gateway.saveBookmark')}</p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="secondary" onClick={() => void run(async () => {
-              await host.clipboard.writeText(config.gatewayUrl)
+              await host.clipboard.writeText(loginUrl)
               setNotice(t('settings.gateway.copied'))
             })} icon={<Copy size={14} aria-hidden="true" />}>{t('settings.gateway.copyUrl')}</Button>
-            <Button size="sm" variant="secondary" onClick={() => void run(() => host.shell.open(config.gatewayUrl))}
+            <Button size="sm" variant="secondary" onClick={() => void run(openGatewayLogin)}
               icon={<ExternalLink size={14} aria-hidden="true" />}>{t('settings.gateway.openBrowser')}</Button>
           </div>
           {qrDataUrl && <div className="flex items-center gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] p-3">
