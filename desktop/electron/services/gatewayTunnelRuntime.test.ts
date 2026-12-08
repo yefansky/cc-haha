@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GatewayTunnelRuntime } from './gatewayTunnelRuntime'
 import type { GatewayConfig, GatewaySaveInput, GatewayStatus } from '../../src/lib/desktopHost/gatewayTypes'
 
@@ -66,6 +66,7 @@ describe('GatewayTunnelRuntime real child boundary', () => {
   afterEach(async () => {
     await Promise.all(runtimes.map(runtime => runtime.stop()))
     for (const runtime of runtimes) runtime.disposeSync()
+    vi.unstubAllGlobals()
     for (const child of children) {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     }
@@ -100,6 +101,59 @@ describe('GatewayTunnelRuntime real child boundary', () => {
     expect(calls).toHaveLength(0)
     expect((await runtime.testConnection()).code).toBe('STORAGE_ERROR')
     expect(calls).toHaveLength(0)
+  })
+
+  it('redeems a short-lived binding code in the host and saves its key without returning it', async () => {
+    const accessKey = `cgk_${'a'.repeat(22)}.${'b'.repeat(43)}`
+    const payload = { v: 1, origin: 'https://gateway.example', expires_at: Math.floor(Date.now() / 1000) + 1_200 }
+    const code = `cgb1.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ gateway_url: payload.origin, access_key: accessKey }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const runtime = make()
+
+    const config = await runtime.bindCode(code, true)
+
+    expect(fetchMock).toHaveBeenCalledWith(`${payload.origin}/gateway/bindings/redeem`, expect.objectContaining({ method: 'POST' }))
+    expect(config).toMatchObject({ gatewayUrl: payload.origin, hasKey: true, autoStart: true })
+    expect(credentials.key).toBe(accessKey)
+  })
+
+  it('clears local credentials first and makes only one remote revoke attempt', async () => {
+    const fetchMock = vi.fn(async () => { throw new Error('offline') })
+    vi.stubGlobal('fetch', fetchMock)
+    const runtime = make()
+
+    const result = await runtime.unbind()
+
+    expect(result.config.hasKey).toBe(false)
+    expect(credentials.key).toBeUndefined()
+    expect(result.remoteRevoked).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:9999/gateway/keys/self/revoke', expect.objectContaining({ method: 'POST' }))
+  })
+
+  it('clears local credentials when the gateway revokes an online tunnel', async () => {
+    const runtime = make(`process.stdout.write(JSON.stringify({event:'state',state:'terminal_error',error_code:'KEY_REVOKED'})+'\\n');setInterval(()=>{},1000)`)
+
+    await runtime.start()
+    await until(async () => (await runtime.getStatus()).state === 'error')
+
+    expect((await runtime.getStatus()).code).toBe('KEY_REVOKED')
+    expect(credentials.key).toBeUndefined()
+    expect((await runtime.getConfig()).hasKey).toBe(false)
+  })
+
+  it('preserves the revoked-key state when child shutdown emits a trailing stopped event', async () => {
+    const runtime = make(
+      `process.stdout.write(JSON.stringify({event:'state',state:'terminal_error',error_code:'KEY_REVOKED'})+'\\n'+JSON.stringify({event:'state',state:'stopped'})+'\\n');setInterval(()=>{},1000)`,
+    )
+
+    await runtime.start()
+    await until(async () => (await runtime.getStatus()).state === 'error')
+
+    expect((await runtime.getStatus()).code).toBe('KEY_REVOKED')
+    expect(credentials.key).toBeUndefined()
+    expect((await runtime.getConfig()).hasKey).toBe(false)
   })
 
   it('starts from one UTF8 secret line with stdin open, emits safe status, and reaps on stop', async () => {

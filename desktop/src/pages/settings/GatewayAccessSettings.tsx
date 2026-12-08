@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Globe, Play, Square, Unplug } from 'lucide-react'
+import QRCode from 'qrcode'
+import { Copy, ExternalLink, Globe, Play, RefreshCw, Square, Unplug } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
@@ -10,6 +11,8 @@ import type { GatewayConfig, GatewayErrorCode, GatewayStatus, GatewayTestResult 
 
 const errorKeys = {
   CONFIG_INVALID: 'settings.gateway.error.CONFIG_INVALID',
+  BINDING_CODE_INVALID: 'settings.gateway.error.BINDING_CODE_INVALID',
+  RATE_LIMITED: 'settings.gateway.error.RATE_LIMITED',
   KEY_REQUIRED: 'settings.gateway.error.KEY_REQUIRED',
   KEY_INVALID: 'settings.gateway.error.KEY_INVALID',
   KEY_REVOKED: 'settings.gateway.error.KEY_REVOKED',
@@ -51,8 +54,9 @@ export function GatewayAccessSettings() {
   const titleId = useId()
   const errorId = useId()
   const [config, setConfig] = useState<GatewayConfig | null>(null)
-  const [gatewayUrl, setGatewayUrl] = useState('')
-  const [accessKey, setAccessKey] = useState('')
+  const [bindingCode, setBindingCode] = useState('')
+  const [qrDataUrl, setQrDataUrl] = useState('')
+  const [notice, setNotice] = useState<string | null>(null)
   const [autoStart, setAutoStart] = useState(false)
   const [status, setStatus] = useState<GatewayStatus>({ generation: -1, state: 'stopped' })
   const [result, setResult] = useState<GatewayTestResult | null>(null)
@@ -72,9 +76,17 @@ export function GatewayAccessSettings() {
 
   function acceptConfig(next: GatewayConfig) {
     setConfig(next)
-    setGatewayUrl(next.gatewayUrl)
     setAutoStart(next.autoStart)
   }
+
+  useEffect(() => {
+    let active = true
+    if (!config?.hasKey || !config.gatewayUrl) { setQrDataUrl(''); return }
+    void QRCode.toDataURL(config.gatewayUrl, { errorCorrectionLevel: 'M', margin: 1, width: 128 })
+      .then(value => { if (active) setQrDataUrl(value) })
+      .catch(() => { if (active) setQrDataUrl('') })
+    return () => { active = false }
+  }, [config?.gatewayUrl, config?.hasKey])
 
   async function load(isActive: () => boolean = () => mounted.current) {
     const revision = statusRevision.current
@@ -107,13 +119,26 @@ export function GatewayAccessSettings() {
     }
   }, [host])
 
+  useEffect(() => {
+    if (status.state !== 'error' || status.code !== 'KEY_REVOKED') return
+    let active = true
+    void host.gateway.getConfig().then(next => {
+      if (!active || !mounted.current) return
+      setConfig(next)
+      setAutoStart(next.autoStart)
+    }).catch(reason => {
+      if (active && mounted.current) setError(safeCode(reason))
+    })
+    return () => { active = false }
+  }, [host, status.state, status.code, status.generation])
+
   if (!host.isDesktop || !host.gateway) return null
 
   const running = !['stopped', 'error'].includes(status.state)
   const locked = busy || running || !config || status.generation < 0
-  const dirty = !!config && (gatewayUrl !== config.gatewayUrl || autoStart !== config.autoStart || accessKey.length > 0)
+  const dirty = !!config && autoStart !== config.autoStart
   const keyUnavailable = config?.credentialStorage === 'unavailable'
-  const canConnect = !locked && !dirty && !!config?.hasKey && !!gatewayUrl
+  const canConnect = !locked && !dirty && !!config?.hasKey && !!config.gatewayUrl
   const shownError = error ?? (keyUnavailable ? 'STORAGE_ERROR' : undefined) ?? result?.code ?? status.code
   const warningClass = 'text-xs rounded-[var(--radius-md)] bg-[var(--color-warning-container)] text-[var(--color-on-warning-container)] p-3'
 
@@ -147,36 +172,68 @@ export function GatewayAccessSettings() {
         </h3>
         <p className="text-xs text-[var(--color-text-secondary)]">{t('settings.gateway.description')}</p>
         <p role="status" className="text-xs text-[var(--color-text-secondary)]">{t(stateKeys[status.state])}</p>
-        <Input label={t('settings.gateway.gatewayUrl')} value={gatewayUrl} disabled={locked} size="md"
-          aria-describedby={shownError ? errorId : undefined} onChange={event => setGatewayUrl(event.target.value)} />
-        <Input label={t('settings.gateway.accessKey')} type="password" autoComplete="new-password" spellCheck={false}
-          value={accessKey} disabled={locked} size="md" onChange={event => setAccessKey(event.target.value)}
-          aria-describedby={shownError ? errorId : undefined}
-          hint={t(keyUnavailable ? 'settings.gateway.keyUnavailable' : config?.hasKey ? 'settings.gateway.keyConfigured' : 'settings.gateway.keyMissing')} />
+        {config?.hasKey ? <div className="space-y-2">
+          <p className="text-sm font-semibold text-[var(--color-success)]">{t('settings.gateway.bound')}</p>
+          <label className="block text-sm font-medium text-[var(--color-text-primary)]" htmlFor={`${titleId}-origin`}>{t('settings.gateway.gatewayUrl')}</label>
+          <Input id={`${titleId}-origin`} value={config.gatewayUrl} readOnly disabled={locked} size="md" />
+          <p className="text-xs text-[var(--color-text-secondary)]">{t('settings.gateway.saveBookmark')}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" onClick={() => void run(async () => {
+              await host.clipboard.writeText(config.gatewayUrl)
+              setNotice(t('settings.gateway.copied'))
+            })} icon={<Copy size={14} aria-hidden="true" />}>{t('settings.gateway.copyUrl')}</Button>
+            <Button size="sm" variant="secondary" onClick={() => void run(() => host.shell.open(config.gatewayUrl))}
+              icon={<ExternalLink size={14} aria-hidden="true" />}>{t('settings.gateway.openBrowser')}</Button>
+          </div>
+          {qrDataUrl && <div className="flex items-center gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] p-3">
+            <img src={qrDataUrl} alt={t('settings.gateway.qrAlt')} width={96} height={96} />
+            <p className="text-xs text-[var(--color-text-secondary)]">{t('settings.gateway.qrHint')}</p>
+          </div>}
+        </div> : <div className="space-y-2">
+          <label className="block text-sm font-medium text-[var(--color-text-primary)]" htmlFor={`${titleId}-binding-code`}>{t('settings.gateway.bindingCode')}</label>
+          <textarea id={`${titleId}-binding-code`} value={bindingCode} disabled={locked} spellCheck={false}
+            autoCapitalize="off" autoComplete="off" rows={3} aria-describedby={shownError ? errorId : undefined}
+            placeholder={t('settings.gateway.bindingCodePlaceholder')}
+            className="w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text-primary)]"
+            onChange={event => setBindingCode(event.target.value)} />
+          <p className="text-xs text-[var(--color-text-secondary)]">{t('settings.gateway.bindingCodeHint')}</p>
+          {config?.credentialStorage === 'unavailable' && <p className={warningClass}>{t('settings.gateway.keyUnavailable')}</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={locked || keyUnavailable || !bindingCode.trim()} onClick={() => void run(async () => {
+              const next = await host.gateway.bindCode(bindingCode.trim(), autoStart)
+              if (mounted.current) { acceptConfig(next); setBindingCode(''); setNotice(null) }
+            })}>{t('settings.gateway.bind')}</Button>
+          </div>
+        </div>}
         <Switch label={t('settings.gateway.autoStart')} checked={autoStart} onChange={setAutoStart} disabled={locked} size="sm" />
-        {gatewayUrl.trim().toLowerCase().startsWith('http:') && <p className={warningClass}>{t('settings.gateway.httpWarning')}</p>}
+        {config?.hasKey && config.gatewayUrl.trim().toLowerCase().startsWith('http:') && <p className={warningClass}>{t('settings.gateway.httpWarning')}</p>}
         {config?.credentialStorage === 'memory' && <p className={warningClass}>{t('settings.gateway.memoryWarning')}</p>}
         {dirty && <p className="text-xs text-[var(--color-text-secondary)]">{t('settings.gateway.saveFirst')}</p>}
         <div className="flex flex-wrap gap-2">
+          {config?.hasKey && <Button size="sm" variant="secondary" disabled={locked || !dirty} onClick={() => void run(async () => {
+            const next = await host.gateway.saveConfig({ gatewayUrl: config.gatewayUrl, autoStart })
+            if (mounted.current) acceptConfig(next)
+          })}>{t('settings.gateway.save')}</Button>}
           {(!config || shownError) && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(load)}>
             {t('settings.gateway.retryLoad')}
           </Button>}
-          {shownError === 'STORAGE_ERROR' && <Button size="sm" variant="secondary" disabled={busy || running}
+          {shownError === 'STORAGE_ERROR' && !config?.hasKey && <Button size="sm" variant="secondary" disabled={busy || running}
             onClick={() => void run(async () => {
               const next = await host.gateway.recoverConfig()
-              if (mounted.current) { acceptConfig(next); setAccessKey('') }
+              if (mounted.current) acceptConfig(next)
               const nextStatus = await host.gateway.getStatus()
               latestStatus.current = { generation: -1, state: 'stopped' }
               acceptStatus(nextStatus)
             })}>{t('settings.gateway.recoverConfig')}</Button>}
-          <Button size="sm" variant="secondary" disabled={locked || keyUnavailable || !dirty} onClick={() => void run(async () => {
-            const next = await host.gateway.saveConfig({ gatewayUrl, autoStart, ...(accessKey ? { accessKey } : {}) })
-            if (mounted.current) { acceptConfig(next); setAccessKey('') }
-          })}>{t('settings.gateway.save')}</Button>
-          <Button size="sm" variant="secondary" disabled={locked || !config?.hasKey} onClick={() => void run(async () => {
-            const next = await host.gateway.clearKey()
-            if (mounted.current) { acceptConfig(next); setAccessKey('') }
-          })}>{t('settings.gateway.clearKey')}</Button>
+          {config?.hasKey && <Button size="sm" variant="secondary" disabled={locked} icon={<RefreshCw size={14} aria-hidden="true" />}
+            onClick={() => void run(async () => {
+              const result = await host.gateway.unbind()
+              if (mounted.current) {
+                acceptConfig(result.config)
+                setNotice(t(result.remoteRevoked ? 'settings.gateway.unbound' : 'settings.gateway.unboundOffline'))
+              }
+              await transition(() => host.gateway.getStatus())
+            })}>{t('settings.gateway.rebind')}</Button>}
           <Button size="sm" variant="secondary" disabled={!canConnect} icon={<Unplug size={14} aria-hidden="true" />}
             onClick={() => void run(async () => {
               const next = await host.gateway.testConnection()
@@ -190,6 +247,7 @@ export function GatewayAccessSettings() {
             {t('settings.gateway.stop')}
           </Button>
         </div>
+        {notice && <p role="status" className="text-xs text-[var(--color-text-secondary)]">{notice}</p>}
         {shownError === 'STORAGE_ERROR' && <p className="text-xs text-[var(--color-text-secondary)]">
           {t('settings.gateway.recoveryHint')}
         </p>}

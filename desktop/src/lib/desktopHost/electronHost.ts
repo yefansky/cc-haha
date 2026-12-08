@@ -82,6 +82,11 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
     gateway: {
       getConfig: async () => parseGatewayConfig(await gatewayInvoke(ELECTRON_IPC_CHANNELS.gatewayGetConfig)),
       saveConfig: async input => parseGatewayConfig(await gatewayInvoke(ELECTRON_IPC_CHANNELS.gatewaySaveConfig, input)),
+      bindCode: async (code, autoStart) => parseGatewayConfig(await gatewayInvoke(ELECTRON_IPC_CHANNELS.gatewayBindCode, { code, autoStart })),
+      unbind: async () => {
+        const result = await gatewayInvoke(ELECTRON_IPC_CHANNELS.gatewayUnbind) as { config?: unknown; remoteRevoked?: unknown }
+        return { config: parseGatewayConfig(result?.config), remoteRevoked: result?.remoteRevoked === true }
+      },
       clearKey: async () => parseGatewayConfig(await gatewayInvoke(ELECTRON_IPC_CHANNELS.gatewayClearKey)),
       recoverConfig: async () => parseGatewayConfig(await gatewayInvoke(ELECTRON_IPC_CHANNELS.gatewayRecoverConfig)),
       testConnection: async () => parseGatewayTestResult(await gatewayInvoke(ELECTRON_IPC_CHANNELS.gatewayTestConnection)),

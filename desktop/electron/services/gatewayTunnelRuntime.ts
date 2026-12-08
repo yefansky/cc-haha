@@ -9,6 +9,21 @@ interface Credentials {
   getAccessKey(): string | null | undefined
 }
 
+type BindingCodePayload = { v: 1; origin: string; expires_at: number }
+
+function bindingCodeOrigin(code: string): BindingCodePayload {
+  if (typeof code !== 'string' || code.length > 8192) throw fail('CONFIG_INVALID')
+  try {
+    const parts = code.split('.')
+    if (parts.length !== 3 || parts[0] !== 'cgb1') throw 0
+    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8'))
+    if (!payload || payload.v !== 1 || typeof payload.origin !== 'string' || !Number.isSafeInteger(payload.expires_at)) throw 0
+    const gateway = origin(payload.origin)
+    if (gateway !== payload.origin || payload.expires_at <= Date.now() / 1000) throw 0
+    return { v: 1, origin: gateway, expires_at: payload.expires_at }
+  } catch { throw fail('CONFIG_INVALID') }
+}
+
 interface Options {
   credentials: Credentials
   resolveLocal: () => Promise<{ upstreamUrl: string, forwarderToken: string }>
@@ -17,7 +32,7 @@ interface Options {
   onStatus?: (status: GatewayStatus) => void
 }
 
-const codes = new Set<GatewayErrorCode>(['CONFIG_INVALID', 'KEY_REQUIRED', 'KEY_INVALID', 'KEY_REVOKED', 'KEY_IN_USE', 'PROTOCOL_ERROR', 'LOCAL_SERVER_UNAVAILABLE', 'CLIENT_NOT_INSTALLED', 'CONNECTION_FAILED', 'TLS_ERROR', 'STORAGE_ERROR', 'BUSY', 'PROCESS_EXITED'])
+const codes = new Set<GatewayErrorCode>(['CONFIG_INVALID', 'BINDING_CODE_INVALID', 'RATE_LIMITED', 'KEY_REQUIRED', 'KEY_INVALID', 'KEY_REVOKED', 'KEY_IN_USE', 'PROTOCOL_ERROR', 'LOCAL_SERVER_UNAVAILABLE', 'CLIENT_NOT_INSTALLED', 'CONNECTION_FAILED', 'TLS_ERROR', 'STORAGE_ERROR', 'BUSY', 'PROCESS_EXITED'])
 const fail = (code: GatewayErrorCode) => Object.assign(new Error(code), { code })
 function errorCode(error: unknown, fallback: GatewayErrorCode): GatewayErrorCode {
   const code = (error as { code?: GatewayErrorCode })?.code
@@ -56,6 +71,7 @@ type Run = {
   finish: (code?: GatewayErrorCode, online?: boolean) => void
   localReady: boolean
   testing: boolean
+  terminalCode?: GatewayErrorCode
 }
 
 export class GatewayTunnelRuntime {
@@ -100,6 +116,66 @@ export class GatewayTunnelRuntime {
     if (this.run || this.desiredRunning || ['stopping', 'testing'].includes(this.status.state)) throw fail('BUSY')
     try { this.options.credentials.clearKey() } catch { throw fail('STORAGE_ERROR') }
     return this.getConfig()
+  }
+
+  async bindCode(code: string, autoStart?: boolean): Promise<GatewayConfig> {
+    if (this.run || this.desiredRunning || ['stopping', 'testing'].includes(this.status.state)) throw fail('BUSY')
+    const parsed = bindingCodeOrigin(code.trim())
+    let response: Response
+    try {
+      response = await fetch(`${parsed.origin}/gateway/bindings/redeem`, {
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ binding_code: code.trim() }), signal: AbortSignal.timeout(10_000),
+      })
+    } catch { throw fail('CONNECTION_FAILED') }
+    let body: unknown
+    try {
+      const reader = response.body?.getReader()
+      if (!reader) throw 0
+      const chunks: Uint8Array[] = []
+      let size = 0
+      while (true) {
+        const next = await reader.read()
+        if (next.done) break
+        size += next.value.byteLength
+        if (size > 8192) { await reader.cancel(); throw 0 }
+        chunks.push(next.value)
+      }
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    } catch { throw fail('PROTOCOL_ERROR') }
+    if (!response.ok || !body || typeof body !== 'object' || Array.isArray(body)) {
+      const error = (body as { error?: unknown } | null)?.error
+      throw fail(error === 'RATE_LIMITED' ? 'RATE_LIMITED' : error === 'BINDING_CODE_INVALID' ? 'BINDING_CODE_INVALID' : response.status >= 500 ? 'CONNECTION_FAILED' : 'CONFIG_INVALID')
+    }
+    const result = body as Record<string, unknown>
+    if (result.gateway_url !== parsed.origin || typeof result.access_key !== 'string'
+      || !/^cgk_[A-Za-z0-9_-]{16,64}\.[A-Za-z0-9_-]{32,128}$/.test(result.access_key)) throw fail('PROTOCOL_ERROR')
+    try { this.options.credentials.save({ gatewayUrl: parsed.origin, accessKey: result.access_key, ...(autoStart === undefined ? {} : { autoStart }) }) }
+    catch (error) { throw fail(errorCode(error, 'STORAGE_ERROR')) }
+    return this.getConfig()
+  }
+
+  async unbind(): Promise<{ config: GatewayConfig; remoteRevoked: boolean }> {
+    if (['stopping', 'testing'].includes(this.status.state)) throw fail('BUSY')
+    const current = this.options.credentials.getConfig()
+    let accessKey: string | undefined
+    try { accessKey = this.options.credentials.getAccessKey() ?? undefined } catch { throw fail('STORAGE_ERROR') }
+    await this.stop()
+    // The local side is cleared first. A failed remote request is intentionally
+    // not queued or retried; the gateway page can remove a residual device.
+    try { this.options.credentials.clearKey() } catch { throw fail('STORAGE_ERROR') }
+    let remoteRevoked = false
+    if (accessKey && current.gatewayUrl) {
+      try {
+        const response = await fetch(`${origin(current.gatewayUrl)}/gateway/keys/self/revoke`, {
+          method: 'POST', redirect: 'error', headers: { Authorization: `Bearer ${accessKey}` },
+          signal: AbortSignal.timeout(5_000),
+        })
+        remoteRevoked = response.status === 204 || response.status === 404
+        await response.body?.cancel()
+      } catch { /* Local unbind already succeeded; leave any residual for manual cleanup. */ }
+    }
+    return { config: await this.getConfig(), remoteRevoked }
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -230,6 +306,7 @@ export class GatewayTunnelRuntime {
       const decoder = new StringDecoder('utf8')
       let pending = ''
       const fatal = (code: GatewayErrorCode) => {
+        if (code !== 'PROCESS_EXITED') run.terminalCode ??= code
         run.finish(code)
         if (this.current(run)) this.publish('error', code)
         void this.terminate(run)
@@ -242,7 +319,7 @@ export class GatewayTunnelRuntime {
         if (this.current(run) && !testing) {
           this.run = undefined
           this.desiredRunning = false
-          if (this.status.state !== 'error') this.publish('error', 'PROCESS_EXITED')
+          if (this.status.state !== 'error') this.publish('error', run.terminalCode ?? 'PROCESS_EXITED')
         }
       })
       child.stdout?.on('data', (buffer: Buffer) => {
@@ -257,12 +334,22 @@ export class GatewayTunnelRuntime {
           if (Buffer.byteLength(line) > 8192) { fatal('PROTOCOL_ERROR'); return }
           const event = this.parseEvent(line)
           if (!event) { fatal('PROTOCOL_ERROR'); return }
+          let eventCode = event.code
+          // The gateway closes an online tunnel with its existing KEY_REVOKED
+          // terminal event. Clear the local credential so a management-page
+          // revoke also unbinds this PC without adding a transport message.
+          if (!testing && eventCode === 'KEY_REVOKED') {
+            try { this.options.credentials.clearKey() }
+            catch { eventCode = 'STORAGE_ERROR' }
+          }
+          if (!testing && eventCode && ['KEY_INVALID', 'KEY_REVOKED', 'PROTOCOL_ERROR'].includes(eventCode)) run.terminalCode ??= eventCode
+          if (!testing && event.state === 'error' && eventCode) run.terminalCode ??= eventCode
           if (!testing && event.state === 'backoff') clearTimeout(timer)
           if (event.state === 'online') {
             clearTimeout(timer)
             run.finish(undefined, true)
-          } else if (event.code || event.state === 'stopped') run.finish(event.code ?? 'PROCESS_EXITED')
-          if (!testing) this.publish(event.state, event.code)
+          } else if (eventCode || event.state === 'stopped') run.finish(run.terminalCode ?? eventCode ?? 'PROCESS_EXITED')
+          if (!testing && !(run.terminalCode && event.state === 'stopped')) this.publish(event.state, eventCode ?? run.terminalCode)
           if (event.state === 'error' || event.state === 'stopped') void this.terminate(run)
         }
         if (Buffer.byteLength(pending) > 8192) fatal('PROTOCOL_ERROR')

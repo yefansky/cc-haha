@@ -40,6 +40,8 @@ export const browserHost: DesktopHost = {
   gateway: {
     async getConfig() { unsupported('Gateway management') },
     async saveConfig() { unsupported('Gateway management') },
+    async bindCode() { unsupported('Gateway management') },
+    async unbind() { unsupported('Gateway management') },
     async clearKey() { unsupported('Gateway management') },
     async recoverConfig() { unsupported('Gateway management') },
     async testConnection() { unsupported('Gateway management') },

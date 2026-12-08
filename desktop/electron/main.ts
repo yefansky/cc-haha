@@ -507,6 +507,15 @@ function registerIpcHandlers() {
     requireMainFrame(event)
     return getGatewayRuntime().saveConfig(payload as GatewaySaveInput)
   })
+  registerHandler(ELECTRON_IPC_CHANNELS.gatewayBindCode, (event, payload) => {
+    requireMainFrame(event)
+    const input = payload as { code: string; autoStart?: boolean }
+    return getGatewayRuntime().bindCode(input.code, input.autoStart)
+  })
+  registerHandler(ELECTRON_IPC_CHANNELS.gatewayUnbind, event => {
+    requireMainFrame(event)
+    return getGatewayRuntime().unbind()
+  })
   registerHandler(ELECTRON_IPC_CHANNELS.gatewayClearKey, event => {
     requireMainFrame(event)
     return getGatewayRuntime().clearKey()

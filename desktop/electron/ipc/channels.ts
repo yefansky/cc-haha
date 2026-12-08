@@ -1,6 +1,8 @@
 export const ELECTRON_IPC_CHANNELS = {
   gatewayGetConfig: 'desktop:gateway:get-config',
   gatewaySaveConfig: 'desktop:gateway:save-config',
+  gatewayBindCode: 'desktop:gateway:bind-code',
+  gatewayUnbind: 'desktop:gateway:unbind',
   gatewayClearKey: 'desktop:gateway:clear-key',
   gatewayRecoverConfig: 'desktop:gateway:recover-config',
   gatewayTestConnection: 'desktop:gateway:test-connection',

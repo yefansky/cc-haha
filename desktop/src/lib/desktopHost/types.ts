@@ -4,7 +4,7 @@ import type {
 } from '../../types/settings'
 import type { Locale } from '../../i18n/locale'
 import type { GatewayHost } from './gatewayTypes'
-export type { GatewayConfig, GatewaySaveInput, GatewayStatus, GatewayTestResult, GatewayErrorCode, GatewayHost } from './gatewayTypes'
+export type { GatewayConfig, GatewaySaveInput, GatewayStatus, GatewayTestResult, GatewayUnbindResult, GatewayErrorCode, GatewayHost } from './gatewayTypes'
 import type { SeasunStatus } from '../../providerBusinesses/seasun/types'
 
 export type DesktopHostKind = 'browser' | 'electron'

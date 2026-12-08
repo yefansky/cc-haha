@@ -1,5 +1,5 @@
 export const GATEWAY_ERROR_CODES = [
-  'CONFIG_INVALID', 'KEY_REQUIRED', 'KEY_INVALID', 'KEY_REVOKED', 'KEY_IN_USE',
+  'CONFIG_INVALID', 'BINDING_CODE_INVALID', 'RATE_LIMITED', 'KEY_REQUIRED', 'KEY_INVALID', 'KEY_REVOKED', 'KEY_IN_USE',
   'PROTOCOL_ERROR', 'LOCAL_SERVER_UNAVAILABLE', 'CLIENT_NOT_INSTALLED',
   'CONNECTION_FAILED', 'TLS_ERROR', 'STORAGE_ERROR', 'BUSY', 'PROCESS_EXITED',
 ] as const
@@ -28,9 +28,12 @@ export type GatewayTestResult = {
   endToEndVerified: boolean
   code?: GatewayErrorCode
 }
+export type GatewayUnbindResult = { config: GatewayConfig; remoteRevoked: boolean }
 export type GatewayHost = {
   getConfig(): Promise<GatewayConfig>
   saveConfig(input: GatewaySaveInput): Promise<GatewayConfig>
+  bindCode(code: string, autoStart?: boolean): Promise<GatewayConfig>
+  unbind(): Promise<GatewayUnbindResult>
   clearKey(): Promise<GatewayConfig>
   recoverConfig(): Promise<GatewayConfig>
   testConnection(): Promise<GatewayTestResult>

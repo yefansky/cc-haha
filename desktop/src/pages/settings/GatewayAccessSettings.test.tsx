@@ -40,6 +40,11 @@ describe('GatewayAccessSettings', () => {
         config = { ...config, gatewayUrl: input.gatewayUrl, autoStart: input.autoStart ?? config.autoStart, hasKey: !!input.accessKey || config.hasKey }
         return config
       }),
+      bindCode: vi.fn(async () => { config = { ...config, gatewayUrl: 'https://gateway.example', hasKey: true, credentialStorage: 'encrypted' }; return config }),
+      unbind: vi.fn(async () => {
+        config = { ...config, hasKey: false, credentialStorage: 'none' }
+        return { config, remoteRevoked: true }
+      }),
       recoverConfig: vi.fn(async () => { config = { ...config, hasKey: false, credentialStorage: 'none' }; return config }),
       clearKey: vi.fn(async () => { config = { ...config, hasKey: false, credentialStorage: 'none' }; return config }),
       getStatus: vi.fn(async () => status),
@@ -58,43 +63,48 @@ describe('GatewayAccessSettings', () => {
     return userEvent.setup()
   }
 
-  it('saves the typed key once, clears the password input, and preserves the key on later saves', async () => {
-    const user = await ready()
-    const key = screen.getByLabelText('Access key')
-    expect(key).toHaveAttribute('type', 'password')
-    await user.type(key, 'cgk_test.private-secret')
-    await user.click(screen.getByRole('switch'))
-    expect(screen.getByRole('button', { name: 'Start connection' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Save gateway settings' }))
-    await waitFor(() => expect(key).toHaveValue(''))
-    expect(gateway.saveConfig).toHaveBeenLastCalledWith({ gatewayUrl: config.gatewayUrl, accessKey: 'cgk_test.private-secret', autoStart: true })
-    await user.click(screen.getByRole('switch'))
-    await user.click(screen.getByRole('button', { name: 'Save gateway settings' }))
-    expect(gateway.saveConfig).toHaveBeenLastCalledWith({ gatewayUrl: config.gatewayUrl, autoStart: false })
-    await user.click(screen.getByRole('button', { name: 'Clear saved key' }))
-    await screen.findByText('No key configured.')
-    expect(screen.getByRole('button', { name: 'Start connection' })).toBeDisabled()
+  it('binds from one code and shows only the saved gateway origin after success', async () => {
+    config = { gatewayUrl: '', hasKey: false, credentialStorage: 'none', autoStart: false }
+    render(<GatewayAccessSettings />)
+    await screen.findByLabelText('Binding code')
+    const user = userEvent.setup()
+    expect(screen.getByLabelText('Binding code')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Access key')).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('Binding code'), 'cgb1.example.signature')
+    await user.click(screen.getByRole('button', { name: 'Bind gateway' }))
+    await waitFor(() => expect(screen.getByLabelText('Gateway URL')).toHaveValue('https://gateway.example'))
+    expect(gateway.bindCode).toHaveBeenCalledWith('cgb1.example.signature', false)
+    expect(screen.queryByLabelText('Binding code')).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'QR code for the gateway address' })).toBeInTheDocument()
   })
 
-  it('locks duplicate operations during async save and clears the key only after success', async () => {
+  it('unbinds locally and reports whether the gateway was reachable', async () => {
     const user = await ready()
-    const save = deferred<GatewayConfig>()
-    vi.mocked(gateway.saveConfig).mockReturnValueOnce(save.promise)
-    await user.type(screen.getByLabelText('Access key'), 'secret')
-    await user.click(screen.getByRole('button', { name: 'Save gateway settings' }))
-    expect(screen.getByLabelText('Access key')).toHaveValue('secret')
-    expect(screen.getByLabelText('Access key')).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Save gateway settings' }))
-    expect(gateway.saveConfig).toHaveBeenCalledTimes(1)
-    await act(async () => save.resolve(config))
-    expect(screen.getByLabelText('Access key')).toHaveValue('')
+    vi.mocked(gateway.unbind).mockImplementationOnce(async () => {
+      config = { ...config, hasKey: false, credentialStorage: 'none' }
+      return { config, remoteRevoked: false }
+    })
+    await user.click(screen.getByRole('button', { name: 'Unbind / bind another gateway' }))
+    await waitFor(() => expect(screen.getByText(/Unbound on this computer/)).toBeInTheDocument())
+    expect(gateway.unbind).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('Binding code')).toBeInTheDocument()
+  })
+
+  it('refreshes the binding card immediately when the gateway revokes the key', async () => {
+    await ready()
+    config = { ...config, hasKey: false, credentialStorage: 'none' }
+    act(() => listener({ generation: 1, state: 'error', code: 'KEY_REVOKED' }))
+    expect(await screen.findByLabelText('Binding code')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Gateway URL')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(en['settings.gateway.error.KEY_REVOKED'])
+    expect(gateway.getConfig).toHaveBeenCalledTimes(2)
   })
 
   it('drives start and stop from host results and ignores old generation events', async () => {
     const user = await ready()
     await user.click(screen.getByRole('button', { name: 'Start connection' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Online'))
-    for (const name of ['Save gateway settings', 'Clear saved key', 'Test connection', 'Start connection']) {
+    for (const name of ['Save gateway settings', 'Unbind / bind another gateway', 'Test connection', 'Start connection']) {
       expect(screen.getByRole('button', { name })).toBeDisabled()
     }
     expect(screen.getByLabelText('Gateway URL')).toBeDisabled()
@@ -121,7 +131,7 @@ describe('GatewayAccessSettings', () => {
     const test = deferred<GatewayTestResult>()
     vi.mocked(gateway.testConnection).mockReturnValueOnce(test.promise)
     await user.click(screen.getByRole('button', { name: 'Test connection' }))
-    for (const name of ['Save gateway settings', 'Clear saved key', 'Test connection', 'Start connection']) {
+    for (const name of ['Save gateway settings', 'Unbind / bind another gateway', 'Test connection', 'Start connection']) {
       expect(screen.getByRole('button', { name })).toBeDisabled()
     }
     await user.click(screen.getByRole('button', { name: 'Test connection' }))
@@ -150,13 +160,14 @@ describe('GatewayAccessSettings', () => {
     expect(screen.queryByText(/private-secret/)).not.toBeInTheDocument()
   })
 
-  it('maps unknown failures to a fixed generic error and preserves unsaved key', async () => {
+  it('maps unknown failures to a fixed generic error and preserves the unsent binding code', async () => {
     const user = await ready()
-    await user.type(screen.getByLabelText('Access key'), 'unsaved-secret')
-    vi.mocked(gateway.saveConfig).mockRejectedValueOnce(new Error('raw-secret'))
-    await user.click(screen.getByRole('button', { name: 'Save gateway settings' }))
+    await user.click(screen.getByRole('button', { name: 'Unbind / bind another gateway' }))
+    await user.type(screen.getByLabelText('Binding code'), 'cgb1.unsent-code.signature')
+    vi.mocked(gateway.bindCode).mockRejectedValueOnce(new Error('raw-secret'))
+    await user.click(screen.getByRole('button', { name: 'Bind gateway' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not connect to the gateway.')
-    expect(screen.getByLabelText('Access key')).toHaveValue('unsaved-secret')
+    expect(screen.getByLabelText('Binding code')).toHaveValue('cgb1.unsent-code.signature')
   })
 
   it('offers retry after a transient loading failure without resetting credentials', async () => {
@@ -171,7 +182,7 @@ describe('GatewayAccessSettings', () => {
     expect(gateway.recoverConfig).not.toHaveBeenCalled()
   })
 
-  it('recovers unreadable credentials explicitly and permits a replacement key', async () => {
+  it('recovers unreadable credentials explicitly and permits a new binding code', async () => {
     vi.mocked(gateway.getConfig).mockRejectedValueOnce(new Error('STORAGE_ERROR'))
     render(<GatewayAccessSettings />)
     expect(await screen.findByRole('alert')).toHaveTextContent(en['settings.gateway.error.STORAGE_ERROR'])
@@ -179,11 +190,10 @@ describe('GatewayAccessSettings', () => {
     await waitFor(() => expect(reset).toBeEnabled())
     expect(gateway.recoverConfig).not.toHaveBeenCalled()
     await userEvent.click(reset)
-    await waitFor(() => expect(screen.getByLabelText('Access key')).toBeEnabled())
-    expect(screen.getByLabelText('Gateway URL')).toHaveValue(config.gatewayUrl)
+    await waitFor(() => expect(screen.getByLabelText('Binding code')).toBeEnabled())
     expect(screen.getByRole('button', { name: 'Start connection' })).toBeDisabled()
-    await userEvent.type(screen.getByLabelText('Access key'), 'replacement-key')
-    await userEvent.click(screen.getByRole('button', { name: 'Save gateway settings' }))
+    await userEvent.type(screen.getByLabelText('Binding code'), 'cgb1.new-code.signature')
+    await userEvent.click(screen.getByRole('button', { name: 'Bind gateway' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Start connection' })).toBeEnabled())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
@@ -203,38 +213,23 @@ describe('GatewayAccessSettings', () => {
     expect(gateway.recoverConfig).toHaveBeenCalledTimes(1)
   })
 
-  it('recovers a storage failure after loading and accepts the replacement runtime generation', async () => {
-    const user = await ready()
-    act(() => listener({ generation: 7, state: 'error', code: 'PROCESS_EXITED' }))
-    await user.type(screen.getByLabelText('Access key'), 'replacement-key')
-    vi.mocked(gateway.saveConfig).mockRejectedValueOnce(new Error('STORAGE_ERROR'))
-    await user.click(screen.getByRole('button', { name: 'Save gateway settings' }))
-    await user.click(await screen.findByRole('button', { name: 'Back up and reset saved key' }))
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Stopped'))
-    expect(screen.getByLabelText('Access key')).toBeEnabled()
-    expect(screen.getByLabelText('Access key')).toHaveValue('')
-  })
-
-  it('shows public config with an unreadable key, requires backed up recovery, then permits reentry', async () => {
+  it('shows the binding flow when a saved key is unreadable and permits recovery', async () => {
     config = { ...config, hasKey: false, autoStart: true, credentialStorage: 'unavailable' }
     const user = userEvent.setup()
     render(<GatewayAccessSettings />)
-    await screen.findByDisplayValue(config.gatewayUrl)
-    expect(screen.getByLabelText('Gateway URL')).toBeEnabled()
-    expect(screen.getByLabelText('Access key')).toBeEnabled()
+    await screen.findByLabelText('Binding code')
     expect(screen.getByRole('switch')).toBeChecked()
     expect(screen.getByRole('button', { name: 'Start connection' })).toBeDisabled()
     expect(screen.getByRole('alert')).toHaveTextContent('credentials')
-    await user.type(screen.getByLabelText('Access key'), 'replacement')
-    expect(screen.getByRole('button', { name: 'Save gateway settings' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Back up and reset saved key' }))
     expect(gateway.recoverConfig).toHaveBeenCalledTimes(1)
-    await user.type(screen.getByLabelText('Access key'), 'replacement')
+    await user.type(screen.getByLabelText('Binding code'), 'cgb1.replacement.signature')
     // The real host returns a usable storage state after explicit recovery.
     config = { ...config, credentialStorage: 'encrypted' }
-    await user.click(screen.getByRole('button', { name: 'Save gateway settings' }))
-    await waitFor(() => expect(screen.getByLabelText('Access key')).toHaveValue(''))
-    expect(gateway.saveConfig).toHaveBeenCalledWith({ gatewayUrl: config.gatewayUrl, autoStart: true, accessKey: 'replacement' })
+    await user.click(screen.getByRole('button', { name: 'Bind gateway' }))
+    await waitFor(() => expect(screen.getByLabelText('Gateway URL')).toHaveValue('https://gateway.example'))
+    expect(screen.queryByLabelText('Binding code')).not.toBeInTheDocument()
+    expect(gateway.bindCode).toHaveBeenCalledWith('cgb1.replacement.signature', true)
   })
 
   it('retains a successful public snapshot if runtime status fails and keeps actions locked until retry', async () => {

@@ -8,6 +8,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const noPayload: Validator = value => value === undefined
 const optionalRecord: Validator = value => value === undefined || isRecord(value)
 const stringPayload: Validator = value => typeof value === 'string'
+const gatewayBindCode: Validator = value => isRecord(value) && hasOnlyKeys(value, ['code', 'autoStart'])
+  && typeof value.code === 'string' && value.code.length > 0 && value.code.length <= 8192
+  && (value.autoStart === undefined || typeof value.autoStart === 'boolean')
 const booleanPayload: Validator = value => typeof value === 'boolean'
 const hasOnlyKeys = (value: Record<string, unknown>, allowedKeys: string[]) =>
   Object.keys(value).every(key => allowedKeys.includes(key))
@@ -227,6 +230,8 @@ const localePreference: Validator = value =>
 export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.gatewayGetConfig]: noPayload,
   [ELECTRON_IPC_CHANNELS.gatewaySaveConfig]: gatewaySaveConfig,
+  [ELECTRON_IPC_CHANNELS.gatewayBindCode]: gatewayBindCode,
+  [ELECTRON_IPC_CHANNELS.gatewayUnbind]: noPayload,
   [ELECTRON_IPC_CHANNELS.gatewayClearKey]: noPayload,
   [ELECTRON_IPC_CHANNELS.gatewayRecoverConfig]: noPayload,
   [ELECTRON_IPC_CHANNELS.gatewayTestConnection]: noPayload,

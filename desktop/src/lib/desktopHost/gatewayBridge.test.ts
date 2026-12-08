@@ -62,6 +62,8 @@ describe('gateway desktop boundary', () => {
     const subscribe = vi.fn().mockResolvedValue(unlisten)
     const host = createElectronHost({ invoke, subscribe })
     const input = { gatewayUrl: 'https://gateway.example', accessKey: 'test-key' }
+    await host.gateway.bindCode('cgb1.payload.signature', true)
+    await host.gateway.unbind()
     await host.gateway.getConfig()
     await host.gateway.saveConfig(input)
     await host.gateway.clearKey()
@@ -71,6 +73,7 @@ describe('gateway desktop boundary', () => {
     await host.gateway.stop()
     await host.gateway.getStatus()
     expect(invoke.mock.calls).toEqual([
+      [IPC.gatewayBindCode, { code: 'cgb1.payload.signature', autoStart: true }], [IPC.gatewayUnbind, undefined],
       [IPC.gatewayGetConfig, undefined], [IPC.gatewaySaveConfig, input],
       [IPC.gatewayClearKey, undefined], [IPC.gatewayRecoverConfig, undefined], [IPC.gatewayTestConnection, undefined],
       [IPC.gatewayStart, undefined], [IPC.gatewayStop, undefined], [IPC.gatewayGetStatus, undefined],
@@ -87,6 +90,8 @@ describe('gateway desktop boundary', () => {
   })
   it('browser rejects saves and subscriptions', async () => {
     await expect(browserHost.gateway.saveConfig({ gatewayUrl: 'http://localhost' })).rejects.toThrow()
+    await expect(browserHost.gateway.bindCode('cgb1.payload.signature')).rejects.toThrow()
+    await expect(browserHost.gateway.unbind()).rejects.toThrow()
     await expect(browserHost.gateway.onStatus(() => {})).rejects.toThrow()
   })
 
@@ -111,9 +116,13 @@ describe('gateway desktop boundary', () => {
   it('denies all gateway invoke channels to pet windows and rejects extraneous payloads', () => {
     for (const [name, channel] of Object.entries(IPC).filter(([name]) => name.startsWith('gateway'))) {
       expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
-      if (name !== 'gatewaySaveConfig') {
+      if (name !== 'gatewaySaveConfig' && name !== 'gatewayBindCode') {
         expect(validateElectronIpcPayload(channel, undefined)).toBe(true)
         expect(validateElectronIpcPayload(channel, { accessKey: 'secret' })).toBe(false)
+      }
+      if (name === 'gatewayBindCode') {
+        expect(validateElectronIpcPayload(channel, { code: 'cgb1.payload.signature', autoStart: true })).toBe(true)
+        expect(validateElectronIpcPayload(channel, undefined)).toBe(false)
       }
     }
   })
