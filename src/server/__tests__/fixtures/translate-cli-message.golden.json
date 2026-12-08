@@ -492,6 +492,26 @@
       ]
     }
   ],
+  "agent-stream-progress": [
+    {
+      "in": "system/agent_stream_progress",
+      "out": [
+        {
+          "type": "system_notification",
+          "subtype": "agent_stream_progress",
+          "data": {
+            "toolUseId": "parent-agent",
+            "agentId": "child-agent",
+            "phase": "thinking",
+            "outputTokensEstimate": 12,
+            "startedAt": 1,
+            "updatedAt": 2,
+            "description": "Reviewing files"
+          }
+        }
+      ]
+    }
+  ],
   "agent-tool-activity": [
     {
       "in": "system/agent_tool_activity",

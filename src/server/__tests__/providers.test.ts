@@ -1500,6 +1500,184 @@ describe('ProviderService', () => {
       }
     })
 
+    test.each([false, true])('records traces for direct Anthropic transports (stream=%s)', async (stream) => {
+      const originalFetch = globalThis.fetch
+      const upstreamUrl = 'https://anthropic-transport.example/messages'
+      const responseBody = stream
+        ? 'event: message_start\ndata: {"type":"message_start"}\n\n'
+        : JSON.stringify({ type: 'message', content: [{ type: 'text', text: 'direct anthropic response' }] })
+      globalThis.fetch = mock(async (input: string | URL | Request) => {
+        expect(String(input)).toBe(upstreamUrl)
+        return new Response(responseBody, {
+          status: 200,
+          headers: { 'Content-Type': stream ? 'text/event-stream' : 'application/json' },
+        })
+      }) as typeof fetch
+
+      try {
+        const svc = new ProviderService()
+        const provider = await svc.addProvider(sampleInput({
+          apiFormat: 'openai_chat',
+          name: 'Direct Anthropic Trace Provider',
+          modelCatalog: [{
+            id: 'anthropic-direct-model',
+            capabilities: [],
+            transport: { apiFormat: 'anthropic', endpoint: upstreamUrl },
+          }],
+        }))
+        await svc.activateProvider(provider.id)
+
+        const sessionId = `session-anthropic-transport-${stream ? 'stream' : 'non-stream'}`
+        const req = new Request('http://localhost:3456/proxy/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Claude-Code-Session-Id': sessionId,
+          },
+          body: JSON.stringify({
+            model: 'anthropic-direct-model',
+            max_tokens: 32,
+            ...(stream ? { stream: true } : {}),
+            messages: [{ role: 'user', content: 'capture direct Anthropic request' }],
+          }),
+        })
+
+        const response = await handleProxyRequest(req, new URL(req.url))
+        expect(response.status).toBe(200)
+        expect(await response.text()).toBe(responseBody)
+
+        const trace = await waitForCompletedProxyTrace(sessionId)
+        expect(trace.summary.apiCalls).toBe(1)
+        expect(trace.calls[0]).toMatchObject({
+          source: 'proxy',
+          provider: { id: provider.id },
+          model: 'anthropic-direct-model',
+          response: { status: 200 },
+        })
+        expect(trace.calls[0]?.request.url).toBe(upstreamUrl)
+        expect(trace.calls[0]?.request.body.preview).toContain('capture direct Anthropic request')
+        expect(trace.calls[0]?.response.body.preview).toContain(stream ? 'message_start' : 'direct anthropic response')
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
+    test('records direct Anthropic transport HTTP errors', async () => {
+      const originalFetch = globalThis.fetch
+      globalThis.fetch = mock(async () => new Response('{"error":"temporarily unavailable"}', {
+        status: 503,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '9' },
+      })) as typeof fetch
+
+      try {
+        const svc = new ProviderService()
+        const provider = await svc.addProvider(sampleInput({
+          apiFormat: 'openai_chat',
+          modelCatalog: [{
+            id: 'anthropic-error-model',
+            capabilities: [],
+            transport: { apiFormat: 'anthropic', endpoint: 'https://anthropic-error.example/messages' },
+          }],
+        }))
+        await svc.activateProvider(provider.id)
+        const sessionId = 'session-anthropic-transport-http-error'
+        const req = new Request('http://localhost:3456/proxy/v1/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Claude-Code-Session-Id': sessionId },
+          body: JSON.stringify({ model: 'anthropic-error-model', max_tokens: 32, messages: [] }),
+        })
+
+        const response = await handleProxyRequest(req, new URL(req.url))
+        expect(response.status).toBe(503)
+        expect(response.headers.get('retry-after')).toBe('9')
+        await response.text()
+
+        const trace = await waitForCompletedProxyTrace(sessionId)
+        expect(trace.calls[0]?.response?.status).toBe(503)
+        expect(trace.calls[0]?.response?.body.preview).toContain('temporarily unavailable')
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
+    test('records direct Anthropic transport fetch failures', async () => {
+      const originalFetch = globalThis.fetch
+      globalThis.fetch = mock(async () => { throw new Error('upstream connection refused') }) as typeof fetch
+
+      try {
+        const svc = new ProviderService()
+        const provider = await svc.addProvider(sampleInput({
+          apiFormat: 'openai_chat',
+          modelCatalog: [{
+            id: 'anthropic-fetch-error-model',
+            capabilities: [],
+            transport: { apiFormat: 'anthropic', endpoint: 'https://anthropic-fetch-error.example/messages' },
+          }],
+        }))
+        await svc.activateProvider(provider.id)
+        const sessionId = 'session-anthropic-transport-fetch-error'
+        const req = new Request('http://localhost:3456/proxy/v1/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Claude-Code-Session-Id': sessionId },
+          body: JSON.stringify({ model: 'anthropic-fetch-error-model', max_tokens: 32, messages: [] }),
+        })
+
+        const response = await handleProxyRequest(req, new URL(req.url))
+        expect(response.status).toBe(502)
+        expect(await response.json()).toMatchObject({ error: { message: 'Provider protocol request failed' } })
+
+        let trace = await traceCaptureService.getSessionTrace(sessionId)
+        for (let attempt = 0; attempt < 100 && !trace.events.some((event) => event.phase === 'upstream_fetch_failed'); attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          trace = await traceCaptureService.getSessionTrace(sessionId)
+        }
+        expect(trace.summary.apiCalls).toBe(1)
+        expect(trace.events.at(-1)?.phase).toBe('upstream_fetch_failed')
+        expect(trace.calls[0]?.error?.message).toBe('Provider protocol request failed')
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
+    test('does not record direct Anthropic transport calls when trace capture is disabled', async () => {
+      const originalFetch = globalThis.fetch
+      globalThis.fetch = mock(async () => new Response('{"type":"message"}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+
+      try {
+        const svc = new ProviderService()
+        const provider = await svc.addProvider(sampleInput({
+          apiFormat: 'openai_chat',
+          modelCatalog: [{
+            id: 'anthropic-disabled-trace-model',
+            capabilities: [],
+            transport: { apiFormat: 'anthropic', endpoint: 'https://anthropic-disabled.example/messages' },
+          }],
+        }))
+        await svc.activateProvider(provider.id)
+        const sessionId = 'session-anthropic-transport-disabled-trace'
+        const req = new Request('http://localhost:3456/proxy/v1/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Claude-Code-Session-Id': sessionId },
+          body: JSON.stringify({ model: 'anthropic-disabled-trace-model', max_tokens: 32, messages: [] }),
+        })
+
+        const response = await handleProxyRequest(req, new URL(req.url), {
+          networkSettings: { aiRequestTimeoutMs: 1000, proxy: { mode: 'direct', url: '' } },
+          traceCapture: false,
+        })
+        expect(response.status).toBe(200)
+        await response.text()
+        const trace = await traceCaptureService.getSessionTrace(sessionId)
+        expect(trace.summary.apiCalls).toBe(0)
+        expect(trace.calls).toHaveLength(0)
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
     test('returns a non-streaming proxy response before trace persistence finishes', async () => {
       const originalFetch = globalThis.fetch
       globalThis.fetch = mock(async () => new Response(JSON.stringify({

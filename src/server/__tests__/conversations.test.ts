@@ -5618,6 +5618,11 @@ describe('WebSocket Chat Integration', () => {
     const { sessionId } = await createRes.json() as { sessionId: string }
 
     const staleProviderId = crypto.randomUUID()
+    await sessionService.appendSessionMetadata(sessionId, {
+      workDir: process.cwd(),
+      runtimeProviderId: staleProviderId,
+      runtimeModelId: 'stale-model',
+    })
     const originalStartSession = conversationService.startSession.bind(conversationService)
     const startCalls: Array<{
       sessionId: string
@@ -5648,11 +5653,6 @@ describe('WebSocket Chat Integration', () => {
           messages.push(msg)
 
           if (msg.type === 'connected') {
-            ws.send(JSON.stringify({
-              type: 'set_runtime_config',
-              providerId: staleProviderId,
-              modelId: 'stale-model',
-            }))
             ws.send(JSON.stringify({ type: 'user_message', content: 'resume old session' }))
             return
           }
@@ -6826,7 +6826,7 @@ describe('WebSocket Chat Integration', () => {
       apiFormat: 'anthropic',
       models: {
         main: 'resume-model-a',
-        haiku: 'resume-model-a',
+        haiku: 'resume-model-b',
         sonnet: 'resume-model-a',
         opus: 'resume-model-a',
       },

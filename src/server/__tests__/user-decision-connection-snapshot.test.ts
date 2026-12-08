@@ -125,6 +125,7 @@ describe('connection user-decision snapshot', () => {
             input: pendingRequests[0]!.input,
             inputSource: 'transcript',
             conflicted: false,
+            timestamp: Date.parse('2026-08-28T00:00:00.000Z'),
           }],
         },
       },

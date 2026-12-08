@@ -131,15 +131,17 @@ export async function runtimeObservationWorker() {
         })
         host = `127.0.0.1:${server.port}`
         const descriptor = { pid, parentPid, role, url: `http://${host}`, token }
-        await mkdir(data.directory, { recursive: true, mode: 0o700 })
-        descriptorPath = `${data.directory}/${pid}.json`
-        await writeFile(descriptorPath, JSON.stringify(descriptor), { mode: 0o600 })
-        await chmod(descriptorPath, 0o600)
+        if (data.directory) {
+          await mkdir(data.directory, { recursive: true, mode: 0o700 })
+          descriptorPath = `${data.directory}/${pid}.json`
+          await writeFile(descriptorPath, JSON.stringify(descriptor), { mode: 0o600 })
+          await chmod(descriptorPath, 0o600)
+        }
         worker.postMessage({ type: 'ready', descriptor })
-      } catch {
+      } catch (error) {
         server?.stop(true)
         if (descriptorPath) await unlink(descriptorPath).catch(() => {})
-        worker.postMessage({ type: 'failed' })
+        worker.postMessage({ type: 'failed', error: String(error) })
       }
     }
   }

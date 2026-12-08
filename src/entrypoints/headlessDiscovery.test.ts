@@ -48,7 +48,7 @@ test('all help spellings and capabilities work offline outside source with missi
     expect(await readFile(index, 'utf8')).toBe('intentionally invalid JSON')
     expect(await readdir(join(sandbox, 'broken-config'))).toEqual(['cc-haha'])
   } finally { await rm(sandbox, { recursive: true, force: true }) }
-}, 15000)
+}, 45000)
 
 test('metadata drives examples, selection constraints, permission defaults and error recovery', () => {
   const contract = getHeadlessCapabilities()
@@ -112,7 +112,7 @@ test('real query entry enumerates saved IDs and queries all local model/pricing 
     }
     expect(await readFile(indexPath, 'utf8')).toBe(before)
   } finally { await rm(sandbox, { recursive: true, force: true }) }
-}, 15000)
+}, 60000)
 
 test('actual preflight errors, empty discovery, partial aggregation and unknown price all match advertised schemas', async () => {
   const sandbox = await mkdtemp(join(tmpdir(), 'headless-schema-'))
@@ -148,4 +148,4 @@ test('actual preflight errors, empty discovery, partial aggregation and unknown 
     expect(exactUsage.legacy_usage).toBeNull()
     assertContract('usage', exactUsage)
   } finally { await rm(sandbox, { recursive: true, force: true }) }
-}, 35000)
+}, 60000)

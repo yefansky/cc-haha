@@ -7,6 +7,7 @@ import { ProviderService } from '../services/providerService.js'
 import {
   clearTraceCaptureStateForTests,
   traceCaptureService,
+  waitForTraceWritesForTests,
 } from '../services/traceCaptureService.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 
@@ -28,6 +29,7 @@ async function teardown() {
     delete process.env.CLAUDE_CONFIG_DIR
   }
   resetSettingsCache()
+  await waitForTraceWritesForTests()
   clearTraceCaptureStateForTests()
   await fs.rm(tmpDir, { recursive: true, force: true })
 }
@@ -35,7 +37,11 @@ async function teardown() {
 async function waitForTraceCall(sessionId: string) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const trace = await traceCaptureService.getSessionTrace(sessionId)
-    if (trace.calls.length > 0 && trace.calls[0]?.response) return trace
+    if (
+      trace.calls.length > 0 &&
+      trace.calls[0]?.response &&
+      trace.events.some(event => event.phase === 'upstream_fetch_completed')
+    ) return trace
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
   return traceCaptureService.getSessionTrace(sessionId)

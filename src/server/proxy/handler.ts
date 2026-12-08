@@ -299,11 +299,70 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
     const transport = resolveModelTransport(config, body.model)
     const format = transport?.apiFormat ?? config.apiFormat
     if (format === 'anthropic' && transport) {
-      const upstream = await fetchUpstreamWithTimeout(transport.endpoint, {
-        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', Authorization: `Bearer ${config.apiKey}` },
-        body: JSON.stringify(body), ...getNetworkProxyFetchOptions(networkSettings, transport.endpoint),
-      }, networkSettings.aiRequestTimeoutMs, isStream, req.signal)
-      return new Response(isStream && upstream.body ? withStreamIdleTimeout(upstream.body, networkSettings.aiRequestTimeoutMs) : upstream.body, { status: upstream.status, headers: proxyResponseHeaders(upstream, upstream.headers.get('content-type') ?? 'application/json') })
+      const requestHeaders = {
+        'content-type': 'application/json',
+        'anthropic-version': '2023-06-01',
+        Authorization: `Bearer ${config.apiKey}`,
+      }
+      let upstream: Response
+      let traceCall: ProxyTraceCall | undefined
+      try {
+        const result = await fetchProxyUpstream({
+          context: traceContext,
+          model: body.model,
+          url: transport.endpoint,
+          upstreamRequest: body,
+          requestHeaders,
+          init: {
+            method: 'POST',
+            redirect: 'error',
+            headers: requestHeaders,
+            body: JSON.stringify(body),
+            ...getNetworkProxyFetchOptions(networkSettings, transport.endpoint),
+          },
+          networkSettings,
+          isStream,
+          callerSignal: req.signal,
+          traceFetchError: () => new Error('Provider protocol request failed'),
+        })
+        upstream = result.upstream
+        traceCall = result.trace
+      } catch {
+        console.error('[Proxy] Upstream request failed: Provider protocol request failed')
+        return Response.json(
+          { type: 'error', error: { type: 'api_error', message: 'Provider protocol request failed' } },
+          { status: 502 },
+        )
+      }
+
+      const responseHeaders = proxyResponseHeaders(upstream, upstream.headers.get('content-type') ?? 'application/json')
+      if (traceContext && isStream && upstream.body) {
+        const upstreamBody = withStreamIdleTimeout(upstream.body, networkSettings.aiRequestTimeoutMs)
+        const tracedBody = traceCall!.captureStream(upstreamBody, upstream.status, upstream.headers)
+        return new Response(tracedBody, { status: upstream.status, headers: responseHeaders })
+      }
+
+      if (traceContext) {
+        const recordResponse = (responseBody: unknown) => traceCall!.recordInBackground({
+          responseStatus: upstream.status,
+          upstreamResponseBody: responseBody,
+          responseHeaders: upstream.headers,
+        })
+        if (!upstream.body) {
+          recordResponse(null)
+        } else {
+          void upstream.clone().text().then((text) => {
+            let responseBody: unknown = text
+            try {
+              responseBody = JSON.parse(text)
+            } catch {
+              // Preserve non-JSON upstream bodies as text in the trace.
+            }
+            recordResponse(responseBody)
+          }).catch(() => {})
+        }
+      }
+      return new Response(isStream && upstream.body ? withStreamIdleTimeout(upstream.body, networkSettings.aiRequestTimeoutMs) : upstream.body, { status: upstream.status, headers: responseHeaders })
     }
     if (format === 'openai_chat') {
       return await handleOpenaiChat(body, baseUrl, config.apiKey, isStream, networkSettings, traceContext, transport, req.signal)
@@ -359,45 +418,23 @@ async function handleOpenaiChat(
     Authorization: `Bearer ${apiKey}`,
   }
   const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
-  const startedAtMs = Date.now()
-  const startedAt = new Date(startedAtMs).toISOString()
-  const traceCallId = traceContext
-    ? startProxyTraceCall({
-        context: traceContext,
-        model: body.model,
-        upstreamUrl: url,
-        upstreamRequest: transformed,
-        requestHeaders: upstreamRequestHeaders,
-        startedAt,
-      })
-    : undefined
-
-  let upstream: Response
-  try {
-    upstream = await fetchUpstreamWithTimeout(url, {
+  const { upstream, trace } = await fetchProxyUpstream({
+    context: traceContext,
+    model: body.model,
+    url,
+    upstreamRequest: transformed,
+    requestHeaders: upstreamRequestHeaders,
+    init: {
       method: 'POST',
       ...(transport ? { redirect: 'error' as const } : {}),
       headers: upstreamRequestHeaders,
       body: JSON.stringify(transformed),
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream, callerSignal)
-  } catch (err) {
-    if (traceContext) {
-      recordProxyTraceInBackground({
-        callId: traceCallId,
-        context: traceContext,
-        model: body.model,
-        upstreamUrl: url,
-        upstreamRequest: transformed,
-        requestHeaders: upstreamRequestHeaders,
-        startedAt,
-        startedAtMs,
-        error: err,
-      })
-      markTraceErrorRecorded(err)
-    }
-    throw err
-  }
+    },
+    networkSettings,
+    isStream,
+    callerSignal,
+  })
 
   if (!upstream.ok) {
     const rawError = await upstream.text().catch(() => '')
@@ -410,15 +447,7 @@ async function handleOpenaiChat(
       },
     }
     if (traceContext) {
-      recordProxyTraceInBackground({
-        context: traceContext,
-        callId: traceCallId,
-        model: body.model,
-        upstreamUrl: url,
-        upstreamRequest: transformed,
-        requestHeaders: upstreamRequestHeaders,
-        startedAt,
-        startedAtMs,
+      trace.recordInBackground({
         responseStatus: upstream.status,
         upstreamResponseBody: errText,
         anthropicResponseBody: errorBody,
@@ -434,15 +463,7 @@ async function handleOpenaiChat(
   if (isStream) {
     if (!upstream.body) {
       if (traceContext) {
-        recordProxyTraceInBackground({
-          callId: traceCallId,
-          context: traceContext,
-          model: body.model,
-          upstreamUrl: url,
-          upstreamRequest: transformed,
-          requestHeaders: upstreamRequestHeaders,
-          startedAt,
-          startedAtMs,
+        trace.recordInBackground({
           error: new Error('Upstream returned no body for stream'),
         })
       }
@@ -453,24 +474,7 @@ async function handleOpenaiChat(
     }
     const upstreamBody = withStreamIdleTimeout(upstream.body, networkSettings.aiRequestTimeoutMs)
     const anthropicStream = openaiChatStreamToAnthropic(upstreamBody, body.model, { strictStream: transport?.features?.strictStream })
-    const tracedStream = traceContext
-      ? captureTraceStream(anthropicStream, async (bodySnapshot, error) => {
-          await recordProxyTrace({
-            callId: traceCallId,
-            context: traceContext,
-            model: body.model,
-            upstreamUrl: url,
-            upstreamRequest: transformed,
-            requestHeaders: upstreamRequestHeaders,
-            startedAt,
-            startedAtMs,
-            responseStatus: 200,
-            responseBodySnapshot: bodySnapshot,
-            responseHeaders: upstream.headers,
-            ...(error ? { error } : {}),
-          })
-        })
-      : anthropicStream
+    const tracedStream = trace.captureStream(anthropicStream, 200, upstream.headers)
     return new Response(tracedStream, {
       status: 200,
       headers: {
@@ -485,15 +489,7 @@ async function handleOpenaiChat(
   const responseBody = await upstream.json()
   const anthropicResponse = openaiChatToAnthropic(responseBody, body.model)
   if (traceContext) {
-    recordProxyTraceInBackground({
-      callId: traceCallId,
-      context: traceContext,
-      model: body.model,
-      upstreamUrl: url,
-      upstreamRequest: transformed,
-      requestHeaders: upstreamRequestHeaders,
-      startedAt,
-      startedAtMs,
+    trace.recordInBackground({
       responseStatus: 200,
       upstreamResponseBody: responseBody,
       anthropicResponseBody: anthropicResponse,
@@ -533,45 +529,23 @@ async function handleOpenaiResponses(
     Authorization: `Bearer ${apiKey}`,
   }
   const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
-  const startedAtMs = Date.now()
-  const startedAt = new Date(startedAtMs).toISOString()
-  const traceCallId = traceContext
-    ? startProxyTraceCall({
-        context: traceContext,
-        model: body.model,
-        upstreamUrl: url,
-        upstreamRequest: transformed,
-        requestHeaders: upstreamRequestHeaders,
-        startedAt,
-      })
-    : undefined
-
-  let upstream: Response
-  try {
-    upstream = await fetchUpstreamWithTimeout(url, {
+  const { upstream, trace } = await fetchProxyUpstream({
+    context: traceContext,
+    model: body.model,
+    url,
+    upstreamRequest: transformed,
+    requestHeaders: upstreamRequestHeaders,
+    init: {
       method: 'POST',
       ...(transport ? { redirect: 'error' as const } : {}),
       headers: upstreamRequestHeaders,
       body: JSON.stringify(transformed),
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream, callerSignal)
-  } catch (err) {
-    if (traceContext) {
-      recordProxyTraceInBackground({
-        callId: traceCallId,
-        context: traceContext,
-        model: body.model,
-        upstreamUrl: url,
-        upstreamRequest: transformed,
-        requestHeaders: upstreamRequestHeaders,
-        startedAt,
-        startedAtMs,
-        error: err,
-      })
-      markTraceErrorRecorded(err)
-    }
-    throw err
-  }
+    },
+    networkSettings,
+    isStream,
+    callerSignal,
+  })
 
   if (!upstream.ok) {
     const rawError = await upstream.text().catch(() => '')
@@ -584,15 +558,7 @@ async function handleOpenaiResponses(
       },
     }
     if (traceContext) {
-      recordProxyTraceInBackground({
-        context: traceContext,
-        callId: traceCallId,
-        model: body.model,
-        upstreamUrl: url,
-        upstreamRequest: transformed,
-        requestHeaders: upstreamRequestHeaders,
-        startedAt,
-        startedAtMs,
+      trace.recordInBackground({
         responseStatus: upstream.status,
         upstreamResponseBody: errText,
         anthropicResponseBody: errorBody,
@@ -608,15 +574,7 @@ async function handleOpenaiResponses(
   if (isStream) {
     if (!upstream.body) {
       if (traceContext) {
-        recordProxyTraceInBackground({
-          callId: traceCallId,
-          context: traceContext,
-          model: body.model,
-          upstreamUrl: url,
-          upstreamRequest: transformed,
-          requestHeaders: upstreamRequestHeaders,
-          startedAt,
-          startedAtMs,
+        trace.recordInBackground({
           error: new Error('Upstream returned no body for stream'),
         })
       }
@@ -627,24 +585,7 @@ async function handleOpenaiResponses(
     }
     const upstreamBody = withStreamIdleTimeout(upstream.body, networkSettings.aiRequestTimeoutMs)
     const anthropicStream = openaiResponsesStreamToAnthropic(upstreamBody, body.model, { strictStream: transport?.features?.strictStream, preserveReasoning: transport?.features?.preserveReasoning })
-    const tracedStream = traceContext
-      ? captureTraceStream(anthropicStream, async (bodySnapshot, error) => {
-          await recordProxyTrace({
-            callId: traceCallId,
-            context: traceContext,
-            model: body.model,
-            upstreamUrl: url,
-            upstreamRequest: transformed,
-            requestHeaders: upstreamRequestHeaders,
-            startedAt,
-            startedAtMs,
-            responseStatus: 200,
-            responseBodySnapshot: bodySnapshot,
-            responseHeaders: upstream.headers,
-            ...(error ? { error } : {}),
-          })
-        })
-      : anthropicStream
+    const tracedStream = trace.captureStream(anthropicStream, 200, upstream.headers)
     return new Response(tracedStream, {
       status: 200,
       headers: {
@@ -660,15 +601,7 @@ async function handleOpenaiResponses(
   if (transport?.features?.strictStream && responseBody.status !== 'completed') throw new Error('Upstream response did not complete')
   const anthropicResponse = openaiResponsesToAnthropic(responseBody, body.model, { preserveOpenAIReasoning: transport?.features?.preserveReasoning })
   if (traceContext) {
-    recordProxyTraceInBackground({
-      callId: traceCallId,
-      context: traceContext,
-      model: body.model,
-      upstreamUrl: url,
-      upstreamRequest: transformed,
-      requestHeaders: upstreamRequestHeaders,
-      startedAt,
-      startedAtMs,
+    trace.recordInBackground({
       responseStatus: 200,
       upstreamResponseBody: responseBody,
       anthropicResponseBody: anthropicResponse,
@@ -778,8 +711,79 @@ type RecordProxyTraceInput = {
   error?: unknown
 }
 
-function recordProxyTraceInBackground(input: RecordProxyTraceInput): void {
-  void recordProxyTrace(input).catch(() => {})
+type ProxyTraceResultInput = Pick<RecordProxyTraceInput,
+  'responseStatus' | 'upstreamResponseBody' | 'anthropicResponseBody' | 'responseBodySnapshot' | 'responseHeaders' | 'error'
+>
+
+type ProxyTraceCall = {
+  recordInBackground: (input: ProxyTraceResultInput) => void
+  captureStream: (stream: ReadableStream<Uint8Array>, responseStatus: number, responseHeaders: Headers) => ReadableStream<Uint8Array>
+}
+
+async function fetchProxyUpstream({
+  context,
+  model,
+  url,
+  upstreamRequest,
+  requestHeaders,
+  init,
+  networkSettings,
+  isStream,
+  callerSignal,
+  traceFetchError,
+}: {
+  context: ProxyTraceContext | null
+  model: string
+  url: string
+  upstreamRequest: unknown
+  requestHeaders: Record<string, string>
+  init: Omit<UpstreamRequestInit, 'signal'>
+  networkSettings: NetworkSettings
+  isStream: boolean
+  callerSignal?: AbortSignal
+  traceFetchError?: (error: unknown) => unknown
+}): Promise<{ upstream: Response; trace: ProxyTraceCall }> {
+  const startedAtMs = Date.now()
+  const startedAt = new Date(startedAtMs).toISOString()
+  const callId = context
+    ? startProxyTraceCall({ context, model, upstreamUrl: url, upstreamRequest, requestHeaders, startedAt })
+    : undefined
+  const record = (input: ProxyTraceResultInput) => {
+    if (!context) return Promise.resolve()
+    return recordProxyTrace({
+      ...input,
+      callId,
+      context,
+      model,
+      upstreamUrl: url,
+      upstreamRequest,
+      requestHeaders,
+      startedAt,
+      startedAtMs,
+    })
+  }
+  const trace: ProxyTraceCall = {
+    recordInBackground: input => { void record(input).catch(() => {}) },
+    captureStream: (stream, responseStatus, responseHeaders) => context
+      ? captureTraceStream(stream, (responseBodySnapshot, error) => record({
+          responseStatus,
+          responseBodySnapshot,
+          responseHeaders,
+          ...(error ? { error } : {}),
+        }))
+      : stream,
+  }
+
+  try {
+    const upstream = await fetchUpstreamWithTimeout(url, init, networkSettings.aiRequestTimeoutMs, isStream, callerSignal)
+    return { upstream, trace }
+  } catch (error) {
+    if (context) {
+      trace.recordInBackground({ error: traceFetchError ? traceFetchError(error) : error })
+      markTraceErrorRecorded(error)
+    }
+    throw error
+  }
 }
 
 async function recordProxyTrace({

@@ -11,6 +11,8 @@ import { TrackFileChangesTool } from './TrackFileChangesTool.js'
 
 const originalConfig = process.env.CLAUDE_CONFIG_DIR
 const originalDisabled = process.env.CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING
+const globals = globalThis as typeof globalThis & { MACRO?: { VERSION: string } }
+const originalMacro = globals.MACRO
 const originalInteractive = getIsInteractive()
 const originalCwd = getOriginalCwd()
 let root: string
@@ -19,6 +21,7 @@ let id: UUID
 let context: ToolUseContext
 
 beforeEach(async () => {
+  globals.MACRO = { VERSION: 'test' }
   root = await mkdtemp(join(tmpdir(), 'track-file-changes-'))
   process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
   delete process.env.CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING
@@ -40,6 +43,8 @@ afterEach(async () => {
   else process.env.CLAUDE_CONFIG_DIR = originalConfig
   if (originalDisabled === undefined) delete process.env.CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING
   else process.env.CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING = originalDisabled
+  if (originalMacro === undefined) delete globals.MACRO
+  else globals.MACRO = originalMacro
   await Bun.sleep(50)
   await rm(root, { recursive: true, force: true })
 })

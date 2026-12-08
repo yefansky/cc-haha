@@ -80,6 +80,10 @@ const CONTAINERS: Record<string, Classification> = {
     kind: 'not-session-state',
     reason: 'Keyed by socket, released with the socket rather than with the session.',
   },
+  connectionSnapshotBarriers: {
+    kind: 'not-session-state',
+    reason: 'WeakMap keyed by the client socket; barriers are released when the connection closes or its snapshot completes.',
+  },
   interruptedTurnResultMessages: {
     kind: 'not-session-state',
     reason: 'WeakMap keyed by the CLI message object, so entries die with the message.',

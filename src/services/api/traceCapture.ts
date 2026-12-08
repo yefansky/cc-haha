@@ -430,6 +430,12 @@ export function clearTraceCaptureStateForTests(): void {
   traceCaptureDiagnostics.shadowMismatches = 0
 }
 
+export async function waitForTraceWritesForTests(): Promise<void> {
+  while (traceWriteQueues.size > 0) {
+    await Promise.allSettled([...traceWriteQueues.values()])
+  }
+}
+
 export function setTraceAppendBeforeWriteHookForTests(
   hook: (() => Promise<void>) | null,
 ): void {

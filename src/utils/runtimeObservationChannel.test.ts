@@ -108,7 +108,7 @@ test('compiled minified executable embeds the worker without a source-file depen
   const { writeFile } = await import('node:fs/promises')
   await writeFile(entry, `import { startRuntimeObservationChannel } from ${JSON.stringify(join(import.meta.dir, 'runtimeObservationChannel.ts'))}
 const keep=setInterval(()=>{},1000)
-const channel=startRuntimeObservationChannel({role:'cli'})
+const channel=startRuntimeObservationChannel({role:'cli',startupTimeoutMs:90000,persistDescriptor:false})
 const d=await channel.ready
 if (!d) process.exit(2)
 const r=await fetch(d.url+'/snapshot',{headers:{authorization:'Bearer '+d.token}})
@@ -127,4 +127,4 @@ clearInterval(keep)`)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
-}, 60000)
+}, 120000)

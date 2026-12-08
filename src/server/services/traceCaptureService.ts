@@ -18,6 +18,7 @@ export {
   traceCaptureService,
   trimTraceCallPreviews,
   updateTraceCaptureSettings,
+  waitForTraceWritesForTests,
 } from '../../services/api/traceCapture.js'
 export type {
   RecordTraceCallInput,

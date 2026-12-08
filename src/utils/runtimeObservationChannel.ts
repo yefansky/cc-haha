@@ -16,6 +16,10 @@ export interface RuntimeObservationDescriptor {
 /** Independent worker: observing a blocked main thread never depends on its HTTP loop. */
 export function startRuntimeObservationChannel(options: {
   role: 'server' | 'cli'
+  /** Startup grace period for slower packaged runtimes; defaults to five seconds. */
+  startupTimeoutMs?: number
+  /** Disable descriptor persistence in environments where compiled executables cannot write to disk. */
+  persistDescriptor?: boolean
   /** Only bounded, allowlisted runtime metadata; never prompts, tool arguments or credentials. */
   getState?: () => unknown
 }): { ready: Promise<RuntimeObservationDescriptor | null>, stop: () => Promise<void> } {
@@ -70,14 +74,17 @@ export function startRuntimeObservationChannel(options: {
     worker = new Worker(url)
 
     worker.unref()
-    startupTimeout = setTimeout(() => { void stop() }, 5000)
+    startupTimeout = setTimeout(() => { void stop() }, options.startupTimeoutMs ?? 5000)
     startupTimeout.unref()
-    worker.onerror = () => { void stop() }
+    worker.onerror = event => {
+      console.warn(`[runtime-observation] worker failed to load: ${event.message || 'unknown worker error'}`)
+      void stop()
+    }
     worker.onmessage = ({ data }) => {
       if (stopped) return
       if (data.type === 'loaded') {
         URL.revokeObjectURL(url)
-        worker?.postMessage({ type: 'init', token: crypto.randomUUID() + crypto.randomUUID(), directory, pid: process.pid, parentPid: process.ppid, role: options.role })
+        worker?.postMessage({ type: 'init', token: crypto.randomUUID() + crypto.randomUUID(), directory: options.persistDescriptor === false ? null : directory, pid: process.pid, parentPid: process.ppid, role: options.role })
       } else if (data.type === 'ready') {
         clearTimeout(startupTimeout)
         process.once('exit', removeDescriptor)
@@ -107,6 +114,9 @@ export function startRuntimeObservationChannel(options: {
           }
         })
         resolveReady(data.descriptor)
+      } else if (data.type === 'failed') {
+        console.warn(`[runtime-observation] worker initialization failed: ${data.error || 'unknown initialization error'}`)
+        void stop()
       } else if (data.type === 'boundary-ack') {
         boundaryEventsInFlight = Math.max(0, boundaryEventsInFlight - 1)
         if (boundaryEventsInFlight === 0) boundaryOverflowReported = false

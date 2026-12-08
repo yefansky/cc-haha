@@ -254,6 +254,25 @@ export const goldenScenarios: GoldenScenario[] = [
     ],
   },
   {
+    id: 'agent-stream-progress',
+    description: 'Background agent progress is forwarded as status metadata.',
+    messages: [
+      {
+        type: 'system',
+        subtype: 'agent_stream_progress',
+        progress: {
+          toolUseId: 'parent-agent',
+          agentId: 'child-agent',
+          phase: 'thinking',
+          outputTokensEstimate: 12,
+          startedAt: 1,
+          updatedAt: 2,
+          description: 'Reviewing files',
+        },
+      },
+    ],
+  },
+  {
     id: 'agent-tool-activity',
     description: 'Subagent tool activity arrives as a system frame rather than a stream event.',
     messages: [
