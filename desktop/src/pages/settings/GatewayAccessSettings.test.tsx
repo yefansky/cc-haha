@@ -43,6 +43,8 @@ describe('GatewayAccessSettings', () => {
       bindCode: vi.fn(async () => { config = { ...config, gatewayUrl: 'https://gateway.example', hasKey: true, credentialStorage: 'encrypted' }; return config }),
       unbind: vi.fn(async () => {
         config = { ...config, hasKey: false, credentialStorage: 'none' }
+        status = { generation: status.generation + 1, state: 'stopped' }
+        listener(status)
         return { config, remoteRevoked: true }
       }),
       recoverConfig: vi.fn(async () => { config = { ...config, hasKey: false, credentialStorage: 'none' }; return config }),
@@ -104,9 +106,10 @@ describe('GatewayAccessSettings', () => {
     const user = await ready()
     await user.click(screen.getByRole('button', { name: 'Start connection' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Online'))
-    for (const name of ['Save gateway settings', 'Unbind / bind another gateway', 'Test connection', 'Start connection']) {
+    for (const name of ['Save gateway settings', 'Test connection', 'Start connection']) {
       expect(screen.getByRole('button', { name })).toBeDisabled()
     }
+    expect(screen.getByRole('button', { name: 'Unbind / bind another gateway' })).toBeEnabled()
     expect(screen.getByLabelText('Gateway URL')).toBeDisabled()
     act(() => listener({ generation: 0, state: 'error', code: 'KEY_INVALID' }))
     expect(screen.getByRole('status')).toHaveTextContent('Online')
@@ -114,6 +117,19 @@ describe('GatewayAccessSettings', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Stopped'))
     expect(gateway.stop).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled()
+  })
+
+  it('allows local unbind while a gateway connection is retrying', async () => {
+    const user = await ready()
+    await user.click(screen.getByRole('button', { name: 'Start connection' }))
+    act(() => listener({ generation: 1, state: 'backoff' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting to reconnect')
+    const unbind = screen.getByRole('button', { name: 'Unbind / bind another gateway' })
+    expect(unbind).toBeEnabled()
+    await user.click(unbind)
+    await waitFor(() => expect(screen.getByLabelText('Binding code')).toBeInTheDocument())
+    expect(screen.getByText('Stopped')).toBeInTheDocument()
+    expect(gateway.unbind).toHaveBeenCalledTimes(1)
   })
 
   it('does not replace a newer event with a late same-generation action response', async () => {

@@ -121,14 +121,16 @@ describe('GatewayTunnelRuntime real child boundary', () => {
   it('clears local credentials first and makes only one remote revoke attempt', async () => {
     const fetchMock = vi.fn(async () => { throw new Error('offline') })
     vi.stubGlobal('fetch', fetchMock)
-    const runtime = make()
+    const runtime = make(online)
+
+    await runtime.start()
 
     const result = await runtime.unbind()
 
     expect(result.config.hasKey).toBe(false)
     expect(credentials.key).toBeUndefined()
     expect(result.remoteRevoked).toBe(false)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/gateway/keys/self/revoke'))).toHaveLength(1)
     expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:9999/gateway/keys/self/revoke', expect.objectContaining({ method: 'POST' }))
   })
 

@@ -225,7 +225,7 @@ export function GatewayAccessSettings() {
               latestStatus.current = { generation: -1, state: 'stopped' }
               acceptStatus(nextStatus)
             })}>{t('settings.gateway.recoverConfig')}</Button>}
-          {config?.hasKey && <Button size="sm" variant="secondary" disabled={locked} icon={<RefreshCw size={14} aria-hidden="true" />}
+          {config?.hasKey && <Button size="sm" variant="secondary" disabled={busy || !config || status.generation < 0} icon={<RefreshCw size={14} aria-hidden="true" />}
             onClick={() => void run(async () => {
               const result = await host.gateway.unbind()
               if (mounted.current) {

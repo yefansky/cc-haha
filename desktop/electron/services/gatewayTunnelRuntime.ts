@@ -156,7 +156,6 @@ export class GatewayTunnelRuntime {
   }
 
   async unbind(): Promise<{ config: GatewayConfig; remoteRevoked: boolean }> {
-    if (['stopping', 'testing'].includes(this.status.state)) throw fail('BUSY')
     const current = this.options.credentials.getConfig()
     let accessKey: string | undefined
     try { accessKey = this.options.credentials.getAccessKey() ?? undefined } catch { throw fail('STORAGE_ERROR') }
