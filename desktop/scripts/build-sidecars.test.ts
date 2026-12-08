@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -445,6 +445,12 @@ describe('build-sidecars Windows x64 target mapping', () => {
     expect(readBuildScript()).toContain("features: ['TRANSCRIPT_CLASSIFIER']")
   })
 
+  it('normalizes the Windows sidecar image to Medium without disabling NoWriteUp', () => {
+    const source = readBuildScript()
+    expect(source).toContain("['icacls', outputPath, '/setintegritylevel', 'Medium']")
+    expect(source).toContain('if (process.platform === \'win32\')')
+  })
+
   it('starts the development CLI with the transcript classifier feature', () => {
     expect(readCliLauncher()).toContain('--feature=TRANSCRIPT_CLASSIFIER')
   })
@@ -618,6 +624,20 @@ describe('build-sidecars Windows x64 target mapping', () => {
   })
 })
 
+describe('Windows packaged sidecar integrity', () => {
+  it('normalizes and verifies the packaged Windows sidecar label', () => {
+    const hook = readFileSync(path.resolve(import.meta.dirname, 'after-pack.cjs'), 'utf8')
+    const packageJson = readJson(path.resolve(import.meta.dirname, '../package.json')) as {
+      build?: { afterPack?: string }
+    }
+
+    expect(packageJson.build?.afterPack).toBe('scripts/after-pack.cjs')
+    expect(hook).toContain("['/setintegritylevel', 'Medium']")
+    expect(hook).toContain('MEDIUM_NO_WRITE_UP.test(label)')
+    expect(hook).toContain("if (context.electronPlatformName !== 'win32') return")
+  })
+})
+
 const compiledSidecarSmokeEnabled =
   process.env.CC_HAHA_RUN_COMPILED_SIDECAR_SMOKE === '1'
 const configuredCompiledSidecarStarts = Number.parseInt(
@@ -631,6 +651,16 @@ const compiledSidecarSmokeStarts = Number.isInteger(configuredCompiledSidecarSta
   : 2
 
 describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar local-index smoke', () => {
+  it.skipIf(process.platform !== 'win32')('builds the Windows sidecar at Medium integrity with NoWriteUp', () => {
+    const desktopRoot = path.resolve(import.meta.dirname, '..')
+    const executable = resolveSidecarExecutable(desktopRoot)
+    const result = spawnSync('icacls', [executable], { encoding: 'utf8' })
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+
+    expect(result.status).toBe(0)
+    expect(output).toMatch(/Mandatory Label\\Medium Mandatory Level:\(NW\)/i)
+  })
+
   it('uses SQLite by default, serves one indexed session, and reopens the database', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '../..')
     const desktopRoot = path.resolve(import.meta.dirname, '..')

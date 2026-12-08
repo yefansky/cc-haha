@@ -2,6 +2,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const mobileViewport = vi.hoisted(() => ({ current: false }))
+vi.mock('../hooks/useMobileViewport', () => ({ useMobileViewport: () => mobileViewport.current }))
+
 vi.mock('../api/traces', () => ({
   tracesApi: {
     list: vi.fn().mockResolvedValue({
@@ -15,6 +18,7 @@ vi.mock('../api/traces', () => ({
 }))
 
 import { Settings } from './Settings'
+import { SETTINGS_TAB_ID, useTabStore } from '../stores/tabStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useUIStore } from '../stores/uiStore'
 
@@ -28,6 +32,7 @@ describe('Settings section navigation', () => {
   const scrollIntoView = vi.fn()
 
   beforeEach(() => {
+    mobileViewport.current = false
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,
       writable: true,
@@ -59,7 +64,7 @@ describe('Settings section navigation', () => {
     render(<Settings />)
 
     await waitFor(() => {
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
     })
     const railEntry = screen.getByRole('button', { name: 'Trace', current: 'page' })
     expect(railEntry).toBeInTheDocument()
@@ -71,7 +76,7 @@ describe('Settings section navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Diagnostics' }))
 
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
     expect(useUIStore.getState().activeSettingsTab).toBe('diagnostics')
   })
 
@@ -97,5 +102,32 @@ describe('Settings section navigation', () => {
     // Page chrome stays left-pinned. Chasing the settings tab's strip offset used
     // to shove this rail mid-panel whenever the tab was not leading.
     expect((rail as HTMLElement).style.marginLeft).toBe('')
+  })
+})
+
+
+describe('Settings mobile back', () => {
+  beforeEach(() => {
+    mobileViewport.current = true
+    useSettingsStore.setState({ locale: 'en' })
+    useUIStore.setState({ activeSettingsTab: 'providers', pendingSettingsTab: null })
+    useTabStore.setState({
+      activeTabId: SETTINGS_TAB_ID,
+      tabs: [
+        { sessionId: 'session-1', title: 'Chat', type: 'session', status: 'idle' },
+        { sessionId: SETTINGS_TAB_ID, title: 'Settings', type: 'settings', status: 'idle' },
+      ],
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('returns to the previous tab with the in-page back control', () => {
+    render(<Settings />)
+    fireEvent.click(screen.getByTestId('settings-mobile-back').querySelector('button')!)
+    expect(useTabStore.getState().activeTabId).toBe('session-1')
+    expect(useTabStore.getState().tabs.some((tab) => tab.sessionId === SETTINGS_TAB_ID)).toBe(false)
   })
 })

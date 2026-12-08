@@ -20,19 +20,19 @@ export type SettingsPageHeaderProps = {
  */
 export function SettingsPageHeader({ title, description, action, className }: SettingsPageHeaderProps) {
   return (
-    <div className={cx('mb-6 flex items-start justify-between gap-4', className)}>
-      <div className="min-w-0">
+    <div className={cx('mb-6 flex flex-col items-stretch gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4', className)}>
+      <div className="min-w-0 w-full flex-1">
         <h2
-          className="text-[24px] font-semibold leading-tight text-[var(--color-text-primary)]"
+          className="break-words text-[24px] font-semibold leading-tight text-[var(--color-text-primary)]"
           style={{ fontFamily: 'var(--font-headline)' }}
         >
           {title}
         </h2>
         {description ? (
-          <p className="mt-1.5 text-[13.5px] leading-6 text-[var(--color-text-secondary)]">{description}</p>
+          <p className="mt-1.5 break-words text-[13.5px] leading-6 text-[var(--color-text-secondary)]">{description}</p>
         ) : null}
       </div>
-      {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
+      {action ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">{action}</div> : null}
     </div>
   )
 }
@@ -55,19 +55,19 @@ export type SettingsSectionProps = {
 export function SettingsSection({ title, description, action, className, children }: SettingsSectionProps) {
   return (
     <section className={cx('mb-8', className)}>
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <div className="min-w-0">
+      <div className="mb-3 flex flex-col items-stretch gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+        <div className="min-w-0 w-full flex-1">
           <h2
-            className="text-[16.5px] font-semibold leading-tight text-[var(--color-text-primary)]"
+            className="break-words text-[16.5px] font-semibold leading-tight text-[var(--color-text-primary)]"
             style={{ fontFamily: 'var(--font-headline)' }}
           >
             {title}
           </h2>
           {description ? (
-            <p className="mt-1 text-[13px] leading-5 text-[var(--color-text-tertiary)]">{description}</p>
+            <p className="mt-1 break-words text-[13px] leading-5 text-[var(--color-text-tertiary)]">{description}</p>
           ) : null}
         </div>
-        {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
+        {action ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">{action}</div> : null}
       </div>
       {children}
     </section>
@@ -113,7 +113,7 @@ export function SettingsPill({
       onClick={onClick}
       aria-pressed={selected}
       className={cx(
-        'inline-flex items-center justify-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium',
+        'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium',
         'transition-[background-color,color,border-color,box-shadow,transform] duration-150 ease-out',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]',
         'focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface)]',

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useAdapterStore } from '../stores/adapterStore'
 import { useTranslation } from '../i18n'
 import { Input } from '@/components/ui/Input'
@@ -680,7 +680,7 @@ export function AdapterSettings() {
 
       {/* IM Adapter Tabs */}
       <section className="rounded-[var(--radius-xl)] border border-[var(--color-border)] overflow-hidden">
-        <div role="tablist" aria-label={t('settings.adapters.imTabs')} className="flex items-stretch border-b border-[var(--color-border)] bg-[var(--color-surface-hover)]">
+        <div role="tablist" aria-label={t('settings.adapters.imTabs')} className="flex items-stretch gap-0 overflow-x-auto border-b border-[var(--color-border)] bg-[var(--color-surface-hover)]">
           <ImTabButton
             label={t('settings.adapters.telegram')}
             active={activeIm === 'telegram'}
@@ -1094,13 +1094,21 @@ function ImTabButton({
   active: boolean
   onClick: () => void
 }) {
+  const ref = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!active) return
+    ref.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [active])
+
   return (
     <button
+      ref={ref}
       type="button"
       role="tab"
       aria-selected={active}
       onClick={onClick}
-      className={`relative px-4 py-2.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand)] focus-visible:ring-inset ${
+      className={`relative shrink-0 whitespace-nowrap px-4 py-2.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand)] focus-visible:ring-inset ${
         active
           ? 'text-[var(--color-text-primary)] font-semibold after:absolute after:left-3 after:right-3 after:bottom-0 after:h-[2px] after:bg-[var(--color-brand)]'
           : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'

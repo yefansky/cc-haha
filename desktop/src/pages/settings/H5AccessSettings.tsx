@@ -273,7 +273,7 @@ export function H5AccessSettings() {
           <div className="min-w-0">
             <h2
               id="h5-access-title"
-              className="text-[24px] font-semibold leading-tight text-[var(--color-text-primary)]"
+              className="break-words text-[24px] font-semibold leading-tight text-[var(--color-text-primary)]"
              style={{ fontFamily: 'var(--font-headline)' }}>
               {t('settings.general.h5AccessTitle')}
             </h2>
@@ -284,7 +284,7 @@ export function H5AccessSettings() {
         </div>
 
         <Card radius="xl" surface="low" padding="none" className="px-4 py-4">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
             <label className="flex min-w-0 items-start gap-3">
               <input
                 type="checkbox"

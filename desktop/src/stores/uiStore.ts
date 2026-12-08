@@ -28,9 +28,11 @@ const ACTIVE_SETTINGS_TAB_STORAGE_KEY = 'cc-haha-active-settings-tab'
 const SIDEBAR_WIDTH_STORAGE_KEY = 'cc-haha-sidebar-width'
 const LAYOUT_STYLE_STORAGE_KEY = 'cc-haha-layout-style'
 const SESSION_SIDEBAR_PLACEMENT_STORAGE_KEY = 'cc-haha-session-sidebar-placement'
+const CHAT_WIDTH_MODE_STORAGE_KEY = 'cc-haha-chat-wide'
 
 export type LayoutStyle = 'classic' | 'vscode'
 export type SessionSidebarPlacement = 'left' | 'right'
+export type ChatWidthMode = 'standard' | 'wide' | 'full'
 
 export const SIDEBAR_MIN_WIDTH = 240
 export const SIDEBAR_MAX_WIDTH = 480
@@ -60,6 +62,16 @@ function getStoredSessionSidebarPlacement(): SessionSidebarPlacement {
     return localStorage.getItem(SESSION_SIDEBAR_PLACEMENT_STORAGE_KEY) === 'right' ? 'right' : 'left'
   } catch { /* localStorage unavailable */ }
   return 'left'
+}
+
+function getStoredChatWidthMode(): ChatWidthMode {
+  try {
+    const stored = localStorage.getItem(CHAT_WIDTH_MODE_STORAGE_KEY)
+    if (stored === 'standard' || stored === 'wide' || stored === 'full') return stored
+    // Migrate the previous two-state control without losing a user's choice.
+    return stored === '0' ? 'standard' : 'wide'
+  } catch { /* localStorage unavailable */ }
+  return 'wide'
 }
 
 const SETTINGS_TABS = [
@@ -287,6 +299,8 @@ type UIStore = {
   layoutStyle: LayoutStyle
   /** Which outer edge owns the project/session list on desktop. */
   sessionSidebarPlacement: SessionSidebarPlacement
+  /** Desktop transcript width preset; H5 keeps its existing responsive width. */
+  chatWidthMode: ChatWidthMode
   activeView: ActiveView
   activeSettingsTab: SettingsTab
   pendingSettingsTab: SettingsTab | null
@@ -302,6 +316,7 @@ type UIStore = {
   setSidebarWidth: (width: number) => void
   setLayoutStyle: (style: LayoutStyle) => void
   setSessionSidebarPlacement: (placement: SessionSidebarPlacement) => void
+  setChatWidthMode: (mode: ChatWidthMode) => void
   setActiveView: (view: ActiveView) => void
   setActiveSettingsTab: (tab: SettingsTab) => void
   setPendingSettingsTab: (tab: SettingsTab | null) => void
@@ -323,6 +338,7 @@ export const useUIStore = create<UIStore>((set) => ({
   sidebarWidth: getStoredSidebarWidth(),
   layoutStyle: getStoredLayoutStyle(),
   sessionSidebarPlacement: getStoredSessionSidebarPlacement(),
+  chatWidthMode: getStoredChatWidthMode(),
   activeView: 'code',
   activeSettingsTab: getStoredSettingsTab(),
   pendingSettingsTab: null,
@@ -400,6 +416,10 @@ export const useUIStore = create<UIStore>((set) => ({
   setSessionSidebarPlacement: (placement) => {
     persist(SESSION_SIDEBAR_PLACEMENT_STORAGE_KEY, placement)
     set({ sessionSidebarPlacement: placement })
+  },
+  setChatWidthMode: (mode) => {
+    persist(CHAT_WIDTH_MODE_STORAGE_KEY, mode)
+    set({ chatWidthMode: mode })
   },
   setActiveView: (view) => set({ activeView: view }),
   setActiveSettingsTab: (tab) => {

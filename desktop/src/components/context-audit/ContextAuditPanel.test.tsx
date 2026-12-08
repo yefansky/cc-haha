@@ -143,12 +143,64 @@ describe('ContextAuditPanel tool result correlation', () => {
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll })
     render(<ContextAuditPanel sessionId="session-1" />)
     const timeline = await screen.findByRole('region', { name: '上下文轨迹' })
-    const button = await within(timeline).findByRole('button', { name: '请求快照与原始证据' })
+    const button = await within(timeline).findByRole('button', { name: '查看请求快照' })
     expect(button.parentElement).toHaveTextContent('请求 1')
     expect(button.parentElement).toHaveTextContent('无法解析')
     fireEvent.click(button)
     expect(document.getElementById('audit-snapshot-call-1')).toHaveAttribute('open')
     expect(scroll).toHaveBeenCalled()
+  })
+
+  it('groups consecutive requests that only repeat earlier messages and keeps their snapshot evidence reachable', async () => {
+    const calls = [1, 2, 3].map((second) => ({
+      ...testCall,
+      id: `call-${second}`,
+      startedAt: `2026-07-26T10:00:0${second}.000Z`,
+      completedAt: `2026-07-26T10:00:0${second}.500Z`,
+      request: { ...testCall.request, body: { ...testCall.request.body, sha256: `body-${second}` } },
+    }))
+    auditApiMock.getTrace.mockResolvedValue({ sessionId: 'session-1', summary: {}, calls })
+    auditApiMock.getTraceCall.mockImplementation(async (_sessionId: string, callId: string) => ({
+      call: calls.find((call) => call.id === callId)!,
+    }))
+
+    render(<ContextAuditPanel sessionId="session-1" />)
+
+    const grouped = await screen.findByText(/2 个连续请求未观察到新增消息/)
+    expect(grouped.parentElement).toHaveTextContent('请求 2–3')
+    fireEvent.click(within(grouped.parentElement!).getByRole('button', { name: '查看请求快照' }))
+    expect(document.getElementById('audit-snapshot-call-3')).toHaveAttribute('open')
+
+    fireEvent.click(screen.getByText(/请求快照与原始证据（3）/))
+    expect(document.querySelector('#audit-snapshot-call-2')).not.toBeNull()
+    expect(document.querySelector('#audit-snapshot-call-3')).not.toBeNull()
+  })
+
+  it('starts a new empty-request summary after a request introduces new messages', async () => {
+    const withNewMessage = JSON.stringify({
+      model: 'audit-test',
+      system: 'system instructions',
+      messages: [
+        ...JSON.parse(testRequest).messages,
+        { role: 'assistant', content: 'new response' },
+      ],
+    })
+    const calls = [1, 2, 3, 4].map((second) => ({
+      ...testCall,
+      id: `call-${second}`,
+      startedAt: `2026-07-26T10:00:0${second}.000Z`,
+      completedAt: `2026-07-26T10:00:0${second}.500Z`,
+      request: { ...testCall.request, body: { ...testCall.request.body, sha256: `body-${second}`, preview: second >= 3 ? withNewMessage : testRequest } },
+    }))
+    auditApiMock.getTrace.mockResolvedValue({ sessionId: 'session-1', summary: {}, calls })
+    auditApiMock.getTraceCall.mockImplementation(async (_sessionId: string, callId: string) => ({
+      call: calls.find((call) => call.id === callId)!,
+    }))
+    render(<ContextAuditPanel sessionId="session-1" />)
+
+    fireEvent.click(screen.getByRole('button', { name: '工具' }))
+    await waitFor(() => expect(screen.getAllByText(/本请求未观察到新增消息/)).toHaveLength(2))
+    expect(screen.queryByText(/2 个连续请求未观察到新增消息/)).not.toBeInTheDocument()
   })
 
   it('exports the complete audit payload through a downloaded JSON blob', async () => {

@@ -7,7 +7,6 @@ import {
   __enqueueRuntimeTransitionForTests,
   __getUserDecisionFailureActionsForTests,
   __markActiveCliRunForTests,
-  __markActiveTurnForTests,
   __resetWebSocketHandlerStateForTests,
   closeSessionConnection,
   handleWebSocket,

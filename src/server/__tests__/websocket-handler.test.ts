@@ -12,7 +12,6 @@ import {
   closeSessionConnection,
   getActiveSessionIds,
   handleWebSocket,
-  __registerPendingSessionStartupForTests,
   translateCliMessage,
   type WebSocketData,
 } from '../ws/handler.js'

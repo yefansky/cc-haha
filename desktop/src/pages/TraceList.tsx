@@ -14,6 +14,7 @@ import { formatDurationMs, formatTokenCount } from '../lib/trace/formatters'
 import { getDesktopHost } from '../lib/desktopHost'
 import { buildTraceWindowUrl } from '../lib/traceLaunch'
 import { openTraceCaptureSettings, openTraceDetail } from '../lib/traceNavigation'
+import { useMobileViewport } from '../hooks/useMobileViewport'
 import type { TraceSessionList, TraceSessionListItem } from '../types/trace'
 
 type TraceListState =
@@ -315,6 +316,7 @@ function TraceRow({
   isDeleting: boolean
 }) {
   const t = useTranslation()
+  const isMobile = useMobileViewport()
   const title = getTraceTitle(trace, t)
   const updatedAt = trace.summary.updatedAt ?? trace.fileUpdatedAt
   // The tab is titled with the session alone; the tab bar's trace glyph says
@@ -335,28 +337,35 @@ function TraceRow({
     <div
       role="listitem"
       aria-label={title}
-      className="trace-list-row-cv group flex h-14 cursor-pointer items-center gap-5 px-6 transition-colors hover:bg-[var(--color-surface-hover)]"
+      className={isMobile
+        ? 'trace-list-row-cv group flex cursor-pointer flex-col items-stretch gap-2 px-4 py-3 transition-colors hover:bg-[var(--color-surface-hover)]'
+        : 'trace-list-row-cv group flex h-14 cursor-pointer items-center gap-5 px-6 transition-colors hover:bg-[var(--color-surface-hover)]'}
     >
       <button
         type="button"
         onClick={open}
         onKeyDown={onKeyDown}
-        className="flex min-w-0 flex-1 items-center gap-5 self-stretch bg-transparent p-0 text-left"
+        className={isMobile
+          ? 'flex min-w-0 w-full flex-col items-stretch gap-2 bg-transparent p-0 text-left'
+          : 'flex min-w-0 flex-1 items-center gap-5 self-stretch bg-transparent p-0 text-left'}
       >
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="min-w-0 truncate text-[15px] font-semibold text-[var(--color-text-primary)]">{title}</span>
+          <div className={isMobile ? 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1' : 'flex min-w-0 items-center gap-2.5'}>
+            <span className={isMobile
+              ? 'min-w-0 break-words text-[15px] font-semibold text-[var(--color-text-primary)]'
+              : 'min-w-0 truncate text-[15px] font-semibold text-[var(--color-text-primary)]'}
+            >{title}</span>
             {visibleModels.map((model) => (
               <span
                 key={model.model}
                 title={`${model.model} x${model.calls}`}
-                className="shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-brand-soft)] px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-[var(--color-on-brand-soft)]"
+                className="shrink-0 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-brand-soft)] px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-[var(--color-on-brand-soft)]"
               >
                 {shortModelName(model.model)}
               </span>
             ))}
             {hiddenModels > 0 && (
-              <span className="shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-surface-container-high)] px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-[var(--color-text-tertiary)]">
+              <span className="shrink-0 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-surface-container-high)] px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-[var(--color-text-tertiary)]">
                 +{hiddenModels}
               </span>
             )}
@@ -367,27 +376,36 @@ function TraceRow({
               </span>
             )}
           </div>
-          <div className="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[12px] text-[var(--color-text-tertiary)]">
+          <div className={isMobile
+            ? 'mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[12px] text-[var(--color-text-tertiary)]'
+            : 'mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[12px] text-[var(--color-text-tertiary)]'}
+          >
             <span className="shrink-0">{trace.sessionId.slice(0, 8)}</span>
             {trace.session?.projectPath && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="truncate" title={trace.session.projectPath}>{trace.session.projectPath}</span>
+                <span className="min-w-0 break-all sm:truncate" title={trace.session.projectPath}>{trace.session.projectPath}</span>
               </>
             )}
             <span aria-hidden="true">·</span>
             <span className="shrink-0">{formatUpdatedAt(updatedAt)}</span>
           </div>
         </div>
-        <div className="grid shrink-0 grid-cols-[4.5rem_5rem_4.5rem] items-center gap-4">
-          <MetricCell label={t('trace.apiCalls')} value={String(trace.summary.apiCalls)} />
-          <MetricCell label={t('trace.modelTime')} value={formatDurationMs(trace.summary.totalDurationMs)} />
-          <MetricCell label={t('trace.tokens')} value={formatTokenCount(totalTokens)} />
+        <div className={isMobile
+          ? 'grid w-full min-w-0 grid-cols-3 gap-2'
+          : 'grid shrink-0 grid-cols-[4.5rem_5rem_4.5rem] items-center gap-4'}
+        >
+          <MetricCell align={isMobile ? 'left' : 'right'} label={t('trace.apiCalls')} value={String(trace.summary.apiCalls)} />
+          <MetricCell align={isMobile ? 'left' : 'right'} label={t('trace.modelTime')} value={formatDurationMs(trace.summary.totalDurationMs)} />
+          <MetricCell align={isMobile ? 'left' : 'right'} label={t('trace.tokens')} value={formatTokenCount(totalTokens)} />
         </div>
       </button>
       {/* Opening the trace is what the row itself does — the row actions are
           only for the two things a click cannot express. */}
-      <div className="flex w-[62px] shrink-0 items-center justify-end gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+      <div className={isMobile
+        ? 'flex shrink-0 items-center justify-end gap-1'
+        : 'flex w-[62px] shrink-0 items-center justify-end gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100'}
+      >
         <IconButton
           size="sm"
           tone="secondary"
@@ -415,10 +433,10 @@ function TraceRow({
   )
 }
 
-function MetricCell({ label, value }: { label: string; value: string }) {
+function MetricCell({ label, value, align = 'right' }: { label: string; value: string; align?: 'left' | 'right' }) {
   return (
-    <div className="text-right">
-      <div className="font-mono text-[13px] font-semibold leading-5 text-[var(--color-text-primary)]">{value}</div>
+    <div className={`min-w-0 ${align === 'left' ? 'text-left' : 'text-right'}`}>
+      <div className="truncate font-mono text-[13px] font-semibold leading-5 text-[var(--color-text-primary)]" title={value}>{value}</div>
       <div className="truncate text-[11px] leading-4 text-[var(--color-text-tertiary)]" title={label}>{label}</div>
     </div>
   )
@@ -434,16 +452,17 @@ function MetaChip({ label, value, tone = 'default' }: { label: string; value: st
 }
 
 function TraceListSkeleton({ label }: { label: string }) {
+  const isMobile = useMobileViewport()
   return (
     <div className="min-h-0 flex-1 overflow-hidden" role="status" aria-label={label}>
       <div className="divide-y divide-[var(--color-border)]" aria-hidden="true">
         {Array.from({ length: 6 }, (_, index) => (
-          <div key={index} className="flex h-14 items-center gap-4 px-6">
+          <div key={index} className={isMobile ? 'flex flex-col gap-2 px-4 py-3' : 'flex h-14 items-center gap-4 px-6'}>
             <div className="min-w-0 flex-1">
               <div className="h-3 w-48 max-w-full animate-pulse rounded bg-[var(--color-surface-container-high)]" />
               <div className="mt-2 h-2.5 w-72 max-w-full animate-pulse rounded bg-[var(--color-surface-container-low)]" />
             </div>
-            <div className="flex shrink-0 items-center gap-3">
+            <div className={isMobile ? 'grid w-full grid-cols-3 gap-2' : 'flex shrink-0 items-center gap-3'}>
               <div className="h-3 w-10 animate-pulse rounded bg-[var(--color-surface-container-high)]" />
               <div className="h-3 w-12 animate-pulse rounded bg-[var(--color-surface-container-high)]" />
               <div className="h-3 w-12 animate-pulse rounded bg-[var(--color-surface-container-high)]" />

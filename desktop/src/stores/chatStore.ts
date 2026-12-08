@@ -890,7 +890,7 @@ type ChatStore = {
   dismissSessionPermissionWarning: (sessionId: string, mode: PermissionMode) => void
   stopGeneration: (sessionId: string) => void
   stopBackgroundTask: (sessionId: string, taskId: string) => void
-  loadHistory: (sessionId: string) => Promise<void>
+  loadHistory: (sessionId: string, options?: { forceTranscriptBase?: boolean }) => Promise<void>
   reloadHistory: (
     sessionId: string,
     guard?: {
@@ -1668,6 +1668,64 @@ function mergeRestoredHistoryIntoLiveMessages(
   )
 }
 
+function messageIdentityKeys(message: UIMessage): string[] {
+  const record = message as unknown as Record<string, unknown>
+  const keys = [`${message.type}:id:${message.id}`]
+  const transcriptMessageId = record.transcriptMessageId
+  if (typeof transcriptMessageId === 'string') {
+    keys.push(`${message.type}:transcript:${transcriptMessageId}`)
+    return keys
+  }
+
+  const toolUseId = record.toolUseId
+  if (typeof toolUseId === 'string') {
+    keys.push(`${message.type}:tool:${toolUseId}`)
+    return keys
+  }
+
+  const taskId = record.taskId
+  if (typeof taskId === 'string') {
+    keys.push(`${message.type}:task:${taskId}`)
+    return keys
+  }
+
+  const content = record.content
+  if (typeof content === 'string') {
+    keys.push(`${message.type}:content:${JSON.stringify([content, record.timestamp])}`)
+  }
+  return keys
+}
+
+function mergePartialLiveMessagesIntoRestoredHistory(
+  restoredMessages: UIMessage[],
+  partialLiveMessages: UIMessage[],
+): UIMessage[] {
+  const mergedHistory = mergeRestoredHistoryIntoLiveMessages(
+    restoredMessages,
+    partialLiveMessages,
+  )
+  const mergedIdentities = new Set(mergedHistory.flatMap(messageIdentityKeys))
+  const liveMessagesNotInHistory = partialLiveMessages.filter((message) =>
+    !messageIdentityKeys(message).some((key) => mergedIdentities.has(key)),
+  )
+  const orderedMessages = [...mergedHistory]
+  for (const message of liveMessagesNotInHistory) {
+    // Epoch changes can leave a live item out of the retried transcript. Keep
+    // it in chronological position when both sides carry timestamps; preserve
+    // the existing append behavior for legacy items without one.
+    if (typeof message.timestamp !== 'number') {
+      orderedMessages.push(message)
+      continue
+    }
+    const insertionIndex = orderedMessages.findIndex((candidate) =>
+      typeof candidate.timestamp === 'number' && candidate.timestamp > message.timestamp,
+    )
+    if (insertionIndex === -1) orderedMessages.push(message)
+    else orderedMessages.splice(insertionIndex, 0, message)
+  }
+  return orderedMessages
+}
+
 function needsTranscriptIdHydrationRetry(session: PerSessionState | undefined): boolean {
   if (!session || session.chatState !== 'idle') return false
 
@@ -1889,26 +1947,29 @@ async function fetchAndMapSessionHistory(sessionId: string) {
 }
 
 const historyLoadsInFlight = new Map<string, Promise<void>>()
+const historyLoadTranscriptBaseInFlight = new Map<string, boolean>()
+const historyTranscriptBaseFollowups = new Map<string, Promise<void>>()
 const historyReloadGenerations = new Map<string, number>()
 
 const HISTORY_LOAD_ABORT_RETRY_DELAY_MS = 150
 const HISTORY_LOAD_ABORT_MAX_RETRIES = 5
 const historyLoadAbortRetries = new Map<string, number>()
 
-// A history load aborted by a concurrent task mutation (epoch bump) used to be
-// silently dropped, leaving the session empty until the next mount/connect.
-// Retry while the session has no conversation content (errors are not history), bounded so a stream of task
-// events cannot spin the fetch loop forever.
+// A history load aborted by a concurrent task mutation (epoch bump) must be
+// retried even when live events already added partial conversation messages.
+// The normal history merge preserves those messages. Stop only when history is
+// already known to be ready, and bound retries so a stream of task events cannot
+// spin the fetch loop forever.
 function scheduleAbortedHistoryLoadRetry(get: () => ChatStore, sessionId: string): void {
   const session = get().sessions[sessionId]
-  if (!session || hasConversationHistory(session.messages)) return
+  if (!session || session.historyStatus === 'ready') return
   const attempts = (historyLoadAbortRetries.get(sessionId) ?? 0) + 1
   if (attempts > HISTORY_LOAD_ABORT_MAX_RETRIES) return
   historyLoadAbortRetries.set(sessionId, attempts)
   setTimeout(() => {
     const current = get().sessions[sessionId]
-    if (!current || hasConversationHistory(current.messages) || current.historyStatus === 'loading') return
-    void get().loadHistory(sessionId)
+    if (!current || current.historyStatus === 'ready' || current.historyStatus === 'loading') return
+    void get().loadHistory(sessionId, { forceTranscriptBase: true })
   }, HISTORY_LOAD_ABORT_RETRY_DELAY_MS)
 }
 
@@ -2647,10 +2708,37 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     wsManager.send(sessionId, { type: 'stop_background_task', taskId })
   },
 
-  loadHistory: async (sessionId) => {
+  loadHistory: async (sessionId, options) => {
     const existingLoad = historyLoadsInFlight.get(sessionId)
-    if (existingLoad) return existingLoad
+    if (existingLoad) {
+      if (options?.forceTranscriptBase && !historyLoadTranscriptBaseInFlight.get(sessionId)) {
+        const pendingFollowup = historyTranscriptBaseFollowups.get(sessionId)
+        if (pendingFollowup) return pendingFollowup
+        let followup!: Promise<void>
+        followup = existingLoad.then(() => {
+          if (historyTranscriptBaseFollowups.get(sessionId) === followup) {
+            historyTranscriptBaseFollowups.delete(sessionId)
+          }
+          return get().loadHistory(sessionId, { forceTranscriptBase: true })
+        })
+        historyTranscriptBaseFollowups.set(sessionId, followup)
+        return followup
+      }
+      return existingLoad
+    }
 
+    const currentSession = get().sessions[sessionId]
+    const hasRenderedConversationText = currentSession?.messages.some((message) =>
+      message.type === 'user_text' || message.type === 'assistant_text',
+    ) ?? false
+    const hasLiveSubagentActivity = currentSession?.messages.some((message) =>
+      'parentToolUseId' in message && typeof message.parentToolUseId === 'string',
+    ) ?? false
+    const useTranscriptBase = options?.forceTranscriptBase === true || (
+      currentSession?.historyStatus !== 'ready' &&
+      !hasRenderedConversationText &&
+      !hasLiveSubagentActivity
+    )
     const requestedMutationEpoch = get().sessions[sessionId]?.historyMutationEpoch ?? 0
     let load!: Promise<void>
     load = (async () => {
@@ -2666,6 +2754,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           }
         })
         const {
+          rawMessages,
           uiMessages,
           activeGoal,
           restoredNotifications,
@@ -2674,6 +2763,18 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           hasMessagesAfterTaskCompletion,
           tokenUsage,
         } = await fetchAndMapSessionHistory(sessionId)
+        const expectedMessageCount = useSessionStore.getState().sessions
+          .find((session) => session.id === sessionId)?.messageCount
+        if (expectedMessageCount !== undefined && rawMessages.length < expectedMessageCount) {
+          set((state) => ({
+            sessions: updateSessionIn(state.sessions, sessionId, () => ({
+              historyStatus: 'error',
+              historyError: `History snapshot incomplete (${rawMessages.length}/${expectedMessageCount})`,
+            })),
+          }))
+          scheduleAbortedHistoryLoadRetry(get, sessionId)
+          return
+        }
         let historyApplied = false
         set((state) => {
           const session = state.sessions[sessionId]
@@ -2697,10 +2798,13 @@ export const useChatStore = create<ChatStore>((set, get) => ({
                 s.backgroundAgentTasks ?? {},
                 restoredBackgroundTasks,
               )
-              const messages = mergeRestoredHistoryIntoLiveMessages(
-                mergeBackgroundTaskMessages(s.messages, backgroundAgentTasks),
-                uiMessages,
+              const liveMessages = mergeBackgroundTaskMessages(
+                s.messages,
+                backgroundAgentTasks,
               )
+              const messages = useTranscriptBase
+                ? mergePartialLiveMessagesIntoRestoredHistory(uiMessages, liveMessages)
+                : mergeRestoredHistoryIntoLiveMessages(liveMessages, uiMessages)
               const reconciled = reconcilePendingBackgroundTaskStopFailures(
                 s,
                 backgroundAgentTasks,
@@ -2792,11 +2896,13 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       } finally {
         if (historyLoadsInFlight.get(sessionId) === load) {
           historyLoadsInFlight.delete(sessionId)
+          historyLoadTranscriptBaseInFlight.delete(sessionId)
         }
       }
     })()
 
     historyLoadsInFlight.set(sessionId, load)
+    historyLoadTranscriptBaseInFlight.set(sessionId, useTranscriptBase)
     return load
   },
 

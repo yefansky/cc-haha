@@ -192,7 +192,7 @@ export function AboutSettings() {
       </div>
 
       <Card radius="xl" surface="low" padding="none" className="mt-4 w-full p-4">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <div className="text-sm font-medium text-[var(--color-text-primary)]">{t('settings.about.updates')}</div>
             <div className="text-xs text-[var(--color-text-tertiary)] mt-1">
@@ -210,7 +210,7 @@ export function AboutSettings() {
         </div>
 
         <div className="mt-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
             <div>
               <div className="text-xs uppercase tracking-[0.14em] text-[var(--color-text-tertiary)]">
                 {t('settings.about.installedVersion')}
@@ -300,7 +300,7 @@ export function AboutSettings() {
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                   <p className="min-w-0 text-[11px] leading-4 text-[var(--color-text-tertiary)]">
                     {t('update.proxyScopeHint')}
                   </p>

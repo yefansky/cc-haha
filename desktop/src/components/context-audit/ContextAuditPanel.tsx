@@ -26,8 +26,8 @@ const HIGH_TOKEN_COUNT = 50_000
 type Translate = ReturnType<typeof useTranslation>
 
 const timelineText = {
-  zh: { title: '上下文轨迹', all: '全部', tools: '工具', thinking: '思考', files: '文件', loading: '正在读取请求快照，轨迹将逐步出现…', evidence: '请求快照与原始证据', description: '按首次出现在上行请求中的顺序展示；重复携带的历史只显示一次。尚未进入后续请求的回复不会出现在这里。', breakdown: '最新请求中的消息构成', note: '按消息内容块字节估算，不含系统提示和工具定义；文件回包包含在工具中', toolBytes: '工具调用与回包', thinkingBytes: '已记录的思考', fileBytes: 'Read 文件回包', incomplete: '部分请求正文缺失或无法解析，请查看请求快照及原文。', boundary: '请求不完整、上下文发生变化或无法确定连续性；以下作为独立片段展示。', request: '请求', openFile: '打开文件', openError: '打开文件失败', conflict: '工具调用标识不唯一，无法可靠关联结果。', empty: '暂无可展示的轨迹。', noNew: '以下请求未观察到新增消息，可在请求快照中查看', filtered: '筛选中，选择“全部”恢复上下文', shown: '条', first: '首次出现于请求', message: '消息', block: '内容块', carried: '次请求携带', sizeHint: '内容块序列化字节数及其在最新请求消息内容块中的占比，非 token', filters: '筛选轨迹' },
-  en: { title: 'Context timeline', all: 'All', tools: 'Tools', thinking: 'Thinking', files: 'Files', loading: 'Reading request snapshots; the timeline will appear progressively…', evidence: 'Request snapshots and raw evidence', description: 'Ordered by first appearance in outbound requests. Repeated history appears once. Replies not yet present in a later request are not shown.', breakdown: 'Message content in the latest request', note: 'Estimated from content-block bytes, excluding system prompt and tool definitions; file results are included in tools.', toolBytes: 'Tool calls and results', thinkingBytes: 'Recorded thinking', fileBytes: 'Read file results', incomplete: 'Some request bodies are missing or unparseable; inspect the snapshots and raw evidence.', boundary: 'The request is incomplete, context changed, or continuity is uncertain; the following is a separate segment.', request: 'Request', openFile: 'Open file', openError: 'Could not open file', conflict: 'Tool call identifiers are ambiguous; the result cannot be reliably matched.', empty: 'No timeline entries to show.', noNew: 'No new messages observed in these requests; inspect their snapshots', filtered: 'Filtered; select All to restore context', shown: 'shown', first: 'First seen in request', message: 'message', block: 'block', carried: 'requests contain it', sizeHint: 'Serialized content-block bytes and share of the latest request’s message blocks, not tokens', filters: 'Filter timeline' },
+  zh: { title: '上下文轨迹', all: '全部', tools: '工具', thinking: '思考', files: '文件', loading: '正在读取请求快照，轨迹将逐步出现…', evidence: '请求快照与原始证据', description: '按首次出现在上行请求中的顺序展示；重复携带的历史只显示一次。尚未进入后续请求的回复不会出现在这里。', breakdown: '最新请求中的消息构成', note: '按消息内容块字节估算，不含系统提示和工具定义；文件回包包含在工具中', toolBytes: '工具调用与回包', thinkingBytes: '已记录的思考', fileBytes: 'Read 文件回包', incomplete: '部分请求正文缺失或无法解析，请查看请求快照及原文。', boundary: '请求不完整、上下文发生变化或无法确定连续性；以下作为独立片段展示。', request: '请求', openFile: '打开文件', openError: '打开文件失败', conflict: '工具调用标识不唯一，无法可靠关联结果。', empty: '暂无可展示的轨迹。', noNew: '个连续请求未观察到新增消息', noNewSingle: '本请求未观察到新增消息', inspect: '查看请求快照', filtered: '筛选中，选择“全部”恢复上下文', shown: '条', first: '首次出现于请求', message: '消息', block: '内容块', carried: '次请求携带', sizeHint: '内容块序列化字节数及其在最新请求消息内容块中的占比，非 token', filters: '筛选轨迹' },
+  en: { title: 'Context timeline', all: 'All', tools: 'Tools', thinking: 'Thinking', files: 'Files', loading: 'Reading request snapshots; the timeline will appear progressively…', evidence: 'Request snapshots and raw evidence', description: 'Ordered by first appearance in outbound requests. Repeated history appears once. Replies not yet present in a later request are not shown.', breakdown: 'Message content in the latest request', note: 'Estimated from content-block bytes, excluding system prompt and tool definitions; file results are included in tools.', toolBytes: 'Tool calls and results', thinkingBytes: 'Recorded thinking', fileBytes: 'Read file results', incomplete: 'Some request bodies are missing or unparseable; inspect the snapshots and raw evidence.', boundary: 'The request is incomplete, context changed, or continuity is uncertain; the following is a separate segment.', request: 'Request', openFile: 'Open file', openError: 'Could not open file', conflict: 'Tool call identifiers are ambiguous; the result cannot be reliably matched.', empty: 'No timeline entries to show.', noNew: 'consecutive requests with no new messages', noNewSingle: 'No new messages in this request', inspect: 'View request snapshot', filtered: 'Filtered; select All to restore context', shown: 'shown', first: 'First seen in request', message: 'message', block: 'block', carried: 'requests contain it', sizeHint: 'Serialized content-block bytes and share of the latest request’s message blocks, not tokens', filters: 'Filter timeline' },
 } as const
 
 type BodyLoad = {
@@ -292,12 +292,24 @@ function AuditTimelineView({ sessionId, timeline, loading, onOpenSnapshot }: { s
           || (filter === 'thinking' && block.type === 'thinking')
           || (filter === 'tools' && (block.type === 'tool_use' || block.type === 'tool_result'))
           || (filter === 'files' && Boolean(link?.path && link.name?.toLowerCase() === 'read')))
-      type Entry = ({ kind: 'row' } & typeof rows[number]) | { kind: 'empty'; snapshot: AuditSnapshot }
-      const entries = segment.snapshots.flatMap<Entry>((snapshot) => {
+      type Entry = ({ kind: 'row' } & typeof rows[number]) | { kind: 'empty'; snapshots: AuditSnapshot[]; lastSnapshotIndex: number }
+      const entries = segment.snapshots.reduce<Entry[]>((result, snapshot, snapshotIndex) => {
         const present = allRows.some((row) => row.event.callId === snapshot.call.id)
-        if (!present) return [{ kind: 'empty' as const, snapshot }]
-        return rows.filter((row) => row.event.callId === snapshot.call.id).map((row) => ({ kind: 'row' as const, ...row }))
-      })
+        if (!present) {
+          const previous = result.at(-1)
+          const canMerge = snapshot.complete && snapshot.messages !== null
+            && previous?.kind === 'empty'
+            && previous.lastSnapshotIndex === snapshotIndex - 1
+            && previous.snapshots.every((item) => item.complete && item.messages !== null)
+          if (canMerge) {
+            previous.snapshots.push(snapshot)
+            previous.lastSnapshotIndex = snapshotIndex
+          } else result.push({ kind: 'empty', snapshots: [snapshot], lastSnapshotIndex: snapshotIndex })
+          return result
+        }
+        result.push(...rows.filter((row) => row.event.callId === snapshot.call.id).map((row) => ({ kind: 'row' as const, ...row })))
+        return result
+      }, [])
       return <div key={segment.id} className="mb-3">
         {segmentIndex > 0 || segment.reason !== 'first' ? <div className="my-2 rounded border border-[var(--color-warning)]/30 bg-[var(--color-warning)]/10 px-3 py-2 text-[11px] text-[var(--color-text-secondary)]">{l.boundary}</div> : null}
         {segment.snapshots.some((snapshot) => !snapshot.complete || !snapshot.messages) ? <p className="my-2 text-[11px] text-[var(--color-warning)]">{l.incomplete}</p> : null}
@@ -305,8 +317,17 @@ function AuditTimelineView({ sessionId, timeline, loading, onOpenSnapshot }: { s
         <div className="overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
           {entries.map((entry, rowIndex) => {
             if (entry.kind === 'empty') {
-              const requestIndex = orderedSnapshots.findIndex((snapshot) => snapshot.call.id === entry.snapshot.call.id)
-              return <div key={`empty:${entry.snapshot.call.id}`} className="border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-3 py-2 text-[10px] text-[var(--color-text-tertiary)]">{l.request} {requestIndex + 1} · {formatDate(entry.snapshot.call.startedAt)} · {entry.snapshot.complete && entry.snapshot.messages ? l.noNew : l.incomplete} <button type="button" onClick={() => onOpenSnapshot(entry.snapshot.call.id)} className="text-[var(--color-info)] underline">{l.evidence}</button></div>
+              const first = entry.snapshots[0]!
+              const last = entry.snapshots.at(-1)!
+              const firstIndex = orderedSnapshots.findIndex((snapshot) => snapshot.call.id === first.call.id)
+              const lastIndex = orderedSnapshots.findIndex((snapshot) => snapshot.call.id === last.call.id)
+              const complete = entry.snapshots.every((snapshot) => snapshot.complete && snapshot.messages !== null)
+              const count = entry.snapshots.length
+              const range = firstIndex === lastIndex ? `${l.request} ${firstIndex + 1}` : `${l.request} ${firstIndex + 1}–${lastIndex + 1}`
+              const label = complete
+                ? `${count > 1 ? `${count} ${l.noNew}` : l.noNewSingle}`
+                : l.incomplete
+              return <div key={`empty:${first.call.id}`} className="border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-3 py-2 text-[10px] text-[var(--color-text-tertiary)]">{range} · {formatDate(first.call.startedAt)}{count > 1 ? ` – ${formatDate(last.call.startedAt)}` : ''} · {label} <button type="button" onClick={() => onOpenSnapshot(last.call.id)} className="text-[var(--color-info)] underline">{l.inspect}</button></div>
             }
             const { event, block, blockIndex, link, sequence: rowNumber } = entry
             const toolCalls = new Map<string, ToolCallReference>()

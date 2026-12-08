@@ -44,6 +44,7 @@ function isChatTab(tab: Tab | undefined) {
 export function AppShell() {
   const fetchSettings = useSettingsStore((s) => s.fetchAll)
   const sidebarOpen = useUIStore((s) => s.sidebarOpen)
+  const chatWidthMode = useUIStore((s) => s.chatWidthMode)
   const toggleSidebar = useUIStore((s) => s.toggleSidebar)
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen)
   const [ready, setReady] = useState(false)
@@ -71,6 +72,7 @@ export function AppShell() {
   const sidebarResize = useSidebarResize(!isMobileShell, effectiveSidebarPlacement)
   const activeTab = tabs.find((tab) => tab.sessionId === activeTabId)
   const isActiveChatTab = isChatTab(activeTab)
+  const isActiveSettingsTab = activeTab?.type === 'settings'
   const mobileSessionTitle = activeSession?.title || activeTab?.title || t('session.untitled')
   const mobileSessionUpdated = (() => {
     if (!activeSession?.modifiedAt) return ''
@@ -245,7 +247,14 @@ export function AppShell() {
     if (!ready || !isMobileShell) return
     // Subagent details are part of the mobile conversation flow. Redirecting
     // them to the first chat tab loses the source session the user clicked.
-    if (isChatTab(activeTab) || activeTab?.type === 'subagent' || (!activeTab && !activeTabId)) return
+    // Settings must also stay reachable on H5: provider / default model / theme
+    // are only editable there, and the mobile chrome now exposes an entry.
+    if (
+      isChatTab(activeTab)
+      || activeTab?.type === 'subagent'
+      || activeTab?.type === 'settings'
+      || (!activeTab && !activeTabId)
+    ) return
     const nextChatTab = tabs.find(isChatTab)
     if (nextChatTab) {
       setActiveTab(nextChatTab.sessionId)
@@ -310,6 +319,7 @@ export function AppShell() {
     <div
       data-layout-style={layoutStyle}
       data-sidebar-placement={effectiveSidebarPlacement}
+      data-chat-width={desktopRuntime ? chatWidthMode : 'standard'}
       className={`app-shell app-shell-viewport flex overflow-hidden bg-[var(--color-surface)]${isMobileShell ? ' app-shell--mobile' : ''}`}
     >
       {isMobileShell && effectiveSidebarOpen ? (
@@ -392,10 +402,29 @@ export function AppShell() {
                   ) : null}
                 </div>
               </div>
-            ) : null}
+            ) : isActiveSettingsTab ? (
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate text-[15px] font-bold leading-tight text-[var(--color-text-primary)]">
+                  {t('sidebar.settings')}
+                </h1>
+              </div>
+            ) : (
+              <div className="min-w-0 flex-1" />
+            )}
             {isActiveChatTab && activeTabId ? (
               <SessionActivityButton sessionId={activeTabId} showLabel />
             ) : null}
+            <IconButton
+              data-testid="mobile-settings-button"
+              icon="settings"
+              label={t('sidebar.settings')}
+              onClick={() => {
+                useTabStore.getState().openTab(SETTINGS_TAB_ID, t('sidebar.settings'), 'settings')
+                setMobileSidebarOpen(false)
+              }}
+              size="2xl"
+              aria-pressed={isActiveSettingsTab}
+            />
           </div>
         ) : null}
         {!isMobileShell ? <TabBar /> : null}

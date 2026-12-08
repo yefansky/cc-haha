@@ -10,6 +10,14 @@ import {
 } from './SettingsSection'
 
 describe('SettingsPageHeader', () => {
+  it('stacks the action under the title on narrow headers', () => {
+    const { container } = render(
+      <SettingsPageHeader title="Providers" action={<button type="button">Add</button>} />,
+    )
+    expect(container.firstElementChild?.className).toContain('flex-col')
+    expect(container.firstElementChild?.className).toContain('sm:flex-row')
+  })
+
   it('renders the title as a heading so panes are navigable by landmark', () => {
     render(<SettingsPageHeader title="Providers" description="Pick a default" />)
     expect(screen.getByRole('heading', { name: 'Providers' })).toBeInTheDocument()

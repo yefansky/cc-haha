@@ -81,9 +81,9 @@ export function KsccLogin() {
       : t('settings.kscc.loggedInInactive')
     return (
       <>
-      <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--color-success)]/25 bg-[var(--color-success)]/5 px-3 py-2">
-        <div className="text-sm text-[var(--color-success)]">{message}</div>
-        <div className="flex shrink-0 items-center gap-2">
+      <div className="flex flex-col gap-2 rounded-lg border border-[var(--color-success)]/25 bg-[var(--color-success)]/5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div className="min-w-0 flex-1 break-words text-sm text-[var(--color-success)]">{message}</div>
+        <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
           {ksccProvider && <Button size="sm" variant="secondary" onClick={() => void refreshModelCatalog(ksccProvider.id)} disabled={refreshStatus?.pending}>
             {t(refreshStatus?.pending ? 'settings.kscc.refreshingModels' : 'settings.kscc.refreshModels')}
           </Button>}

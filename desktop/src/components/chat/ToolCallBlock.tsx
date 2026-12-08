@@ -253,7 +253,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ sessionId, toolName, 
             setExpanded((value) => !value)
           }
         }}
-        className={`flex min-w-0 flex-1 items-center text-left transition-colors hover:bg-[var(--color-surface-hover)] ${
+        className={`flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-left transition-colors hover:bg-[var(--color-surface-hover)] ${
           hideDecorativeIcon ? 'gap-2 px-2 py-1.5' : compact ? 'gap-[11px] px-3.5 py-2.5' : 'gap-3 px-3 py-2'
         }`}
       >
@@ -330,7 +330,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ sessionId, toolName, 
         )}
       </button>
       {toolName === 'Read' && filePath && owningSessionId && (
-        <a href="#" className="min-w-0 break-all px-3 pb-2 font-mono text-[12px] text-[var(--color-text-secondary)] underline" onClick={(event) => {
+        <a href="#" className="min-w-0 flex-1 break-all px-3 pb-2 font-mono text-[12px] text-[var(--color-text-secondary)] underline" onClick={(event) => {
           event.preventDefault()
           event.stopPropagation()
           void useWorkspacePanelStore.getState().openPreview(

@@ -1553,7 +1553,7 @@ describe('Sidebar', () => {
 
     expect(screen.queryByRole('button', { name: 'Scheduled' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Skills Market' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Settings' }).length).toBeGreaterThanOrEqual(1)
 
     fireEvent.click(screen.getByRole('button', { name: /Open Session/ }))
     expect(onRequestClose).toHaveBeenCalledTimes(1)

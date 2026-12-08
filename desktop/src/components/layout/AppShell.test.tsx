@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   connectToSession: vi.fn(),
   setActiveTab: vi.fn(),
   openTab: vi.fn(),
+  closeTab: vi.fn(),
   openTraceTab: vi.fn(),
   getDesktopUiPreferences: vi.fn(),
   updatePetPreferences: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock('../../stores/tabStore', () => {
     activeTabId: mocks.tabState.activeTabId,
     tabs: mocks.tabState.tabs,
     openTab: mocks.openTab,
+    closeTab: mocks.closeTab,
     openTraceTab: mocks.openTraceTab,
     setActiveTab: mocks.setActiveTab,
   })
@@ -178,6 +180,7 @@ describe('AppShell boot flow', () => {
       },
     })
     mocks.openTab.mockReset()
+    mocks.closeTab.mockReset()
     mocks.openTraceTab.mockReset()
     mocks.setActiveTab.mockImplementation((sessionId: string) => {
       mocks.tabState.activeTabId = sessionId
@@ -628,7 +631,7 @@ describe('AppShell boot flow', () => {
     expect(screen.getByTestId('mobile-sidebar-toggle')).toHaveClass('h-11', 'w-11')
   })
 
-  it('keeps browser H5 mobile on chat tabs when settings was restored as active', async () => {
+  it('keeps browser H5 settings tab active when settings was restored', async () => {
     mocks.isMobile = true
     mocks.tabState.activeTabId = '__settings__'
     mocks.tabState.tabs = [
@@ -640,9 +643,27 @@ describe('AppShell boot flow', () => {
 
     await screen.findByText('content loaded')
     expect(screen.queryByText('tabs loaded')).not.toBeInTheDocument()
-    await waitFor(() => {
-      expect(mocks.setActiveTab).toHaveBeenCalledWith('session-1')
-    })
+    expect(mocks.setActiveTab).not.toHaveBeenCalled()
+    expect(screen.getByTestId('mobile-settings-button')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'sidebar.settings' })).toBeInTheDocument()
+  })
+
+
+
+
+  it('opens settings from the mobile header button', async () => {
+    mocks.isMobile = true
+    mocks.tabState.activeTabId = 'session-1'
+    mocks.tabState.tabs = [
+      { sessionId: 'session-1', title: 'Existing session', type: 'session', status: 'idle' },
+    ]
+
+    render(<AppShell />)
+    await screen.findByText('content loaded')
+
+    fireEvent.click(screen.getByTestId('mobile-settings-button'))
+
+    expect(mocks.openTab).toHaveBeenCalledWith('__settings__', 'sidebar.settings', 'settings')
   })
 
   it.each([true, false])('keeps mobile SubAgent details active with an unrelated first session (parent open: %s)', async (parentOpen) => {

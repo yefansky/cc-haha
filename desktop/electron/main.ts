@@ -107,7 +107,28 @@ let previewService: ElectronPreviewService | null = null
 let petWindowController: PetWindowController | null = null
 const traceWindows = new Map<string, BrowserWindow>()
 let isQuitting = false
+let isAppModeRestarting = false
+let devQuitSignalSent = false
 let trayController: TrayController | null = null
+const electronDevSupervisorUrl = process.env.CC_HAHA_DEV_SUPERVISOR_URL
+const electronDevSupervisorToken = process.env.CC_HAHA_DEV_SUPERVISOR_TOKEN
+// Keep the supervisor capability in the Electron main process only. Sidecars
+// inherit process.env, so remove it before the backend is launched.
+delete process.env.CC_HAHA_DEV_SUPERVISOR_URL
+delete process.env.CC_HAHA_DEV_SUPERVISOR_TOKEN
+
+async function notifyElectronDevSupervisor(event: 'ready' | 'restart' | 'quit'): Promise<void> {
+  if (!electronDevSupervisorUrl || !electronDevSupervisorToken) return
+  try {
+    await fetch(new URL(`/${event}`, electronDevSupervisorUrl), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${electronDevSupervisorToken}` },
+      signal: AbortSignal.timeout(1_500),
+    })
+  } catch {
+    // Development supervision is optional and must never block app startup or shutdown.
+  }
+}
 
 // Must run before anything logs: a Finder/Dock launch inherits unreadable
 // stdio, and an unguarded write failure there surfaces as a crash dialog.
@@ -802,8 +823,14 @@ function registerIpcHandlers() {
     await gatewayRuntime?.stop()
     getServerRuntime().stopAll(true)
   })
-  registerHandler(ELECTRON_IPC_CHANNELS.appModeRestart, () => {
+  registerHandler(ELECTRON_IPC_CHANNELS.appModeRestart, async () => {
+    isAppModeRestarting = true
     isQuitting = true
+    await notifyElectronDevSupervisor('restart')
+    if (electronDevSupervisorUrl && electronDevSupervisorToken) {
+      process.env.CC_HAHA_DEV_SUPERVISOR_URL = electronDevSupervisorUrl
+      process.env.CC_HAHA_DEV_SUPERVISOR_TOKEN = electronDevSupervisorToken
+    }
     app.relaunch()
     app.quit()
   })
@@ -822,6 +849,8 @@ function registerIpcHandlers() {
 }
 
 async function createMainWindow() {
+  const windowStartupStartedAt = Date.now()
+  console.info('[desktop-startup] Creating the main window and loading the interface...')
   const restoredState = readWindowState(app, screen.getAllDisplays())
   const bounds = windowOptionsFromState(restoredState)
   mainWindow = new BrowserWindow({
@@ -909,6 +938,7 @@ async function createMainWindow() {
       )
     },
   })
+  console.info(`[desktop-startup] Main window is visible after ${Date.now() - windowStartupStartedAt}ms.`)
   refreshWindowsDragHitTest(mainWindow, process.platform)
   writeWindowSmokeSnapshot(mainWindow, 'after-final-show')
 }
@@ -920,6 +950,7 @@ if (!acquireSingleInstanceLock(app, () => mainWindow)) {
 registerIpcHandlers()
 
 app.whenReady().then(async () => {
+  const electronReadyAt = Date.now()
   // Carry the packaged desktop version into server/CLI diagnostic exports.
   process.env.APP_VERSION = app.getVersion()
   applyWindowsAppUserModelId(app)
@@ -930,8 +961,13 @@ app.whenReady().then(async () => {
       previewService?.refreshBounds()
     }
   })
-  await getServerRuntime().startServer().catch(error => {
-    console.error('[desktop] failed to start Electron server sidecar', error)
+  console.info('[desktop-startup] Electron is ready; starting the local server before opening the interface...')
+  await getServerRuntime().startServer().then(() => {
+    console.info(`[desktop-startup] Local server is ready after ${Date.now() - electronReadyAt}ms.`)
+  }).catch(() => {
+    // Avoid printing potentially sensitive child-process output to the visible
+    // startup console; the server runtime keeps the detailed diagnostic.
+    console.error(`[desktop-startup] Local server startup failed after ${Date.now() - electronReadyAt}ms; continuing to open the interface.`)
   })
   await installApplicationMenu(app, () => mainWindow)
   if (shouldInstallTray(process.platform)) {
@@ -949,6 +985,7 @@ app.whenReady().then(async () => {
     })
   }
   await createMainWindow()
+  await notifyElectronDevSupervisor('ready')
   // Failed/corrupt credentials cannot prevent desktop startup. Status contains
   // only stable codes; secret-bearing errors are deliberately not logged.
   try {
@@ -975,7 +1012,17 @@ app.on('window-all-closed', () => {
   if (isQuitting && process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (
+    electronDevSupervisorUrl &&
+    !isAppModeRestarting &&
+    !devQuitSignalSent
+  ) {
+    event.preventDefault()
+    devQuitSignalSent = true
+    void notifyElectronDevSupervisor('quit').finally(() => app.quit())
+    return
+  }
   isQuitting = true
   if (mainWindow) saveWindowState(app, mainWindow)
   trayController?.dispose()

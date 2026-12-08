@@ -93,6 +93,7 @@ describe('Windows desktop shortcuts', () => {
       'WorkingDirectory = $shortcut.WorkingDirectory',
       'IconLocation = $shortcut.IconLocation',
       'Description = $shortcut.Description',
+      'WindowStyle = $shortcut.WindowStyle',
       '} | ConvertTo-Json -Compress',
     ].join('\n')
     const inspected = spawnSync('powershell.exe', [
@@ -109,6 +110,7 @@ describe('Windows desktop shortcuts', () => {
     expect(path.resolve(shortcut.WorkingDirectory)).toBe(repoRoot)
     expect(shortcut.IconLocation).toContain(path.join(desktopRoot, 'src-tauri', 'icons', 'icon.ico'))
     expect(shortcut.Description).toContain('source checkout')
+    expect(shortcut.WindowStyle).toBe(1)
 
     const secondInstall = runShortcutScript(installArgs)
     expect(secondInstall.status, secondInstall.stderr || secondInstall.stdout).toBe(0)

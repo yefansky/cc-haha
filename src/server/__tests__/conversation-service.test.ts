@@ -872,6 +872,7 @@ describe('ConversationService', () => {
     const providers = new ProviderService()
     const modelCatalog = [{ id: 'r', capabilities: [] as [], transport: { apiFormat: 'openai_responses' as const, endpoint: 'https://aihub.seasungame.com/airoute/responses' } }]
     const provider = await providers.upsertIntegratedProvider('seasun', { apiKey: 'first-snapshot-key', baseUrl: '', modelCatalog })
+    await providers.updateProvider(provider.id, { models: { main: 'r', haiku: '', sonnet: '', opus: '' } })
     await providers.activateProvider(provider.id)
     const service = new ConversationService() as any
     for (const providerId of [provider.id, undefined, null]) {

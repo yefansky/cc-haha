@@ -481,38 +481,40 @@ function SortableProviderCard({
           : 'border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] hover:border-[var(--color-outline)] hover:bg-[var(--color-surface-hover)]'
       } ${isDragging ? 'shadow-[var(--shadow-overlay)] opacity-90' : ''}`}
     >
-      <div className="flex items-center gap-2 px-3.5 py-3">
-        <button
-          type="button"
-          {...attributes}
-          {...listeners}
-          aria-label={dragLabel}
-          title={dragLabel}
-          className="flex h-8 w-8 shrink-0 cursor-grab items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-container-high)] hover:text-[var(--color-text-secondary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)] active:cursor-grabbing"
-          style={{ touchAction: 'none' }}
-        >
-          <GripVertical className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={onActivate}
-          aria-disabled={!onActivate}
-          className={`flex min-w-0 flex-1 items-center gap-3 rounded-[var(--radius-sm)] text-left focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)] ${
-            onActivate ? 'cursor-pointer' : 'cursor-default'
-          }`}
-        >
-          <StatusDot tone={isActive ? 'success' : 'neutral'} size="lg" />
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-semibold text-[var(--color-text-primary)]">{title}</span>
-              {badges}
+      <div className="flex flex-col gap-2 px-3.5 py-3 sm:flex-row sm:items-center sm:gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <button
+            type="button"
+            {...attributes}
+            {...listeners}
+            aria-label={dragLabel}
+            title={dragLabel}
+            className="flex h-8 w-8 shrink-0 cursor-grab items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-container-high)] hover:text-[var(--color-text-secondary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)] active:cursor-grabbing"
+            style={{ touchAction: 'none' }}
+          >
+            <GripVertical className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onActivate}
+            aria-disabled={!onActivate}
+            className={`flex min-w-0 flex-1 items-center gap-3 rounded-[var(--radius-sm)] text-left focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)] ${
+              onActivate ? 'cursor-pointer' : 'cursor-default'
+            }`}
+          >
+            <StatusDot tone={isActive ? 'success' : 'neutral'} size="lg" />
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="break-words text-sm font-semibold text-[var(--color-text-primary)]">{title}</span>
+                {badges}
+              </span>
+              <span className="mt-1 block break-words text-[12px] text-[var(--color-text-tertiary)]">{subtitle}</span>
+              {result}
             </span>
-            <span className="mt-1 block truncate text-[12px] text-[var(--color-text-tertiary)]">{subtitle}</span>
-            {result}
-          </span>
-        </button>
+          </button>
+        </div>
         {actions && (
-          <div className="flex shrink-0 items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+          <div className="flex flex-wrap items-center gap-1 opacity-100 transition-opacity sm:shrink-0 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
             {actions}
           </div>
         )}

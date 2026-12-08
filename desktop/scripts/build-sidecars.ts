@@ -235,6 +235,26 @@ async function compileExecutable({
   const outputPath = result.outputs[0]?.path ?? outfileBase
   console.log(`[build-sidecars] ${productName} -> ${outputPath}`)
 
+  // The sidecar binary can inherit a Low mandatory label from the source
+  // workspace's binaries directory. Windows creates the child process at the
+  // lower of the parent and image integrity levels, which silently prevents
+  // ordinary writes even when the CLI permission mode allows them. Keep the
+  // standard NoWriteUp policy and normalize only this generated executable.
+  if (process.platform === 'win32') {
+    const integrity = Bun.spawnSync(
+      ['icacls', outputPath, '/setintegritylevel', 'Medium'],
+      { stdout: 'pipe', stderr: 'pipe' },
+    )
+    if (integrity.exitCode !== 0) {
+      const stdout = new TextDecoder().decode(integrity.stdout)
+      const stderr = new TextDecoder().decode(integrity.stderr)
+      throw new Error(
+        `[build-sidecars] Failed to set Medium integrity on ${outputPath} (exit ${integrity.exitCode}):\n${stdout}${stderr}`,
+      )
+    }
+    console.log(`[build-sidecars] set Windows sidecar integrity to Medium: ${outputPath}`)
+  }
+
   // macOS Apple System Policy (ASP) requires valid code signatures on all
   // executables. Bun-compiled binaries ship with an invalid/empty signature
   // that causes "load code signature error 4" and SIGKILL at launch.

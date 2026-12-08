@@ -36,7 +36,8 @@ describe('Windows shell tool exposure', () => {
     expect(ASYNC_AGENT_ALLOWED_TOOLS.has(tool.name)).toBe(true)
     process.env.CLAUDE_CODE_SIMPLE = '1'
     const prompt = (await getSystemPrompt([tool], 'test-model')).join('\n')
-    expect(prompt).toContain('call TrackFileChanges and wait for registration')
+    expect(prompt).toContain('Before each authorized command')
+    expect(prompt).toContain('declare its write targets')
   })
 
   test('substitutes PowerShell for Bash when Git Bash is unavailable', async () => {

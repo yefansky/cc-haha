@@ -15,6 +15,7 @@ import {
 } from '../../stores/tabStore'
 import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
+import { useUIStore } from '../../stores/uiStore'
 import { isPlaceholderSessionTitle } from '../../lib/sessionTitle'
 import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 import { useTerminalPanelStore } from '../../stores/terminalPanelStore'
@@ -22,13 +23,14 @@ import { useCLITaskStore } from '../../stores/cliTaskStore'
 import { useTeamStore } from '../../stores/teamStore'
 import { StatusDot } from '@/components/ui/Badge'
 import { IconButton } from '@/components/ui/IconButton'
+import { Dropdown } from '@/components/ui/Dropdown'
 import { useDismissable } from '@/hooks/useDismissable'
 import { useTranslation } from '../../i18n'
 import { getDesktopHost } from '../../lib/desktopHost'
 import { hasRunningBackgroundTasks } from '../../lib/backgroundTasks'
 import { WindowControls, showWindowControls } from './WindowControls'
 import { OpenProjectMenu } from './OpenProjectMenu'
-import { Folder, FolderOpen, ShieldCheck, SquareTerminal } from 'lucide-react'
+import { ChevronDown, Folder, FolderOpen, ShieldCheck, SquareTerminal } from 'lucide-react'
 import { ActionDialog } from '@/components/ui/ActionDialog'
 import { buildSessionActivityModel, hasVisibleSessionActivity } from '../activity/sessionActivityModel'
 import { SessionActivityButton } from '../activity/SessionActivityButton'
@@ -98,6 +100,8 @@ function isSessionTabId(tabId: string | null) {
 }
 
 export function TabBar() {
+  const chatWidthMode = useUIStore((state) => state.chatWidthMode)
+  const setChatWidthMode = useUIStore((state) => state.setChatWidthMode)
   const tabs = useTabStore((s) => s.tabs)
   const activeTabId = useTabStore((s) => s.activeTabId)
   const setActiveTab = useTabStore((s) => s.setActiveTab)
@@ -591,6 +595,36 @@ export function TabBar() {
         which left the toolbar looking welded to the last tab.
       */}
       <div className="relative flex shrink-0 items-center gap-1 px-2 before:absolute before:left-0 before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-[var(--color-tab-separator)]">
+        {isDesktopRuntime && isActiveSessionTab && (
+          <Dropdown
+            items={[
+              { value: 'standard', label: t('tabs.chatWidth.standard') },
+              { value: 'wide', label: t('tabs.chatWidth.wide') },
+              { value: 'full', label: t('tabs.chatWidth.full') },
+            ]}
+            value={chatWidthMode}
+            onChange={setChatWidthMode}
+            label={t('tabs.chatWidth')}
+            width={176}
+            align="right"
+            trigger={(
+              <IconButton
+                icon={(
+                  <span className="flex items-center gap-0.5" aria-hidden="true">
+                    <span className="material-symbols-outlined text-[16px]">width</span>
+                    <ChevronDown size={12} strokeWidth={2} />
+                  </span>
+                )}
+                label={t('tabs.chatWidth')}
+                size="md"
+                tone={chatWidthMode === 'standard' ? 'muted' : 'default'}
+                pressed={chatWidthMode !== 'standard'}
+                data-testid="chat-width-menu"
+                data-active={chatWidthMode}
+              />
+            )}
+          />
+        )}
         {showActivityButton && activeTabId && (
           <SessionActivityButton sessionId={activeTabId} />
         )}

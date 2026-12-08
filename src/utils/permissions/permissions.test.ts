@@ -1,7 +1,12 @@
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import path from 'path'
 import { describe, expect, it } from 'bun:test'
 import type { Tool, ToolPermissionContext, ToolUseContext } from '../../Tool.js'
 import { getEmptyToolPermissionContext } from '../../Tool.js'
+import { resetStateForTests, setOriginalCwd } from '../../bootstrap/state.js'
 import type { PermissionDecision } from './PermissionResult.js'
+import { checkReadPermissionForTool, checkWritePermissionForTool } from './filesystem.js'
 import {
   checkRuleBasedPermissions,
   hasPermissionsToUseTool,
@@ -52,10 +57,11 @@ function fakeTool({
 async function canUseFakeTool(
   tool: Tool,
   toolPermissionContext: ToolPermissionContext,
+  input: Record<string, unknown> = {},
 ): Promise<PermissionDecision> {
   return hasPermissionsToUseTool(
     tool,
-    {},
+    input,
     toolUseContext(toolPermissionContext),
     {} as never,
     'toolu_test',
@@ -63,6 +69,92 @@ async function canUseFakeTool(
 }
 
 describe('hasPermissionsToUseTool bypassPermissions mode', () => {
+  it('allows read and write through a workspace junction to an outside target only in bypass mode', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cc-haha-bypass-junction-'))
+    const workspace = path.join(root, 'workspace')
+    const outside = path.join(root, 'outside-target')
+    const linkedDir = path.join(workspace, 'linked-data')
+    const linkedFile = path.join(linkedDir, 'note.txt')
+
+    try {
+      mkdirSync(workspace, { recursive: true })
+      mkdirSync(outside, { recursive: true })
+      writeFileSync(path.join(outside, 'note.txt'), 'before')
+      symlinkSync(outside, linkedDir, process.platform === 'win32' ? 'junction' : 'dir')
+      resetStateForTests()
+      setOriginalCwd(workspace)
+
+      const context = permissionContext({
+        mode: 'bypassPermissions',
+        isBypassPermissionsModeAvailable: true,
+      })
+      const readTool = {
+        name: 'Read',
+        inputSchema,
+        getPath: (input: { file_path: string }) => input.file_path,
+        checkPermissions: async (
+          input: { file_path: string },
+          useContext: ToolUseContext,
+        ) => checkReadPermissionForTool(
+          readTool as unknown as Tool,
+          input,
+          useContext.getAppState().toolPermissionContext,
+        ),
+      } as unknown as Tool
+      const writeTool = {
+        name: 'Write',
+        inputSchema,
+        getPath: (input: { file_path: string }) => input.file_path,
+        checkPermissions: async (
+          input: { file_path: string },
+          useContext: ToolUseContext,
+        ) => checkWritePermissionForTool(
+          writeTool as unknown as Tool<{ file_path: string }>,
+          input,
+          useContext.getAppState().toolPermissionContext,
+        ),
+      } as unknown as Tool
+
+      const normalRead = await canUseFakeTool(
+        readTool,
+        permissionContext({ mode: 'default' }),
+        { file_path: linkedFile },
+      )
+      const normalWrite = await canUseFakeTool(
+        writeTool,
+        permissionContext({ mode: 'default' }),
+        { file_path: linkedFile },
+      )
+      expect(normalRead.behavior).toBe('ask')
+      expect(normalWrite.behavior).toBe('ask')
+
+      const bypassContext = toolUseContext(context)
+      const readResult = await hasPermissionsToUseTool(
+        readTool,
+        { file_path: linkedFile },
+        bypassContext,
+        {} as never,
+        'toolu_junction_read',
+      )
+      const writeResult = await hasPermissionsToUseTool(
+        writeTool,
+        { file_path: linkedFile },
+        bypassContext,
+        {} as never,
+        'toolu_junction_write',
+      )
+
+      expect(readResult.behavior).toBe('allow')
+      expect(writeResult.behavior).toBe('allow')
+      expect(readFileSync(linkedFile, 'utf8')).toBe('before')
+      writeFileSync(linkedFile, 'after')
+      expect(readFileSync(path.join(outside, 'note.txt'), 'utf8')).toBe('after')
+    } finally {
+      resetStateForTests()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('ignores whole-tool ask rules', async () => {
     const result = await canUseFakeTool(
       fakeTool({

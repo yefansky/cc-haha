@@ -13,6 +13,7 @@
   "build": {
     "appId": "com.claude-code-haha.desktop",
     "productName": "Claude Code Haha",
+    "afterPack": "scripts/after-pack.cjs",
     "asar": true,
     "asarUnpack": [
       "dist/**",

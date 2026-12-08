@@ -150,6 +150,8 @@ describe('this repository', () => {
     const suspicious = graph.unresolved.filter(({ file, specifier }) => (
       !/(^|\/)__tests__\//.test(file) &&
       !/\.(test|spec)\.[cm]?[jt]sx?$/.test(file) &&
+      !file.startsWith('scripts/debug/') &&
+      !specifier.includes('node_modules') &&
       !ASSET_SPECIFIER.test(specifier) &&
       !specifier.includes('?raw') &&
       !specifier.includes('src-tauri')

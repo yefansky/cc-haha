@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { useMobileViewport } from '../hooks/useMobileViewport'
 import { useTranslation } from '../i18n'
 import { SettingsPageHeader } from '@/components/settings/SettingsSection'
 import { AdapterSettings } from './AdapterSettings'
@@ -17,6 +18,7 @@ import { ActivitySettings } from './ActivitySettings'
 import { MemorySettings } from './MemorySettings'
 import { PetSettings } from '../features/pets/PetSettings'
 import { useUIStore } from '../stores/uiStore'
+import { SETTINGS_TAB_ID, useTabStore } from '../stores/tabStore'
 import { AgentManager } from '../components/settings/AgentManager'
 import { H5AccessSettings } from './settings/H5AccessSettings'
 import { GeneralSettings } from './settings/GeneralSettings'
@@ -28,6 +30,7 @@ export function Settings() {
   const activeTab = useUIStore((s) => s.activeSettingsTab)
   const setActiveTab = useUIStore((s) => s.setActiveSettingsTab)
   const pendingSettingsTab = useUIStore((s) => s.pendingSettingsTab)
+  const isMobile = useMobileViewport()
   const t = useTranslation()
 
   useEffect(() => {
@@ -36,55 +39,72 @@ export function Settings() {
     useUIStore.getState().setPendingSettingsTab(null)
   }, [pendingSettingsTab, setActiveTab])
 
+  const navButtons = (
+    <>
+      <TabButton icon="dns" label={t('settings.tab.providers')} active={activeTab === 'providers'} onClick={() => setActiveTab('providers')} compact={isMobile} />
+      <TabButton icon="tune" label={t('settings.tab.general')} active={activeTab === 'general'} onClick={() => setActiveTab('general')} compact={isMobile} />
+      <TabButton icon="view_quilt" label={t('settings.tab.layout')} active={activeTab === 'layout'} onClick={() => setActiveTab('layout')} compact={isMobile} />
+      <TabButton icon="qr_code_2" label={t('settings.tab.h5Access')} active={activeTab === 'h5Access'} onClick={() => setActiveTab('h5Access')} compact={isMobile} />
+      <TabButton icon="chat" label={t('settings.tab.adapters')} active={activeTab === 'adapters'} onClick={() => setActiveTab('adapters')} compact={isMobile} />
+      <TabButton icon="terminal" label={t('settings.tab.terminal')} active={activeTab === 'terminal'} onClick={() => setActiveTab('terminal')} compact={isMobile} />
+      <TabButton icon="dns" label={t('settings.tab.mcp')} active={activeTab === 'mcp'} onClick={() => setActiveTab('mcp')} compact={isMobile} />
+      <TabButton icon="smart_toy" label={t('settings.tab.agents')} active={activeTab === 'agents'} onClick={() => setActiveTab('agents')} compact={isMobile} />
+      <TabButton icon="auto_awesome" label={t('settings.tab.skills')} active={activeTab === 'skills'} onClick={() => setActiveTab('skills')} compact={isMobile} />
+      <TabButton icon="history_edu" label={t('settings.tab.memory')} active={activeTab === 'memory'} onClick={() => setActiveTab('memory')} compact={isMobile} />
+      <TabButton icon="extension" label={t('settings.tab.plugins')} active={activeTab === 'plugins'} onClick={() => setActiveTab('plugins')} compact={isMobile} />
+      <TabButton icon="pets" label={t('settings.tab.pets')} active={activeTab === 'pets'} onClick={() => setActiveTab('pets')} compact={isMobile} />
+      <TabButton icon="mouse" label={t('settings.tab.computerUse')} active={activeTab === 'computerUse'} onClick={() => setActiveTab('computerUse')} compact={isMobile} />
+      <TabButton icon="monitoring" label={t('settings.tab.activity')} active={activeTab === 'activity'} onClick={() => setActiveTab('activity')} compact={isMobile} />
+      <TabButton icon="account_tree" label={t('settings.tab.trace')} active={activeTab === 'trace'} onClick={() => setActiveTab('trace')} compact={isMobile} />
+      <TabButton icon="monitor_heart" label={t('settings.tab.diagnostics')} active={activeTab === 'diagnostics'} onClick={() => setActiveTab('diagnostics')} compact={isMobile} />
+      <TabButton icon="info" label={t('settings.tab.about')} active={activeTab === 'about'} onClick={() => setActiveTab('about')} compact={isMobile} />
+    </>
+  )
+
+  const leaveSettings = () => {
+    useTabStore.getState().closeTab(SETTINGS_TAB_ID)
+  }
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-[var(--color-surface)]">
-      <div className="flex-1 flex overflow-hidden">
+      {isMobile ? (
+        <div
+          data-testid="settings-mobile-back"
+          className="flex shrink-0 items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
+        >
+          <button
+            type="button"
+            onClick={leaveSettings}
+            className="inline-flex min-h-11 min-w-11 items-center gap-1.5 rounded-[var(--radius-md)] px-2 text-[13.5px] font-medium text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+            aria-label={t('settings.backToPrevious')}
+          >
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">arrow_back</span>
+            <span>{t('settings.backToPrevious')}</span>
+          </button>
+        </div>
+      ) : null}
+      <div className={`flex-1 flex overflow-hidden ${isMobile ? 'flex-col' : ''}`}>
         {/* Tab navigation */}
-        {/* The rail keeps the Settings tab's 195px width for a same-width paper
-            handoff when that tab sits at the leading edge of the strip. It does
-            *not* chase the tab's live horizontal offset: the rail is page chrome,
-            not a geometric extension of a scrollable tab chip, so following
-            reorder/scroll lefts shoved the whole navigation mid-panel. Its
-            tighter trailing gutter keeps the Japanese "コンピューター操作"
-            clear at this width without moving the row contents left.
-
-            Paper, separated by the rule, the way every other secondary panel
-            in the app is (the workbench, the diff split). It used to be
-            `--color-surface-container-low`, which is the same value the tab
-            strip's trough resolves to — so the Settings tab, the one tab whose
-            content this rail *is*, was the only selected tab in the app whose
-            paper fill met a different colour at its bottom edge. It read as a
-            white card stranded on a grey panel. Nothing else changed to fix
-            it: the tab is right, this was the odd one out. */}
+        {/* Desktop keeps the Settings tab's 195px rail. H5/mobile stacks a
+            horizontal chip strip so provider / general / theme remain reachable
+            without a permanent left column eating the narrow viewport. */}
         <div
           data-testid="settings-navigation"
-          className="w-[195px] flex-shrink-0 flex flex-col overflow-y-auto border-r border-[var(--color-border)] bg-[var(--color-surface)] py-4 pl-3 pr-1"
+          className={isMobile
+            ? 'flex shrink-0 flex-nowrap gap-1 overflow-x-auto border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2'
+            : 'w-[195px] flex-shrink-0 flex flex-col overflow-y-auto border-r border-[var(--color-border)] bg-[var(--color-surface)] py-4 pl-3 pr-1'}
         >
-          <div className="flex-1 flex flex-col gap-0.5">
-            <TabButton icon="dns" label={t('settings.tab.providers')} active={activeTab === 'providers'} onClick={() => setActiveTab('providers')} />
-            <TabButton icon="tune" label={t('settings.tab.general')} active={activeTab === 'general'} onClick={() => setActiveTab('general')} />
-            <TabButton icon="view_quilt" label={t('settings.tab.layout')} active={activeTab === 'layout'} onClick={() => setActiveTab('layout')} />
-            <TabButton icon="qr_code_2" label={t('settings.tab.h5Access')} active={activeTab === 'h5Access'} onClick={() => setActiveTab('h5Access')} />
-            <TabButton icon="chat" label={t('settings.tab.adapters')} active={activeTab === 'adapters'} onClick={() => setActiveTab('adapters')} />
-            <TabButton icon="terminal" label={t('settings.tab.terminal')} active={activeTab === 'terminal'} onClick={() => setActiveTab('terminal')} />
-            <TabButton icon="dns" label={t('settings.tab.mcp')} active={activeTab === 'mcp'} onClick={() => setActiveTab('mcp')} />
-            <TabButton icon="smart_toy" label={t('settings.tab.agents')} active={activeTab === 'agents'} onClick={() => setActiveTab('agents')} />
-            <TabButton icon="auto_awesome" label={t('settings.tab.skills')} active={activeTab === 'skills'} onClick={() => setActiveTab('skills')} />
-            <TabButton icon="history_edu" label={t('settings.tab.memory')} active={activeTab === 'memory'} onClick={() => setActiveTab('memory')} />
-            <TabButton icon="extension" label={t('settings.tab.plugins')} active={activeTab === 'plugins'} onClick={() => setActiveTab('plugins')} />
-            <TabButton icon="pets" label={t('settings.tab.pets')} active={activeTab === 'pets'} onClick={() => setActiveTab('pets')} />
-            <TabButton icon="mouse" label={t('settings.tab.computerUse')} active={activeTab === 'computerUse'} onClick={() => setActiveTab('computerUse')} />
-            <TabButton icon="monitoring" label={t('settings.tab.activity')} active={activeTab === 'activity'} onClick={() => setActiveTab('activity')} />
-            <TabButton icon="account_tree" label={t('settings.tab.trace')} active={activeTab === 'trace'} onClick={() => setActiveTab('trace')} />
-            <TabButton icon="monitor_heart" label={t('settings.tab.diagnostics')} active={activeTab === 'diagnostics'} onClick={() => setActiveTab('diagnostics')} />
-          </div>
-          <div className="mt-2 border-t border-[var(--color-border-separator)] pt-2">
-            <TabButton icon="info" label={t('settings.tab.about')} active={activeTab === 'about'} onClick={() => setActiveTab('about')} />
-          </div>
+          {isMobile ? navButtons : (
+            <>
+              <div className="flex-1 flex flex-col gap-0.5">
+                {navButtons}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Tab content; trace embeds a full-bleed page that manages its own scroll */}
-        <div className={activeTab === 'trace' ? 'flex-1 flex min-h-0 flex-col overflow-hidden' : 'flex-1 overflow-y-auto px-9 py-8'}>
+        <div className={activeTab === 'trace' ? 'flex-1 flex min-h-0 flex-col overflow-hidden' : `flex-1 overflow-y-auto ${isMobile ? 'px-4 py-5' : 'px-9 py-8'}`}>
           {activeTab === 'providers' && <ProviderSettings />}
           {activeTab === 'activity' && <ActivitySettings />}
           {activeTab === 'general' && <GeneralSettings />}
@@ -108,16 +128,17 @@ export function Settings() {
   )
 }
 
-function TabButton({ icon, label, active, onClick }: { icon: string; label: string; active: boolean; onClick: () => void }) {
+function TabButton({ icon, label, active, onClick, compact = false }: { icon: string; label: string; active: boolean; onClick: () => void; compact?: boolean }) {
   const ref = useRef<HTMLButtonElement>(null)
 
   // The rail is taller than its viewport, and Settings remounts whenever the
   // tab is re-entered — from a trace tab's "back to list", say — with the
   // scroll position reset to the top. Without this the selected section can be
   // highlighted somewhere off-screen. `nearest` is a no-op when already visible.
+  // On H5 the strip scrolls horizontally; nearest still keeps the active chip in view.
   useEffect(() => {
     if (!active) return
-    ref.current?.scrollIntoView?.({ block: 'nearest' })
+    ref.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [active])
 
   return (
@@ -127,7 +148,7 @@ function TabButton({ icon, label, active, onClick }: { icon: string; label: stri
       aria-current={active ? 'page' : undefined}
       // `ring-offset` has to name the rail's own fill — it is painted, not
       // transparent, so it tracks whatever the rail is.
-      className={`w-full flex items-center gap-2.5 rounded-[var(--radius-md)] py-2 pl-3 pr-2 text-[13.5px] text-left transition-[background-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface)] ${
+      className={`${compact ? 'shrink-0' : 'w-full'} flex items-center gap-2.5 rounded-[var(--radius-md)] ${compact ? 'px-3 py-2' : 'py-2 pl-3 pr-2'} text-[13.5px] text-left transition-[background-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface)] ${
         active
           ? 'bg-[var(--color-surface-hover)] text-[var(--color-text-primary)] font-medium'
           : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]'
@@ -139,7 +160,7 @@ function TabButton({ icon, label, active, onClick }: { icon: string; label: stri
       >
         {icon}
       </span>
-      <span className="min-w-0 truncate">{label}</span>
+      <span className={compact ? "whitespace-nowrap" : "min-w-0 truncate"}>{label}</span>
     </button>
   )
 }

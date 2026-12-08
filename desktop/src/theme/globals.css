@@ -1688,6 +1688,32 @@ button, input, textarea, select, a, [role="button"] {
   will-change: width;
 }
 
+/* The transcript fills the flex area left after both side panels are laid out.
+   Wide mode only raises its content ceiling; it never overlays a sidebar. */
+.app-shell[data-chat-width="wide"] .chat-transcript-content {
+  max-width: min(1200px, 100%);
+}
+
+.app-shell[data-chat-width="wide"] [data-message-shell="assistant"][data-layout="bubble"] {
+  max-width: min(1440px, 94%);
+}
+
+.app-shell[data-chat-width="wide"] [data-message-shell="user"] {
+  max-width: min(1280px, 83.5%);
+}
+
+.app-shell[data-chat-width="full"] .chat-transcript-content {
+  max-width: 100%;
+}
+
+.app-shell[data-chat-width="full"] [data-message-shell="assistant"][data-layout="bubble"] {
+  max-width: 100%;
+}
+
+.app-shell[data-chat-width="full"] [data-message-shell="user"] {
+  max-width: 88.9%;
+}
+
 .sidebar-shell[data-state="closed"] {
   width: var(--sidebar-rail-width);
 }
@@ -2216,6 +2242,14 @@ body.sidebar-resizing * {
 .trace-list-row-cv {
   content-visibility: auto;
   contain-intrinsic-size: auto 56px;
+}
+
+/* Narrow viewports stack Trace list rows (no fixed 56px height), so the
+   desktop intrinsic-size estimate would collapse overflow and scroll. */
+@media (max-width: 767px) {
+  .trace-list-row-cv {
+    content-visibility: visible;
+  }
 }
 
 /* ============================================================================

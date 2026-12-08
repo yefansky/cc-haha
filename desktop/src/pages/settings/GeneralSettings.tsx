@@ -517,7 +517,7 @@ export function GeneralSettings() {
 
   const uiZoomSection = (
     <div className="mt-8">
-      <div className="mb-3 flex items-end justify-between gap-3">
+      <div className="mb-3 flex flex-col items-stretch gap-2 sm:flex-row sm:items-end sm:justify-between sm:gap-3">
         <div className="min-w-0">
           <h2 className="text-[16.5px] font-semibold leading-tight text-[var(--color-text-primary)] mb-1" style={{ fontFamily: 'var(--font-headline)' }}>{t('settings.general.uiZoom')}</h2>
           <p className="text-sm text-[var(--color-text-tertiary)]">{t('settings.general.uiZoomDescription')}</p>
@@ -922,7 +922,7 @@ export function GeneralSettings() {
             </div>
           </label>
           {desktopNotificationsEnabled && (
-            <div className="mt-3 flex items-center justify-between gap-3 border-t border-[var(--color-border-separator)] pt-3">
+            <div className="mt-3 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3 border-t border-[var(--color-border-separator)] pt-3">
               <div className="min-w-0 text-xs text-[var(--color-text-tertiary)]">
                 {t('settings.general.notificationsStatus')}: {notificationStatusLabel[notificationPermission]}
               </div>
@@ -1042,7 +1042,7 @@ export function GeneralSettings() {
           )}
 
           <div className="mt-4">
-            <div className="mb-2 flex items-center justify-between gap-3">
+            <div className="mb-2 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
               <label htmlFor="network-timeout-seconds" className="text-sm font-medium text-[var(--color-text-primary)]">
                 {t('settings.general.networkTimeout')}
               </label>
@@ -1114,7 +1114,7 @@ export function GeneralSettings() {
             </p>
           </div>
 
-          <div className="mt-4 flex items-center justify-between gap-3">
+          <div className="mt-4 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
             <p className="min-w-0 text-[11px] leading-4 text-[var(--color-text-tertiary)]">
               {t('settings.general.networkScopeHint')}
             </p>
@@ -1165,12 +1165,12 @@ export function GeneralSettings() {
         <h2 className="text-[16.5px] font-semibold leading-tight text-[var(--color-text-primary)] mb-1" style={{ fontFamily: 'var(--font-headline)' }}>{t('settings.general.webSearchTitle')}</h2>
         <p className="text-sm text-[var(--color-text-tertiary)] mb-3">{t('settings.general.webSearchDescription')}</p>
         <Card radius="xl" surface="low" padding="none" className="px-4 py-4">
-          <div className="grid grid-cols-5 gap-1.5 mb-4">
+          <div className="flex flex-wrap gap-1.5 mb-4">
             {WEB_SEARCH_MODES.map(({ value, label }) => (
               <button
                 key={value}
                 onClick={() => setWebSearchDraft({ ...webSearchDraft, mode: value })}
-                className={`h-9 px-2 text-xs font-semibold rounded-[var(--radius-lg)] border transition-all truncate ${
+                className={`h-9 shrink-0 whitespace-nowrap px-3 text-xs font-semibold rounded-[var(--radius-lg)] border transition-all ${
                   (webSearchDraft.mode ?? 'auto') === value
                     ? 'bg-[var(--color-brand)] text-[var(--color-on-primary)] border-[var(--color-brand)]'
                     : 'border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]'
@@ -1196,7 +1196,7 @@ export function GeneralSettings() {
                 })
               }
             />
-            <div className="-mt-1 flex items-center justify-between gap-3 text-xs text-[var(--color-text-tertiary)]">
+            <div className="-mt-1 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3 text-xs text-[var(--color-text-tertiary)]">
               <span>{t('settings.general.webSearchTavilyFreeHint')}</span>
               <a
                 href="https://app.tavily.com/home"
@@ -1222,7 +1222,7 @@ export function GeneralSettings() {
                 })
               }
             />
-            <div className="-mt-1 flex items-center justify-between gap-3 text-xs text-[var(--color-text-tertiary)]">
+            <div className="-mt-1 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3 text-xs text-[var(--color-text-tertiary)]">
               <span>{t('settings.general.webSearchBraveFreeHint')}</span>
               <a
                 href="https://api-dashboard.search.brave.com/app/keys"

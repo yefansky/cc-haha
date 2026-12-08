@@ -3498,7 +3498,8 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
       >
         <div
           ref={scrollContentRef}
-          className={compact ? 'mx-auto max-w-full' : 'mx-auto max-w-[900px]'}
+          data-chat-transcript-content="true"
+          className={compact ? 'mx-auto max-w-full' : 'chat-transcript-content mx-auto w-full max-w-[900px]'}
           // The virtualizer owns the spacer heights. Letting the browser choose
           // an anchor inside this subtree makes its automatic correction race
           // against ResizeObserver measurement updates while reading history.
@@ -3555,7 +3556,7 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
           )}
 
           {!isLoadingTurnChangeCards && visibleTurnChangeCards.length === 0 && turnChangeLoadError && (
-            <div className="mx-auto mb-5 w-full max-w-[900px] rounded-[var(--radius-lg)] border border-[var(--color-error)] bg-[var(--color-error-container)] px-4 py-3 text-xs text-[var(--color-on-error-container)]">
+            <div data-chat-transcript-content="true" className="chat-transcript-content mx-auto mb-5 w-full max-w-[900px] rounded-[var(--radius-lg)] border border-[var(--color-error)] bg-[var(--color-error-container)] px-4 py-3 text-xs text-[var(--color-on-error-container)]">
               {turnChangeLoadError}
             </div>
           )}

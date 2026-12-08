@@ -53,6 +53,7 @@ Write-Host 'Configure DeepSeek in Settings > Providers > Add Provider, then sele
 
 Push-Location (Join-Path $repoRoot 'desktop')
 try {
+  Write-Host 'Checking whether the source desktop is already running...' -ForegroundColor Cyan
   # `electron:dev` leaves Vite running when its parent terminal is closed
   # unexpectedly.  Starting a second instance then fails with "Port 1420 is
   # already in use".  Match the full laboratory path before touching a
@@ -81,6 +82,7 @@ try {
     return
   }
 
+  Write-Host 'Preparing locked dependencies and checking the Electron runtime...' -ForegroundColor Cyan
   & (Join-Path $PSScriptRoot 'prepare-source-desktop.ps1') -RepoRoot $repoRoot -BunExe $bunExe
 
   # Stale Vite host: historically `node vite.js`, now `bun run ./scripts/electron-dev.ts`
@@ -174,6 +176,8 @@ try {
       throw 'Desktop sidecar build failed. See the output above for details.'
     }
   }
+  Write-Host 'Building the Electron development entry (not an installer package)...' -ForegroundColor Cyan
+  Write-Host 'Starting Vite and waiting for the desktop interface...' -ForegroundColor Cyan
   & $bunExe run electron:dev
   if ($LASTEXITCODE -ne 0) {
     throw "Source desktop startup failed (exit $LASTEXITCODE). See the output above for details."

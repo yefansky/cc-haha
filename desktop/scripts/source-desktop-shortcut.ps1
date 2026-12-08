@@ -49,7 +49,9 @@ try {
   $shortcut.WorkingDirectory = $repoRoot
   $shortcut.IconLocation = "$iconPath,0"
   $shortcut.Description = 'Launch Claude Code Haha from this source checkout'
-  $shortcut.WindowStyle = 7
+  # Keep the startup console visible so dependency/build progress and failures
+  # are not mistaken for a dead shortcut.
+  $shortcut.WindowStyle = 1
   $shortcut.Save()
 
   $legacyShortcutPath = Join-Path $DesktopDirectory 'cc-haha.bat.lnk'

@@ -1276,6 +1276,267 @@ describe('chatStore history mapping', () => {
     expect(session.messages).toContainEqual(expect.objectContaining({ type: 'error', code: 'INVALID_MODEL' }))
   })
 
+  it('retries stale history when a partial live user message already exists', async () => {
+    vi.useFakeTimers()
+    let resolveFirstHistory!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
+    const partialHistory: { messages: MessageEntry[]; taskNotifications: [] } = {
+      messages: [
+        { id: 'persisted-user', type: 'user', timestamp: '2026-09-23T07:00:00.000Z', content: 'earlier question' },
+        { id: 'persisted-assistant', type: 'assistant', timestamp: '2026-09-23T07:01:00.000Z', content: [{ type: 'text', text: 'earlier answer' }] },
+      ],
+      taskNotifications: [] as [],
+    }
+    const restoredHistory: { messages: MessageEntry[]; taskNotifications: [] } = {
+      messages: [
+        ...partialHistory.messages,
+        { id: 'live-user', type: 'user', timestamp: '2026-09-23T07:02:00.000Z', content: 'new live question' },
+        {
+          id: 'assistant-tool-call', type: 'assistant', timestamp: '2026-09-23T07:02:01.000Z',
+          content: [{ type: 'tool_use', name: 'Read', id: 'history-tool', input: { file_path: '/workspace/notes.md' } }],
+        },
+        {
+          id: 'tool-output', type: 'user', timestamp: '2026-09-23T07:02:02.000Z',
+          content: [{ type: 'tool_result', tool_use_id: 'history-tool', content: 'restored tool output', is_error: false }],
+        },
+      ],
+      taskNotifications: [] as [],
+    }
+    vi.mocked(sessionsApi.getMessages)
+      .mockReturnValueOnce(new Promise((resolve) => { resolveFirstHistory = resolve }))
+      .mockResolvedValueOnce(restoredHistory)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [] }) } })
+
+    const load = useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'user_message_replay',
+      content: 'new live question',
+      messageUuid: 'live-user',
+    })
+    resolveFirstHistory(partialHistory)
+    await load
+    await vi.advanceTimersByTimeAsync(200)
+
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(sessionsApi.getMessages).toHaveBeenCalledTimes(2)
+    expect(session.historyStatus).toBe('ready')
+    expect(session.messages).toHaveLength(5)
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'user_text', content: 'earlier question' }))
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'assistant_text', content: 'earlier answer' }))
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'user_text', content: 'new live question' }))
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'tool_use', toolUseId: 'history-tool', toolName: 'Read' }))
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'tool_result', toolUseId: 'history-tool', content: 'restored tool output' }))
+  })
+
+  it('keeps a live message that is newer than the retried history snapshot', async () => {
+    vi.useFakeTimers()
+    let resolveFirstHistory!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
+    const history: { messages: MessageEntry[]; taskNotifications: [] } = {
+      messages: [
+        { id: 'persisted-user', type: 'user', timestamp: '2026-09-23T07:00:00.000Z', content: 'earlier question' },
+      ],
+      taskNotifications: [] as [],
+    }
+    vi.mocked(sessionsApi.getMessages)
+      .mockReturnValueOnce(new Promise((resolve) => { resolveFirstHistory = resolve }))
+      .mockResolvedValueOnce(history)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [] }) } })
+
+    const load = useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'user_message_replay',
+      content: 'new live question',
+      messageUuid: 'live-user',
+    })
+    resolveFirstHistory(history)
+    await load
+    await vi.advanceTimersByTimeAsync(200)
+
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(sessionsApi.getMessages).toHaveBeenCalledTimes(2)
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'user_text', content: 'earlier question' }))
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'user_text', content: 'new live question' }))
+  })
+
+  it('hydrates the full transcript when live tool results arrive before the first history response', async () => {
+    let resolveHistory!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
+    const history: { messages: MessageEntry[]; taskNotifications: [] } = {
+      messages: Array.from({ length: 330 }, (_, index) => ({
+        id: `persisted-${index}`,
+        type: index % 2 === 0 ? 'user' : 'assistant',
+        timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+        content: index % 2 === 0
+          ? `persisted user ${index}`
+          : [{ type: 'text', text: `persisted assistant ${index}` }],
+      })),
+      taskNotifications: [] as [],
+    }
+    vi.mocked(sessionsApi.getMessages).mockReturnValueOnce(
+      new Promise((resolve) => { resolveHistory = resolve }),
+    )
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [] }) } })
+
+    const loadPromise = useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    for (let index = 0; index < 6; index += 1) {
+      useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+        type: 'tool_result',
+        toolUseId: `live-tool-${index}`,
+        content: `live tool output ${index}`,
+        isError: false,
+      })
+    }
+    resolveHistory(history)
+    await loadPromise
+
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(session.historyStatus).toBe('ready')
+    expect(session.messages.filter((message) => message.type === 'tool_result')).toHaveLength(6)
+    expect(session.messages).toHaveLength(336)
+  })
+
+  it('keeps the live-base merge for ready history refreshes and preserves new live tool output', async () => {
+    const liveMessages = [
+      { id: 'live-user', type: 'user_text', content: 'known user turn', timestamp: 1 },
+      { id: 'live-assistant', type: 'assistant_text', content: 'known assistant turn', timestamp: 2 },
+      { id: 'live-tool-output', type: 'tool_result', toolUseId: 'tool-live', content: 'new live output', isError: false, timestamp: 3 },
+    ] as UIMessage[]
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 'older-user', type: 'user', timestamp: '2026-01-01T00:00:00.000Z', content: 'older turn' },
+        { id: 'persisted-user', type: 'user', timestamp: '2026-01-01T00:00:01.000Z', content: 'known user turn' },
+        { id: 'persisted-assistant', type: 'assistant', timestamp: '2026-01-01T00:00:02.000Z', content: [{ type: 'text', text: 'known assistant turn' }] },
+      ],
+    })
+    useChatStore.setState({
+      sessions: {
+        [TEST_SESSION_ID]: makeSession({ historyStatus: 'ready', messages: liveMessages }),
+      },
+    })
+
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(session.messages).toHaveLength(3)
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'tool_result', content: 'new live output' }))
+    expect(session.messages).not.toContainEqual(expect.objectContaining({ type: 'user_text', content: 'older turn' }))
+  })
+
+  it('does not mark a history snapshot ready when it is shorter than the session index', async () => {
+    vi.useFakeTimers()
+    sessionStoreSnapshot.sessions = [{
+      id: TEST_SESSION_ID,
+      title: 'session',
+      createdAt: '',
+      modifiedAt: '',
+      messageCount: 3,
+      projectPath: '',
+      workDir: null,
+      workDirExists: true,
+    }]
+    const partialHistory: { messages: MessageEntry[]; taskNotifications: [] } = {
+      messages: [
+        { id: 'one', type: 'user', timestamp: '2026-01-01T00:00:00.000Z', content: 'one' },
+        { id: 'two', type: 'assistant', timestamp: '2026-01-01T00:00:01.000Z', content: [{ type: 'text', text: 'two' }] },
+      ],
+      taskNotifications: [] as [],
+    }
+    const completeHistory: { messages: MessageEntry[]; taskNotifications: [] } = {
+      messages: [
+        ...partialHistory.messages,
+        { id: 'three', type: 'user', timestamp: '2026-01-01T00:00:02.000Z', content: 'three' },
+      ],
+      taskNotifications: [] as [],
+    }
+    vi.mocked(sessionsApi.getMessages)
+      .mockResolvedValueOnce(partialHistory)
+      .mockResolvedValueOnce(completeHistory)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [] }) } })
+
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.historyStatus).toBe('error')
+    await vi.advanceTimersByTimeAsync(200)
+
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(sessionsApi.getMessages).toHaveBeenCalledTimes(2)
+    expect(session.historyStatus).toBe('ready')
+    expect(session.messages).toHaveLength(3)
+  })
+
+  it('queues forced transcript hydration behind an in-flight live-base refresh', async () => {
+    let resolveRefresh!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
+    vi.mocked(sessionsApi.getMessages)
+      .mockReturnValueOnce(new Promise((resolve) => { resolveRefresh = resolve }))
+      .mockResolvedValueOnce({
+        messages: [
+          { id: 'older', type: 'user', timestamp: '2026-01-01T00:00:00.000Z', content: 'older history' },
+          { id: 'known', type: 'user', timestamp: '2026-01-01T00:00:01.000Z', content: 'known live message' },
+        ],
+        taskNotifications: [],
+      })
+    useChatStore.setState({ sessions: {
+      [TEST_SESSION_ID]: makeSession({
+        historyStatus: 'ready',
+        messages: [{ id: 'known', type: 'user_text', content: 'known live message', timestamp: 1 }],
+      }),
+    } })
+
+    const refresh = useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    const hydration = useChatStore.getState().loadHistory(TEST_SESSION_ID, { forceTranscriptBase: true })
+    resolveRefresh({
+      messages: [{ id: 'known', type: 'user', timestamp: '2026-01-01T00:00:01.000Z', content: 'known live message' }],
+      taskNotifications: [],
+    })
+    await Promise.all([refresh, hydration])
+
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(sessionsApi.getMessages).toHaveBeenCalledTimes(2)
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'user_text', content: 'older history' }))
+    expect(session.messages).toContainEqual(expect.objectContaining({ type: 'user_text', content: 'known live message' }))
+  })
+
+  it('keeps an unmatched live tool event in timestamp order among restored transcript items', async () => {
+    vi.useFakeTimers()
+    const now = Date.now()
+    let resolveFirstHistory!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
+    const staleHistory = { messages: [], taskNotifications: [] as [] }
+    const retriedHistory: { messages: MessageEntry[]; taskNotifications: [] } = {
+      messages: [
+        { id: 'before', type: 'user', timestamp: new Date(now - 1_000).toISOString(), content: 'before live event' },
+        { id: 'after', type: 'assistant', timestamp: new Date(now + 1_000).toISOString(), content: [{ type: 'text', text: 'after live event' }] },
+      ],
+      taskNotifications: [] as [],
+    }
+    vi.mocked(sessionsApi.getMessages)
+      .mockReturnValueOnce(new Promise((resolve) => { resolveFirstHistory = resolve }))
+      .mockResolvedValueOnce(retriedHistory)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [] }) } })
+
+    const load = useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'user_message_replay',
+      content: 'live user event',
+      messageUuid: 'live-user-ordering',
+    })
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'tool_result',
+      toolUseId: 'live-tool',
+      content: 'live result omitted from transcript snapshot',
+      isError: false,
+    })
+    resolveFirstHistory(staleHistory)
+    await load
+    await vi.advanceTimersByTimeAsync(200)
+
+    const messages = useChatStore.getState().sessions[TEST_SESSION_ID]!.messages
+    expect(messages.map((message) => message.type === 'user_text' || message.type === 'assistant_text'
+      ? message.content
+      : message.type === 'tool_result' ? message.content : message.type)).toEqual([
+      'before live event',
+      'live user event',
+      'live result omitted from transcript snapshot',
+      'after live event',
+    ])
+  })
+
   it('restores completed /goal state from transcript history after app restart', async () => {
     vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
       messages: [

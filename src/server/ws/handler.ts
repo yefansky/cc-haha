@@ -33,7 +33,6 @@ import {
   projectUserDecisions,
   selectUserDecisionDeliveryCapability,
   type SessionUserDecisionSnapshot,
-  type UserDecisionReadEntry,
 } from '../services/userDecisionReadModel.js'
 import {
   UserDecisionDeliveryCoordinator,

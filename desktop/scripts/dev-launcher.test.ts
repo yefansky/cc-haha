@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  createElectronDevSupervisor,
+  waitForElectronDevLifecycle,
   createElectronDevEnv,
   DEFAULT_RENDERER_URL,
   isSidecarBuildStale,
@@ -27,6 +29,49 @@ function createDesktopRootFixture(withExecutables = true) {
 }
 
 describe('desktop dev launcher environment', () => {
+  it('keeps a restart lifecycle signal available until the replacement window is ready', async () => {
+    const supervisor = createElectronDevSupervisor()
+    try {
+      const baseUrl = await supervisor.listen()
+      const rejected = await fetch(`${baseUrl}/restart`, { method: 'POST' })
+      expect(rejected.status).toBe(401)
+
+      const headers = { authorization: `Bearer ${supervisor.token}` }
+      const restartResponse = await fetch(`${baseUrl}/restart`, { method: 'POST', headers })
+      expect(restartResponse.status).toBe(204)
+      const restart = await supervisor.waitForEvent('restart', 0)
+
+      const readyResponse = await fetch(`${baseUrl}/ready`, { method: 'POST', headers })
+      expect(readyResponse.status).toBe(204)
+      await expect(supervisor.waitForEvent('ready', restart.sequence)).resolves.toMatchObject({
+        event: 'ready',
+        sequence: restart.sequence + 1,
+      })
+    } finally {
+      await supervisor.close()
+    }
+  })
+
+  it('keeps the development lifecycle alive through replacement startup and closes after quit', async () => {
+    const supervisor = createElectronDevSupervisor()
+    try {
+      const baseUrl = await supervisor.listen()
+      const headers = { authorization: `Bearer ${supervisor.token}` }
+      const readyCallbacks: number[] = []
+      await fetch(`${baseUrl}/restart`, { method: 'POST', headers })
+      const lifecycle = waitForElectronDevLifecycle(supervisor, 0, () => {
+        readyCallbacks.push(readyCallbacks.length + 1)
+      })
+      await fetch(`${baseUrl}/ready`, { method: 'POST', headers })
+      await fetch(`${baseUrl}/quit`, { method: 'POST', headers })
+
+      await expect(lifecycle).resolves.toBe(true)
+      expect(readyCallbacks).toEqual([1])
+    } finally {
+      await supervisor.close()
+    }
+  })
+
   it('uses 127.0.0.1 and bypasses proxies for local renderer startup', () => {
     const env = createElectronDevEnv({
       HTTPS_PROXY: 'http://proxy.example',
