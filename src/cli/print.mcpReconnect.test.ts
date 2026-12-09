@@ -455,5 +455,17 @@ test('dynamic server tools disappear on disable and return after re-enable in th
     expect(getState().mcp.clients.find(c => c.name === 'test-server')?.type).toBe('connected')
     await send('after-reconcile', { subtype: 'get_context_usage', estimateOnly: true })
     expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(true)
+    resolveReconnect = undefined
+    const clear = send('clear-auth', { subtype: 'mcp_clear_auth', serverName: 'test-server' })
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    const refreshed = connectedClient()
+    resolveReconnect!(reconnectResult(refreshed, true))
+    await clear
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(refreshed)
+    await send('reconcile-after-auth', { subtype: 'mcp_set_servers', servers: { 'test-server': { type: 'sse', url: 'https://example.com/mcp' } } })
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(refreshed)
+    await send('context-after-auth', { subtype: 'get_context_usage', estimateOnly: true })
+    expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(true)
   } finally { input.done() }
 }, 15000)

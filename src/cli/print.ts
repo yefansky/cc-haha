@@ -3751,41 +3751,43 @@ function runHeadlessStreaming(
             const result = await reconnectMcpServerImpl(serverName, config)
             if (isMcpServerDisabled(serverName)) {
               setAppState(prev => {
-                const disabled = disableStaleMcpReconnect(serverName, config, result.client, prev.mcp, dynamicMcpState)
+                const disabled = disableStaleMcpReconnect(
+                  serverName, config, result.client, prev.mcp, dynamicMcpState,
+                )
                 dynamicMcpState = disabled.dynamic
                 return { ...prev, mcp: disabled.mcp }
               })
-              sendControlResponseSuccess(message, {})
             } else {
-            const prefix = getMcpPrefix(serverName)
-            setAppState(prev => ({
-              ...prev,
-              mcp: {
-                ...prev.mcp,
-                clients: prev.mcp.clients.map(c =>
-                  c.name === serverName ? result.client : c,
-                ),
-                tools: [
-                  ...reject(prev.mcp.tools, t => t.name?.startsWith(prefix)),
-                  ...result.tools,
-                ],
-                commands: [
-                  ...reject(prev.mcp.commands, c =>
-                    commandBelongsToServer(c, serverName),
+              const prefix = getMcpPrefix(serverName)
+              setAppState(prev => ({
+                ...prev,
+                mcp: {
+                  ...prev.mcp,
+                  clients: prev.mcp.clients.map(c =>
+                    c.name === serverName ? result.client : c,
                   ),
-                  ...result.commands,
-                ],
-                resources:
-                  result.resources && result.resources.length > 0
-                    ? {
-                        ...prev.mcp.resources,
-                        [serverName]: result.resources,
-                      }
+                  tools: [
+                    ...reject(prev.mcp.tools, t => t.name?.startsWith(prefix)),
+                    ...result.tools,
+                  ],
+                  commands: [
+                    ...reject(prev.mcp.commands, c => commandBelongsToServer(c, serverName)),
+                    ...result.commands,
+                  ],
+                  resources: result.resources && result.resources.length > 0
+                    ? { ...prev.mcp.resources, [serverName]: result.resources }
                     : omit(prev.mcp.resources, serverName),
-              },
-            }))
-            sendControlResponseSuccess(message, {})
+                },
+              }))
+              if (dynamicMcpState.clients.some(c => c.name === serverName)) {
+                dynamicMcpState = {
+                  ...dynamicMcpState,
+                  clients: dynamicMcpState.clients.map(c => c.name === serverName ? result.client : c),
+                  tools: [...dynamicMcpState.tools.filter(t => !t.name?.startsWith(prefix)), ...result.tools],
+                }
+              }
             }
+            sendControlResponseSuccess(message, {})
           }
         } else if (message.request.subtype === 'apply_flag_settings') {
           // Snapshot the current model before applying — we need to detect
