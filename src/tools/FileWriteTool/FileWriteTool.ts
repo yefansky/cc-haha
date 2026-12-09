@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { dirname, sep } from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
 import { z } from 'zod/v4'
@@ -205,6 +206,17 @@ export const FileWriteTool = buildTool({
       }
     }
 
+    if (readTimestamp.pdfSha256) {
+      try {
+        const current = await fs.readFileBytes(fullFilePath)
+        if (createHash('sha256').update(current).digest('hex') !== readTimestamp.pdfSha256) {
+          return { result: false, message: 'File has been modified since read. Read it again before writing.', errorCode: 3 }
+        }
+      } catch {
+        return { result: false, message: 'Unable to verify file since read. Read it again before writing.', errorCode: 3 }
+      }
+    }
+
     // Reuse mtime from the stat above — avoids a redundant statSync via
     // getFileModificationTime. The readTimestamp guard above ensures this
     // block is always reached when the file exists.
@@ -279,6 +291,12 @@ export const FileWriteTool = buildTool({
     if (meta !== null) {
       const lastWriteTime = getFileModificationTime(fullFilePath)
       const lastRead = readFileState.get(fullFilePath)
+      if (lastRead?.pdfSha256) {
+        const current = getFsImplementation().readFileBytesSync(fullFilePath)
+        if (createHash('sha256').update(current).digest('hex') !== lastRead.pdfSha256) {
+          throw new Error(FILE_UNEXPECTEDLY_MODIFIED_ERROR)
+        }
+      }
       if (!lastRead || lastWriteTime > lastRead.timestamp) {
         // Timestamp indicates modification, but on Windows timestamps can change
         // without content changes (cloud sync, antivirus, etc.). For full reads,

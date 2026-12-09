@@ -6,6 +6,8 @@ export type FileState = {
   timestamp: number
   offset: number | undefined
   limit: number | undefined
+  // Hash of the PDF bytes actually returned to the model, when applicable.
+  pdfSha256?: string
   // True when this entry was populated by auto-injection (e.g. CLAUDE.md) and
   // the injected content did not match disk (stripped HTML comments, stripped
   // frontmatter, truncated MEMORY.md). The model has only seen a partial view;
@@ -34,7 +36,7 @@ export class FileStateCache {
     this.cache = new LRUCache<string, FileState>({
       max: maxEntries,
       maxSize: maxSizeBytes,
-      sizeCalculation: value => Math.max(1, Buffer.byteLength(value.content)),
+      sizeCalculation: value => Math.max(1, Buffer.byteLength(value.content) + (value.pdfSha256 ? Buffer.byteLength(value.pdfSha256) : 0)),
     })
   }
 

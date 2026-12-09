@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Base64ImageSource } from '@anthropic-ai/sdk/resources/index.mjs'
 import { readdir, readFile as readFileAsync } from 'fs/promises'
 import * as path from 'path'
@@ -1015,6 +1016,7 @@ async function callInner(
     // Page-range reads above deliberately do not authorize full replacement.
     readFileState.set(fullFilePath, {
       content: '',
+      pdfSha256: createHash('sha256').update(Buffer.from(pdfData.file.base64, 'base64')).digest('hex'),
       timestamp: Math.floor(stats.mtimeMs),
       offset: 1,
       limit: undefined,
