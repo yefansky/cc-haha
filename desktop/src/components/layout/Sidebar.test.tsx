@@ -1362,6 +1362,16 @@ describe('Sidebar', () => {
       .toEqual(['recent-user-input', 'assistant-active'])
   })
 
+  it('orders sessions without user input by creation time even after assistant activity', () => {
+    useSessionStore.setState({ sessions: [
+      { ...makeSession('older', 'Older', '/workspace/project', '2026-05-01T00:00:00.000Z'), modifiedAt: '2026-05-04T00:00:00.000Z', messageCount: 0 },
+      { ...makeSession('newer', 'Newer', '/workspace/project', '2026-05-02T00:00:00.000Z'), messageCount: 0 },
+    ] })
+    render(<Sidebar />)
+    expect([...document.querySelectorAll('[data-sidebar-session-id]')].map(row => row.getAttribute('data-sidebar-session-id')))
+      .toEqual(['newer', 'older'])
+  })
+
   it('moves a pinned session into the pinned section and persists the toggle', async () => {
     useSessionStore.setState({
       sessions: [
@@ -1375,6 +1385,7 @@ describe('Sidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pin session' }))
 
     expect(within(screen.getByTestId('sidebar-pinned-sessions')).getByRole('button', { name: /Session to pin/ })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Session to pin/ })).toHaveLength(1)
     await waitFor(() => {
       expect(desktopUiPreferencesApiMock.updateSidebarPreferences).toHaveBeenCalledWith(expect.objectContaining({
         pinnedSessions: ['session-to-pin'],
