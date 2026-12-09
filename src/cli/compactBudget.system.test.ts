@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, rm } from 'fs/promises'
+import { mkdir, mkdtemp } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
