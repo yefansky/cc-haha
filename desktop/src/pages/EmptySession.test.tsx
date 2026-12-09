@@ -573,6 +573,7 @@ describe('EmptySession', () => {
       content: 'draft question',
     })
     expect(mocks.wsSend).toHaveBeenCalledWith('draft-session', {
+      messageUuid: expect.any(String),
       type: 'user_message',
       content: 'draft question',
       attachments: [],
@@ -610,6 +611,7 @@ describe('EmptySession', () => {
         'draft-session',
         {
           type: 'set_runtime_config',
+          requestId: expect.any(String),
           providerId: 'provider-explicit',
           modelId: 'model-explicit',
         },
@@ -667,11 +669,27 @@ describe('EmptySession', () => {
       providerId: 'provider-minimax',
       modelId: 'MiniMax-M3[1m]',
     })
+    const pending = useChatStore.getState().sessions['draft-session']!.pendingRuntimeConfig!
+    expect(pending.requestId).toEqual(expect.any(String))
+    expect(useChatStore.getState().sessions['draft-session']!.queuedUserMessages).toHaveLength(1)
+    expect(mocks.wsSend.mock.calls.some(call => call[1]?.type === 'user_message')).toBe(false)
+
+    act(() => useChatStore.getState().handleServerMessage('draft-session', {
+      type: 'runtime_config_applied', requestId: 'wrong-request-id', ...pending.selection,
+    }))
+    expect(useChatStore.getState().sessions['draft-session']!.queuedUserMessages).toHaveLength(1)
+    expect(mocks.wsSend.mock.calls.some(call => call[1]?.type === 'user_message')).toBe(false)
+
+    act(() => useChatStore.getState().handleServerMessage('draft-session', {
+      type: 'runtime_config_applied', requestId: pending.requestId, ...pending.selection,
+    }))
+    expect(useChatStore.getState().sessions['draft-session']!.queuedUserMessages).toHaveLength(0)
     expect(mocks.wsSend.mock.calls.slice(0, 3)).toEqual([
       [
         'draft-session',
         {
           type: 'set_runtime_config',
+          requestId: pending.requestId,
           providerId: 'provider-minimax',
           modelId: 'MiniMax-M3[1m]',
         },
@@ -680,12 +698,14 @@ describe('EmptySession', () => {
       [
         'draft-session',
         {
+          messageUuid: expect.any(String),
           type: 'user_message',
           content: 'draft question',
           attachments: [],
         },
       ],
     ])
+    expect(mocks.wsSend.mock.calls.filter(call => call[1]?.type === 'user_message')).toHaveLength(1)
   })
 
   it('opens provider settings instead of creating a session when no model authentication exists', async () => {
@@ -748,6 +768,7 @@ describe('EmptySession', () => {
       expect(mocks.createSession).toHaveBeenCalledWith({ permissionMode: 'default' })
     })
     expect(mocks.wsSend).toHaveBeenCalledWith('draft-session', {
+      messageUuid: expect.any(String),
       type: 'user_message',
       content: 'check these files',
       attachments: [
@@ -798,6 +819,7 @@ describe('EmptySession', () => {
       expect(mocks.createSession).toHaveBeenCalledWith({ permissionMode: 'default' })
     })
     expect(mocks.wsSend).toHaveBeenCalledWith('draft-session', {
+      messageUuid: expect.any(String),
       type: 'user_message',
       content: 'use this context',
       attachments: [
@@ -855,6 +877,7 @@ describe('EmptySession', () => {
       expect(mocks.createSession).toHaveBeenCalledWith({ permissionMode: 'default' })
     })
     expect(mocks.wsSend).toHaveBeenCalledWith('draft-session', {
+      messageUuid: expect.any(String),
       type: 'user_message',
       content: 'use this context',
       attachments: [
