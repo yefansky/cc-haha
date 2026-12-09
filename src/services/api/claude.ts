@@ -2531,7 +2531,7 @@ async function* queryModel(
               options.model,
             );
             if (refusalMessage) {
-              for (const committedMessage of assistantCommitBuffer.flush()) {
+              for (const committedMessage of assistantCommitBuffer.flushWithoutToolUse()) {
                 yield committedMessage;
               }
               yield refusalMessage;
@@ -2678,6 +2678,13 @@ async function* queryModel(
             "unknown") as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         });
         throw new Error("Stream ended without receiving any events");
+      }
+
+      // A completed local block is only executable when the provider explicitly
+      // finishes with tool_use. A bare message_stop or an end_turn/refusal is
+      // not authorization to execute a pending local side effect.
+      if (assistantCommitBuffer.hasPendingToolUse() && stopReason !== "tool_use") {
+        throw new Error("Provider stream ended without a valid tool-use completion");
       }
 
       // No tool boundary was crossed, so completed thinking/text blocks were
@@ -3169,7 +3176,7 @@ async function* queryModel(
           return;
         }
 
-        yield* assistantCommitBuffer.flush();
+        yield* assistantCommitBuffer.flushWithoutToolUse();
         yield getAssistantMessageFromError(error, errorModel, {
           messages,
           messagesForAPI,
@@ -3228,7 +3235,7 @@ async function* queryModel(
         return;
       }
 
-      yield* assistantCommitBuffer.flush();
+      yield* assistantCommitBuffer.flushWithoutToolUse();
       yield getAssistantMessageFromError(error, errorModel, {
         messages,
         messagesForAPI,
