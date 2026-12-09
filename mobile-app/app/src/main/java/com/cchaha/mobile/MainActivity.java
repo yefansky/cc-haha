@@ -33,6 +33,7 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity {
     private static final String ORIGIN = BuildConfig.GATEWAY_ORIGIN;
     private WebView web;
+    private AppUpdater updater;
     private CredentialStore vault;
     private ProgressBar progress;
     private TextView error;
@@ -87,6 +88,8 @@ public final class MainActivity extends Activity {
         web = new WebView(this);
         layout.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
+        updater = new AppUpdater(this);
+        web.postDelayed(() -> updater.check(false), 1500);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true); settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
@@ -179,10 +182,12 @@ public final class MainActivity extends Activity {
     private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "刷新页面");
+        menu.getMenu().add(0, 4, 0, "检查更新（" + BuildConfig.VERSION_NAME + "）");
+        menu.getMenu().add(0, 1, 1, "刷新页面");
         menu.getMenu().add(0, 2, 1, "退出并切换账号");
         menu.getMenu().add(0, 3, 2, "清除保存的账号密码");
         menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 4) updater.check(true);
             if (item.getItemId() == 1) web.reload();
             if (item.getItemId() == 2) new AlertDialog.Builder(this).setMessage("退出当前账号并清除本机保存的密码？")
                 .setNegativeButton("取消", null).setPositiveButton("退出", (d, w) -> {
@@ -197,6 +202,6 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
     @Override protected void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); web.onPause(); }
-    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
-    @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
+    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); if (updater != null) updater.onResume(); }
+    @Override protected void onDestroy() { if (updater != null) updater.close(); web.destroy(); super.onDestroy(); }
 }

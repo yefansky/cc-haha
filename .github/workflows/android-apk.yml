@@ -5,24 +5,18 @@ on:
     branches: [main]
     paths:
       - 'mobile-app/**'
-      - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: android-apk-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-release
+  cancel-in-progress: false
 
 jobs:
   apk:
     runs-on: ubuntu-latest
-    env:
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     defaults:
       run:
         working-directory: mobile-app
@@ -39,30 +33,26 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Install pinned SDK
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Restore release signing key
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
-        run: |
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-release.p12"
-          echo "ANDROID_KEYSTORE=$RUNNER_TEMP/android-release.p12" >> "$GITHUB_ENV"
-      - name: Build installable APK and lint
+      - name: Validate Android release routing
+        run: python3 -m unittest discover -s tests -v
+      - name: Build signed APK and lint
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            bash ./gradlew --no-daemon assembleRelease lint
-          else
-            bash ./gradlew --no-daemon assembleDebug lint
-          fi
-      - name: Prepare APK
-        run: |
-          mkdir -p dist
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            cp app/build/outputs/apk/release/app-release.apk dist/cc-haha-android.apk
-          else
-            cp app/build/outputs/apk/debug/app-debug.apk dist/cc-haha-android.apk
-          fi
-          cd dist
-          sha256sum cc-haha-android.apk > SHA256SUMS.txt
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo 'Release signing key is required'; exit 1; }
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-release.p12"
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/android-release.p12"
+          bash ./gradlew --no-daemon assembleRelease lint
+      - name: Publish Android Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_RELEASE_SHA: ${{ github.sha }}
+        run: python3 scripts/publish_release.py
       - uses: actions/upload-artifact@v4
         with:
           name: cc-haha-android-${{ github.run_number }}
