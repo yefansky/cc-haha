@@ -204,7 +204,7 @@ export type ServerMessage =
   | { type: 'message_complete'; usage: TokenUsage }
   /** `complete` marks a whole thinking block; without it `text` is a stream fragment. */
   | { type: 'thinking'; text: string; complete?: boolean }
-  | { type: 'status'; state: ChatState; verb?: string; attemptStart?: boolean }
+  | { type: 'status'; state: ChatState; verb?: string; attemptStart?: boolean; compactProgress?: CompactProgress }
   | {
       type: 'runtime_config_applied'
       requestId?: string
@@ -374,6 +374,8 @@ export type MemoryEventFile = {
   summary?: string
 }
 
+export type CompactProgress = { outputChars: number }
+
 export type GoalEventAction = 'created' | 'replaced' | 'status' | 'paused' | 'resumed' | 'completed' | 'cleared' | 'message'
 
 export type ActiveGoalState = {
@@ -421,6 +423,7 @@ export type UIMessage =
       type: 'compact_summary'
       title: string
       phase?: 'compacting' | 'complete'
+      outputChars?: number
       summary?: string
       trigger?: 'manual' | 'auto'
       preTokens?: number

@@ -155,6 +155,8 @@ export type CompactProgressEvent =
   | { type: 'compact_start' }
   | { type: 'compact_end' }
 
+export type SDKStatusDetail = { compactProgress?: { outputChars: number } }
+
 export type ToolUseContext = {
   options: {
     commands: Command[]
@@ -235,7 +237,7 @@ export type ToolUseContext = {
   pushApiMetricsEntry?: (ttftMs: number) => void
   setStreamMode?: (mode: SpinnerMode) => void
   onCompactProgress?: (event: CompactProgressEvent) => void
-  setSDKStatus?: (status: SDKStatus) => void
+  setSDKStatus?: (status: SDKStatus, detail?: SDKStatusDetail) => void
   openMessageSelector?: () => void
   updateFileHistoryState: (
     updater: (prev: FileHistoryState) => FileHistoryState,

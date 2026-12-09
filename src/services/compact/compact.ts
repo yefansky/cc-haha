@@ -1165,6 +1165,31 @@ export function createCompactCanUseTool(): CanUseToolFn {
   })
 }
 
+export function createCompactProgressReporter(
+  context: Pick<ToolUseContext, 'setResponseLength' | 'setSDKStatus'>,
+  now: () => number = Date.now,
+): (event: import('../../types/message.js').StreamEvent['event']) => void {
+  let outputChars = 0
+  let lastReportedAt = 0
+  return event => {
+    if (event.type === 'message_start') {
+      outputChars = 0
+      lastReportedAt = 0
+      context.setResponseLength?.(() => 0)
+      context.setSDKStatus?.('compacting', { compactProgress: { outputChars: 0 } })
+      return
+    }
+    if (event.type !== 'content_block_delta' || event.delta.type !== 'text_delta') return
+    const count = event.delta.text.length
+    outputChars += count
+    context.setResponseLength?.(length => length + count)
+    const time = now()
+    if (time - lastReportedAt < 1000) return
+    lastReportedAt = time
+    context.setSDKStatus?.('compacting', { compactProgress: { outputChars } })
+  }
+}
+
 async function streamCompactSummary({
   messages,
   summaryRequest,
@@ -1207,6 +1232,8 @@ async function streamCompactSummary({
       )
     : undefined
 
+  const reportProgress = createCompactProgressReporter(context)
+
   try {
     if (promptCacheSharingEnabled) {
       try {
@@ -1225,6 +1252,7 @@ async function streamCompactSummary({
           forkLabel: 'compact',
           maxTurns: 1,
           skipCacheWrite: true,
+          onStreamEvent: reportProgress,
           // Pass the compact context's abortController so user Esc aborts the
           // fork — same signal the streaming fallback uses at
           // `signal: context.abortController.signal` below.
@@ -1372,14 +1400,7 @@ async function streamCompactSummary({
           context.setStreamMode?.('responding')
         }
 
-        if (
-          event.type === 'stream_event' &&
-          event.event.type === 'content_block_delta' &&
-          event.event.delta.type === 'text_delta'
-        ) {
-          const charactersStreamed = event.event.delta.text.length
-          context.setResponseLength?.(length => length + charactersStreamed)
-        }
+        if (event.type === 'stream_event') reportProgress(event.event)
 
         if (event.type === 'assistant') {
           response = event
