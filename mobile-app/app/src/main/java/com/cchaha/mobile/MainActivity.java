@@ -1,0 +1,202 @@
+package com.cchaha.mobile;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.JsResult;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import org.json.JSONObject;
+
+/** A browser shell. All account, machine and H5 screens remain owned by the gateway. */
+public final class MainActivity extends Activity {
+    private static final String ORIGIN = BuildConfig.GATEWAY_ORIGIN;
+    private WebView web;
+    private CredentialStore vault;
+    private ProgressBar progress;
+    private TextView error;
+    private JSONObject pendingLogin;
+    private boolean switchingAccount;
+    private String helper;
+
+    static boolean trusted(Uri uri) {
+        Uri origin = Uri.parse(ORIGIN);
+        return origin.getScheme().equals(uri.getScheme()) && origin.getHost().equals(uri.getHost())
+            && origin.getPort() == uri.getPort();
+    }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        vault = new CredentialStore(this);
+        try (java.io.InputStream input = getAssets().open("login-helper.js")) {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+            helper = bytes.toString("UTF-8");
+        } catch (java.io.IOException e) { helper = ""; }
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setBackgroundColor(Color.rgb(255, 248, 236));
+        // Target 35 draws edge-to-edge; apply system/keyboard insets without resizing the H5 itself.
+        layout.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setGravity(Gravity.CENTER_VERTICAL); title.setText("cc-haha"); title.setTextSize(18); title.setTextColor(Color.rgb(64, 48, 38));
+        title.setPadding(dp(16), 0, 0, 0);
+        bar.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
+        Button home = new Button(this, null, android.R.attr.borderlessButtonStyle); home.setText("管理页"); home.setContentDescription("返回设备管理页");
+        home.setOnClickListener(v -> web.loadUrl(ORIGIN + "/gateway/devices"));
+        bar.addView(home, new LinearLayout.LayoutParams(dp(88), dp(48)));
+        Button more = new Button(this, null, android.R.attr.borderlessButtonStyle); more.setText("⋮"); more.setContentDescription("更多操作");
+        more.setOnClickListener(this::showMenu);
+        bar.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        layout.addView(bar);
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        layout.addView(progress, new LinearLayout.LayoutParams(-1, dp(2)));
+        error = new TextView(this); error.setPadding(dp(16), dp(12), dp(16), dp(12));
+        error.setText("连接失败，点击此处重试。也可从菜单返回管理页。");
+        error.setVisibility(View.GONE); error.setOnClickListener(v -> { error.setVisibility(View.GONE); web.reload(); });
+        layout.addView(error);
+        web = new WebView(this);
+        layout.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(layout);
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true); settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setSupportMultipleWindows(false); settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setUserAgentString(settings.getUserAgentString() + " CcHahaMobile/1");
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(web, "ccHahaVault", Collections.singleton(ORIGIN),
+                (view, message, sourceOrigin, mainFrame, reply) -> {
+                    if (!mainFrame || !trusted(sourceOrigin) || view.getUrl() == null || !trusted(Uri.parse(view.getUrl()))) return;
+                    try {
+                        JSONObject value = new JSONObject(message.getData());
+                        if ("logout".equals(value.optString("type"))) {
+                            vault.clear(); pendingLogin = null;
+                        } else if ("login".equals(value.optString("type"))
+                            && "/gateway/login".equals(Uri.parse(view.getUrl()).getPath())
+                            && !value.optString("username").isEmpty() && !value.optString("password").isEmpty()
+                            && value.optString("username").length() <= 256
+                            && value.optString("password").length() <= 4096) pendingLogin = value;
+                    } catch (Exception ignored) { /* Malformed page messages never reach storage. */ }
+                });
+        } else {
+            Toast.makeText(this, "更新系统 Android WebView 后可保存账号密码；当前仍可保持网桥登录。", Toast.LENGTH_LONG).show();
+        }
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onProgressChanged(WebView view, int value) {
+                progress.setProgress(value); progress.setVisibility(value == 100 ? View.GONE : View.VISIBLE);
+            }
+            @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this).setMessage(message)
+                    .setPositiveButton("确定", (d, w) -> result.confirm())
+                    .setNegativeButton("取消", (d, w) -> result.cancel())
+                    .setOnCancelListener(d -> result.cancel()).show();
+                return true;
+            }
+        });
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (trusted(uri)) return false;
+                if (request.isForMainFrame() && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
+                    catch (android.content.ActivityNotFoundException ignored) { Toast.makeText(MainActivity.this, "未找到外部浏览器", Toast.LENGTH_SHORT).show(); }
+                }
+                return true;
+            }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { error.setVisibility(View.GONE); }
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (!request.isForMainFrame()) return;
+                if (response.getStatusCode() == 401 && trusted(request.getUrl()) && !"/gateway/login".equals(request.getUrl().getPath())) {
+                    view.post(() -> view.loadUrl(ORIGIN + "/gateway/login"));
+                } else if (response.getStatusCode() >= 500) error.setVisibility(View.VISIBLE);
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError failure) {
+                if (request.isForMainFrame()) error.setVisibility(View.VISIBLE);
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                CookieManager.getInstance().flush();
+                Uri uri = Uri.parse(url);
+                if (!trusted(uri)) return;
+                String path = uri.getPath();
+                if (pendingLogin != null && ("/gateway/devices".equals(path) || "/gateway/change-password".equals(path) || path.startsWith("/device/"))) {
+                    try { vault.save(pendingLogin.getString("username"), pendingLogin.getString("password")); }
+                    catch (Exception ignored) { Toast.makeText(MainActivity.this, "账号保存失败，下次仍可手动登录。", Toast.LENGTH_LONG).show(); }
+                    pendingLogin = null;
+                }
+                view.evaluateJavascript(helper, null);
+                if (switchingAccount && "/gateway/devices".equals(path)) {
+                    switchingAccount = false;
+                    view.evaluateJavascript("(()=>{const f=document.querySelector('form[action=\"/gateway/logout\"]');if(f){f.submit();return true;}return false;})()", found -> {
+                        if (!"true".equals(found)) Toast.makeText(MainActivity.this, "请使用页面内的退出登录按钮", Toast.LENGTH_LONG).show();
+                    });
+                } else if (switchingAccount && "/gateway/login".equals(path)) { switchingAccount = false; }
+                if ("/gateway/login".equals(path)) {
+                    // Never resubmit silently after a failed login. Prefill only; server still owns expiry and revocation.
+                    JSONObject saved = vault.read();
+                    if (saved != null) view.evaluateJavascript("(()=>{const f=document.querySelector('form[action=\"/gateway/login\"]');if(!f)return;const c=" + saved.toString()
+                        + ";f.elements.username.value=c.username;f.elements.password.value=c.password;})()", null);
+                    pendingLogin = null;
+                }
+            }
+        });
+        // Always land at management. Gateway redirects anonymous/expired sessions to its existing login page.
+        if (state == null || web.restoreState(state) == null) web.loadUrl(ORIGIN + "/gateway/devices");
+    }
+
+    private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
+    private void showMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(0, 1, 0, "刷新页面");
+        menu.getMenu().add(0, 2, 1, "退出并切换账号");
+        menu.getMenu().add(0, 3, 2, "清除保存的账号密码");
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 1) web.reload();
+            if (item.getItemId() == 2) new AlertDialog.Builder(this).setMessage("退出当前账号并清除本机保存的密码？")
+                .setNegativeButton("取消", null).setPositiveButton("退出", (d, w) -> {
+                    vault.clear(); pendingLogin = null; switchingAccount = true;
+                    web.loadUrl(ORIGIN + "/gateway/devices");
+                }).show();
+            if (item.getItemId() == 3) { vault.clear(); Toast.makeText(this, "已清除保存的账号密码", Toast.LENGTH_SHORT).show(); }
+            return true;
+        });
+        menu.show();
+    }
+    @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+    @Override protected void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
+    @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); web.onPause(); }
+    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+    @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
+}

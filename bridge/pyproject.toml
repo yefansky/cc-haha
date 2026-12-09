@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cc-haha-remote-gateway"
+version = "0.1.0rc2"
+description = "Python-first cc-haha remote gateway and tunnel client"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp==3.14.3",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["cc_haha_gateway*", "cc_haha_tunnel*"]
