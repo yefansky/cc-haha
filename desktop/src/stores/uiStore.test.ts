@@ -449,4 +449,20 @@ describe('uiStore desktop layout persistence', () => {
     expect(useUIStore.getState().layoutStyle).toBe('classic')
     expect(useUIStore.getState().sessionSidebarPlacement).toBe('left')
   })
+
+  it.each([[null, 'wide'], ['0', 'standard'], ['1', 'wide'], ['invalid', 'wide']] as const)(
+    'restores the chat width from legacy or missing storage (%s)', async (stored, expected) => {
+      if (stored !== null) window.localStorage.setItem('cc-haha-chat-wide', stored)
+      const { useUIStore } = await import('./uiStore')
+      expect(useUIStore.getState().chatWidthMode).toBe(expected)
+    },
+  )
+
+  it.each(['standard', 'wide', 'full'] as const)('persists and restores chat width %s', async mode => {
+    const first = await import('./uiStore')
+    first.useUIStore.getState().setChatWidthMode(mode)
+    vi.resetModules()
+    const recreated = await import('./uiStore')
+    expect(recreated.useUIStore.getState().chatWidthMode).toBe(mode)
+  })
 })
