@@ -4,13 +4,26 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   DESKTOP_UI_SMOKE_ALLOW_SELECTOR,
+  DESKTOP_UI_SMOKE_COMPOSER_SELECTOR,
   DESKTOP_UI_SMOKE_LOCALE,
   buildDesktopUiSmokeBootstrap,
   buildDesktopUiSmokePrompt,
+  buildDesktopUiSmokeProvider,
   describeDesktopUiSmokePrerequisites,
 } from './deterministic'
 
 describe('deterministic desktop UI smoke setup', () => {
+  test('targets the active editable composer', () => {
+    const composer = readFileSync('desktop/src/components/chat/MentionComposer.tsx', 'utf8')
+    expect(composer).toContain("'data-composer-editor': 'true'")
+    expect(DESKTOP_UI_SMOKE_COMPOSER_SELECTOR).toBe('[data-composer-editor="true"]')
+  })
+  test('uses only a disposable loopback provider with the mock SDK', () => {
+    const provider = buildDesktopUiSmokeProvider()
+    expect(provider.baseUrl).toBe('http://127.0.0.1:1')
+    expect(provider.apiKey).toBe('isolated-test-only')
+    expect(provider.models.main).toBe('mock-opus')
+  })
   test('pins the locale so the approval button label is stable for every contributor', () => {
     const bootstrap = buildDesktopUiSmokeBootstrap('session-1')
 

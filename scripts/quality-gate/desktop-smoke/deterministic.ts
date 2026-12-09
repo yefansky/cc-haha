@@ -23,8 +23,8 @@ import {
  * flipping the *global* permission mode to bypassPermissions, so the approval UI —
  * the one screen where a wrong render lets a model touch files the user did not
  * agree to — was never exercised by any automated check. This lane drives the same
- * real UI against the repository's mock SDK CLI, so it runs with no provider, no
- * credentials, and no network, and it answers the permission request by clicking
+ * real UI against the repository's mock SDK CLI and an inert loopback provider,
+ * so it needs no real credentials or external network, and answers permission by clicking
  * the real button.
  */
 
@@ -36,6 +36,15 @@ const TARGET_CONTENT = 'written-through-the-desktop-ui'
 /** Locale is pinned so the approval button label is stable across contributors. */
 export const DESKTOP_UI_SMOKE_LOCALE = 'en'
 export const DESKTOP_UI_SMOKE_ALLOW_SELECTOR = 'button[aria-label^="Allow: "]'
+export const DESKTOP_UI_SMOKE_COMPOSER_SELECTOR = '[data-composer-editor="true"]'
+
+export function buildDesktopUiSmokeProvider() {
+  return {
+    presetId: 'custom', name: 'Local mock SDK', baseUrl: 'http://127.0.0.1:1',
+    apiKey: 'isolated-test-only', apiFormat: 'anthropic',
+    models: { main: 'mock-opus', haiku: 'mock-opus', sonnet: 'mock-opus', opus: 'mock-opus' },
+  }
+}
 
 export function buildDesktopUiSmokeBootstrap(sessionId: string) {
   return [
@@ -149,7 +158,7 @@ export async function executeDeterministicDesktopSmoke(
     },
   })
 
-  const server = Bun.spawn(['bun', 'run', 'src/server/index.ts', '--host', '127.0.0.1', '--port', String(serverPort)], {
+  const server = Bun.spawn([process.execPath, 'run', 'src/server/index.ts', '--host', '127.0.0.1', '--port', String(serverPort)], {
     cwd: rootDir,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -158,14 +167,8 @@ export async function executeDeterministicDesktopSmoke(
   void pipeToFile(server.stdout, serverLogPath)
   void pipeToFile(server.stderr, serverLogPath)
 
-  const viteExecutable = join(
-    rootDir,
-    'desktop',
-    'node_modules',
-    '.bin',
-    process.platform === 'win32' ? 'vite.cmd' : 'vite',
-  )
-  const vite = Bun.spawn([viteExecutable, '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], {
+  const viteEntrypoint = join(rootDir, 'desktop', 'node_modules', 'vite', 'bin', 'vite.js')
+  const vite = Bun.spawn(['node', viteEntrypoint, '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], {
     cwd: join(rootDir, 'desktop'),
     env: { ...process.env, VITE_DESKTOP_SERVER_URL: baseUrl },
     stdout: 'pipe',
@@ -190,6 +193,16 @@ export async function executeDeterministicDesktopSmoke(
     await waitForHttp(`${baseUrl}/health`, 30_000)
     await waitForHttp(appUrl, 60_000)
 
+    // Only the disposable server sees this inert provider; the SDK CLI is mocked.
+    const providerResponse = await fetch(`${baseUrl}/api/providers`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildDesktopUiSmokeProvider()),
+    })
+    if (!providerResponse.ok) throw new Error(`Mock provider creation failed: HTTP ${providerResponse.status}`)
+    const { provider } = await providerResponse.json() as { provider: { id: string } }
+    const activated = await fetch(`${baseUrl}/api/providers/${encodeURIComponent(provider.id)}/activate`, { method: 'POST' })
+    if (!activated.ok) throw new Error(`Mock provider activation failed: HTTP ${activated.status}`)
+
     const created = await fetch(`${baseUrl}/api/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -203,10 +216,10 @@ export async function executeDeterministicDesktopSmoke(
     await browserStep(['open', appUrl])
     await browserStep(['eval', buildDesktopUiSmokeBootstrap(session.sessionId)], { timeoutMs: 15_000 })
     await browserStep(['reload'])
-    await browserStep(['wait', 'textarea'])
+    await browserStep(['wait', DESKTOP_UI_SMOKE_COMPOSER_SELECTOR])
 
-    await browserStep(['fill', 'textarea', prompt], { timeoutMs: 20_000 })
-    await browserStep(['press', 'Enter'], { timeoutMs: 15_000 })
+    await browserStep(['fill', DESKTOP_UI_SMOKE_COMPOSER_SELECTOR, prompt], { timeoutMs: 20_000 })
+    await browserStep(['click', 'button[aria-label="Run"]'], { timeoutMs: 15_000 })
 
     // The permission dialog is the point of this lane: nothing may touch the
     // fixture until the real button is clicked.
@@ -259,6 +272,7 @@ export async function executeDeterministicDesktopSmoke(
     appendFileSync(browserLogPath, `\n[quality-gate] Removed browser profile ${browserProfileDir}\n`)
     server.kill()
     vite.kill()
+    await Promise.all([server.exited, vite.exited])
     rmSync(workRoot, { recursive: true, force: true })
     sandbox.cleanup()
   }

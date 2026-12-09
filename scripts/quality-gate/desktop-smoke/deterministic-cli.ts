@@ -8,7 +8,7 @@ const artifactDir = process.argv.includes('--artifact-dir')
   ? String(process.argv[process.argv.indexOf('--artifact-dir') + 1])
   : join(rootDir, 'artifacts', 'desktop-ui-smoke')
 
-console.log('[desktop-ui-smoke] real desktop UI against the mock SDK CLI — no provider, no credentials, no network')
+console.log('[desktop-ui-smoke] real desktop UI against the mock SDK CLI — no real credentials or external network')
 
 const result = await executeDeterministicDesktopSmoke(
   rootDir,
