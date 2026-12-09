@@ -17,8 +17,16 @@ function response(reason: string, json: string) {
     event('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'fixture-tool', name: 'FixtureWrite', input: {} } }),
     event('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: json } }),
     event('content_block_stop', { type: 'content_block_stop', index: 0 }),
-    event('message_delta', { type: 'message_delta', delta: { stop_reason: reason, stop_sequence: null }, usage: { output_tokens: 42 } }),
-    event('message_stop', { type: 'message_stop' }),
+    ...(reason === 'server_eof' ? [
+      event('content_block_start', { type: 'content_block_start', index: 1, content_block: { type: 'server_tool_use', id: 'server_1', name: 'web_search', input: {} } }),
+      event('content_block_delta', { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{}' } }),
+      event('content_block_stop', { type: 'content_block_stop', index: 1 }),
+    ] : []),
+    ...(reason === 'api_error' ? [event('error', { type: 'error', error: { type: 'api_error', message: 'fixture failed' } })] : []),
+    ...(['server_eof', 'api_error', 'no_reason'].includes(reason) ? [] : [
+      event('message_delta', { type: 'message_delta', delta: { stop_reason: reason, stop_sequence: null }, usage: { output_tokens: 42 } }),
+    ]),
+    ...(['server_eof', 'api_error'].includes(reason) ? [] : [event('message_stop', { type: 'message_stop' })]),
   ].join('')
 }
 
@@ -27,10 +35,15 @@ test.each([
   ['max_tokens', '{"value":"complete"}', 0],
   ['model_context_window_exceeded', '{"value":"complete"}', 0],
   ['tool_use', '{"value":"complete"}', 1],
+  ['api_error', '{"value":"complete"}', 0],
+  ['no_reason', '{"value":"complete"}', 0],
+  ['end_turn', '{"value":"complete"}', 0],
+  ['refusal', '{"value":"complete"}', 0],
+  ['server_eof', '{"value":"complete"}', 0],
 ])('tool execution boundary %s / %s', async (reason, input, expected) => {
   const root = await mkdtemp(join(tmpdir(), 'stream-boundary-'))
   const target = join(root, 'evidence.txt')
-  const keys = ['NODE_ENV', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL'] as const
+  const keys = ['NODE_ENV', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'] as const
   const old = Object.fromEntries(keys.map(k => [k, process.env[k]]))
   const globals = globalThis as typeof globalThis & { MACRO?: { BUILD_TIME: string } }
   const oldMacro = globals.MACRO
@@ -55,6 +68,7 @@ test.each([
     process.env.NODE_ENV = 'production'; process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
     process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${server.port}`; process.env.ANTHROPIC_API_KEY = 'fixture-key'
     delete process.env.ANTHROPIC_AUTH_TOKEN; process.env.ANTHROPIC_MODEL = 'deepseek-v4-flash'
+    delete process.env.CLAUDE_CODE_USE_BEDROCK; delete process.env.CLAUDE_CODE_USE_VERTEX; delete process.env.CLAUDE_CODE_USE_FOUNDRY
     await mkdir(join(root, 'config'), { recursive: true }); enableConfigs()
     const executor = new StreamingToolExecutor([tool], async (_tool, input) => ({ behavior: 'allow', updatedInput: input }), context)
     const seen = []
@@ -71,7 +85,8 @@ test.each([
     expect(requests).toBe(1)
     if (expected) expect(await readFile(target, 'utf8')).toBe('complete')
     else expect(await Bun.file(target).exists()).toBe(false)
-    if (!expected) expect(seen.some(m => m.type === 'assistant' && m.error === 'max_output_tokens' && m.apiError === undefined)).toBe(true)
+    if (reason === 'max_tokens' || reason === 'model_context_window_exceeded') expect(seen.some(m => m.type === 'assistant' && m.error === 'max_output_tokens' && m.apiError === undefined)).toBe(true)
+    if (reason === 'server_eof') expect(seen.some(m => m.type === 'assistant' && m.message.content.some(block => block.type === 'server_tool_use'))).toBe(true)
   } finally {
     for (const key of keys) { if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key] }
     if (oldMacro === undefined) delete globals.MACRO; else globals.MACRO = oldMacro
