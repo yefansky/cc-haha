@@ -569,6 +569,16 @@ function isIncludedMcpTool(tool: Tool): boolean {
   )
 }
 
+// A delayed close belongs to its own attempt, not a newer connection with the same name.
+const connectionAttempts = new Map<string, { key: string }>()
+
+function clearServerFetchCaches(name: string): void {
+  fetchToolsForClient.cache.delete(name)
+  fetchResourcesForClient.cache.delete(name)
+  fetchCommandsForClient.cache.delete(name)
+  if (feature('MCP_SKILLS')) fetchMcpSkillsForClient!.cache.delete(name)
+}
+
 /**
  * Generates the cache key for a server connection
  * @param name Server name
@@ -603,6 +613,8 @@ export const connectToServer = memoize(
     },
   ): Promise<MCPServerConnection> => {
     const connectStartTime = Date.now()
+    const attempt = { key: getServerCacheKey(name, serverRef) }
+    connectionAttempts.set(name, attempt)
     let inProcessServer:
       | { connect(t: Transport): Promise<void>; close(): Promise<void> }
       | undefined
@@ -1374,25 +1386,12 @@ export const connectToServer = memoize(
           `${transportType.toUpperCase()} connection closed after ${Math.floor(uptime / 1000)}s (${hasErrorOccurred ? 'with errors' : 'cleanly'})`,
         )
 
-        // Clear the memoization cache so next operation reconnects
-        const key = getServerCacheKey(name, serverRef)
-
-        // Also clear fetch caches (keyed by server name). Reconnection
-        // creates a new connection object; without clearing, the next
-        // fetch would return stale tools/resources from the old connection.
-        fetchToolsForClient.cache.delete(name)
-        fetchResourcesForClient.cache.delete(name)
-        fetchCommandsForClient.cache.delete(name)
-        if (feature('MCP_SKILLS')) {
-          fetchMcpSkillsForClient!.cache.delete(name)
-        }
-
-        connectToServer.cache.delete(key)
+        originalOnclose?.()
+        if (connectionAttempts.get(name) !== attempt) return
+        connectionAttempts.delete(name)
+        clearServerFetchCaches(name)
+        connectToServer.cache.delete(attempt.key)
         logMCPDebug(name, `Cleared connection cache for reconnection`)
-
-        if (originalOnclose) {
-          originalOnclose()
-        }
       }
 
       const cleanup = async () => {
@@ -1644,25 +1643,15 @@ export async function clearServerCache(
   serverRef: ScopedMcpServerConfig,
 ): Promise<void> {
   const key = getServerCacheKey(name, serverRef)
-
+  const cached = connectToServer.cache.get(key)
+  // Detach before cleanup so a concurrent enable owns its new cache entry.
+  connectToServer.cache.delete(key)
+  if (connectionAttempts.get(name)?.key === key) clearServerFetchCaches(name)
   try {
-    const wrappedClient = await connectToServer(name, serverRef)
-
-    if (wrappedClient.type === 'connected') {
-      await wrappedClient.cleanup()
-    }
+    const wrappedClient = await cached
+    if (wrappedClient?.type === 'connected') await wrappedClient.cleanup()
   } catch {
     // Ignore errors - server might have failed to connect
-  }
-
-  // Clear from cache (both connection and fetch caches so reconnect
-  // fetches fresh tools/resources/commands instead of stale ones)
-  connectToServer.cache.delete(key)
-  fetchToolsForClient.cache.delete(name)
-  fetchResourcesForClient.cache.delete(name)
-  fetchCommandsForClient.cache.delete(name)
-  if (feature('MCP_SKILLS')) {
-    fetchMcpSkillsForClient!.cache.delete(name)
   }
 }
 
