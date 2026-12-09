@@ -89,6 +89,19 @@ const MAX_RECONNECT_ATTEMPTS = 5
 const INITIAL_BACKOFF_MS = 1000
 const MAX_BACKOFF_MS = 30000
 
+type DisabledConnectionUpdate = Extract<MCPServerConnection, { type: 'disabled' }>
+
+export function discardConnectionAttemptIfDisabled(
+  client: MCPServerConnection,
+  isDisabled: boolean,
+  updateServer: (update: DisabledConnectionUpdate) => void,
+): boolean {
+  if (!isDisabled) return false
+  if (client.type === 'connected') void client.cleanup()
+  updateServer({ name: client.name, type: 'disabled', config: client.config })
+  return true
+}
+
 /**
  * Create a unique key for a plugin error to enable deduplication
  */
@@ -223,6 +236,7 @@ export function useManageMCPConnections(
       let mcp = prevState.mcp
 
       for (const update of updates) {
+        if (update.type === 'disabled' && !isMcpServerDisabled(update.name)) continue
         const {
           tools: rawTools,
           commands: rawCmds,
@@ -319,6 +333,7 @@ export function useManageMCPConnections(
       commands: Command[]
       resources?: ServerResource[]
     }) => {
+      if (discardConnectionAttemptIfDisabled(client, isMcpServerDisabled(client.name), updateServer)) return
       updateServer({ ...client, tools, commands, resources })
 
       // Handle side effects based on client state
@@ -330,7 +345,11 @@ export function useManageMCPConnections(
           // re-running for every already-connected server on each state change.
           registerElicitationHandler(client.client, client.name, setAppState)
 
+          const onClientClose = client.client.onclose
           client.client.onclose = () => {
+            onClientClose?.()
+            const current = store.getState().mcp.clients.find(c => c.name === client.name)
+            if (current?.type !== 'connected' || current.client !== client.client) return
             const configType = client.config.type ?? 'stdio'
 
             clearServerCache(client.name, client.config).catch(() => {
@@ -759,7 +778,7 @@ export function useManageMCPConnections(
           break
       }
     },
-    [updateServer],
+    [store, updateServer],
   )
 
   // Initialize all servers to pending state if they don't exist in appState.
@@ -1094,17 +1113,14 @@ export function useManageMCPConnections(
         // This is important because the onclose handler checks disk state
         setMcpServerEnabled(serverName, false)
 
+        // Publish disabled before awaiting cleanup, so close cannot reconnect.
+        updateServer({ name: serverName, type: 'disabled', config: client.config })
+
         // Disabling: disconnect and clean up if currently connected
         if (client.type === 'connected') {
           await clearServerCache(serverName, client.config)
         }
 
-        // Update to disabled state (tools/commands/resources auto-cleared)
-        updateServer({
-          name: serverName,
-          type: 'disabled',
-          config: client.config,
-        })
       } else {
         // Enabling: persist enabled state to disk first
         setMcpServerEnabled(serverName, true)
