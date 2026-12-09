@@ -571,6 +571,7 @@ function isIncludedMcpTool(tool: Tool): boolean {
 
 // A delayed close belongs to its own attempt, not a newer connection with the same name.
 const connectionAttempts = new Map<string, { key: string }>()
+const connectionAttemptsByKey = new Map<string, { key: string }>()
 
 function clearServerFetchCaches(name: string): void {
   fetchToolsForClient.cache.delete(name)
@@ -615,6 +616,7 @@ export const connectToServer = memoize(
     const connectStartTime = Date.now()
     const attempt = { key: getServerCacheKey(name, serverRef) }
     connectionAttempts.set(name, attempt)
+    connectionAttemptsByKey.set(attempt.key, attempt)
     let inProcessServer:
       | { connect(t: Transport): Promise<void>; close(): Promise<void> }
       | undefined
@@ -1387,10 +1389,13 @@ export const connectToServer = memoize(
         )
 
         originalOnclose?.()
+        if (connectionAttemptsByKey.get(attempt.key) === attempt) {
+          connectionAttemptsByKey.delete(attempt.key)
+          connectToServer.cache.delete(attempt.key)
+        }
         if (connectionAttempts.get(name) !== attempt) return
         connectionAttempts.delete(name)
         clearServerFetchCaches(name)
-        connectToServer.cache.delete(attempt.key)
         logMCPDebug(name, `Cleared connection cache for reconnection`)
       }
 

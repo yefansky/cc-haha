@@ -72,4 +72,16 @@ describe('MCP connection ownership', () => {
     expect(await connectToServer(name, config) === newer).toBe(true)
   })
 
+  test('closing an old configuration evicts its own key without evicting the newer configuration', async () => {
+    spyOn(Client.prototype, 'connect').mockResolvedValue(undefined)
+    const otherConfig = { type: 'sse' as const, url: 'http://127.0.0.1:2/mcp' }
+    const old = await connect()
+    const newer = await connectToServer(name, otherConfig)
+    if (newer.type !== 'connected') throw new Error('fixture failed')
+    old.client.onclose?.()
+    expect(connectToServer.cache.has(getServerCacheKey(name, config))).toBe(false)
+    expect(await connectToServer(name, otherConfig)).toBe(newer)
+    await clearServerCache(name, otherConfig)
+  })
+
 })
