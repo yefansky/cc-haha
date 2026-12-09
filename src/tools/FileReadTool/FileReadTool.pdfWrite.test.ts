@@ -312,12 +312,38 @@ test('failed PDF fingerprint reads fail closed during validation and execution',
   setFsImplementation({
     ...originalFs,
     readFileBytes: async () => { throw new Error('injected hash read failure') },
-    readFileBytesSync: () => { throw new Error('injected sync hash read failure') },
+    readSync: () => { throw new Error('injected sync hash read failure') },
   })
   try {
     expect(await FileWriteTool.validateInput(input, ctx)).toMatchObject({ result: false, errorCode: 3 })
     await expect(FileWriteTool.call(input, ctx, undefined as never, { uuid: 'hash-read-failure' } as never))
       .rejects.toThrow('injected sync hash read failure')
+    expect(await readFile(filePath, 'utf8')).toBe(original)
+  } finally {
+    setFsImplementation(originalFs)
+  }
+})
+
+
+test('PDF replaced by an oversized file is read only up to the limit even if it grows after stat', async () => {
+  const { filePath, original, replacement } = await fixture()
+  const ctx = context()
+  await FileReadTool.call({ file_path: filePath }, ctx)
+  const originalFs = getFsImplementation()
+  let asyncLimit: number | undefined
+  let syncLimit: number | undefined
+  setFsImplementation({
+    ...originalFs,
+    // Emulate growth after stat without changing the initial cached authorization.
+    readFileBytes: async (_path, limit) => { asyncLimit = limit; return Buffer.alloc(limit!) },
+    readSync: (_path, options) => { syncLimit = options.length; return { buffer: Buffer.alloc(options.length), bytesRead: options.length } },
+  })
+  try {
+    const input = { file_path: filePath, content: replacement }
+    expect(await FileWriteTool.validateInput(input, ctx)).toMatchObject({ result: false, errorCode: 3 })
+    expect(asyncLimit).toBe(Buffer.byteLength(original) + 1)
+    await expect(FileWriteTool.call(input, ctx, undefined as never, { uuid: 'oversized-pdf' } as never)).rejects.toThrow()
+    expect(syncLimit).toBe(Buffer.byteLength(original) + 1)
     expect(await readFile(filePath, 'utf8')).toBe(original)
   } finally {
     setFsImplementation(originalFs)
