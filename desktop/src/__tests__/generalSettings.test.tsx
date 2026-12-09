@@ -1111,7 +1111,7 @@ describe('Settings > General tab', () => {
     fireEvent.click(h5Tab)
 
     const section = screen.getByRole('region', { name: 'H5 Access' })
-    expect(within(section).getByLabelText('Enable H5 access')).not.toBeChecked()
+    expect(within(section).getByLabelText('Enable LAN access')).not.toBeChecked()
     expect(within(section).getByText('Disabled')).toBeInTheDocument()
     expect(within(section).queryByText('Token preview')).not.toBeInTheDocument()
     expect(within(section).queryByRole('button', { name: 'Regenerate token' })).not.toBeInTheDocument()
@@ -1135,7 +1135,11 @@ describe('Settings > General tab', () => {
     fireEvent.click(screen.getByText('H5 Access'))
     const section = screen.getByRole('region', { name: 'H5 Access' })
 
-    fireEvent.click(within(section).getByLabelText('Enable H5 access'))
+    expect(within(section).getByRole('heading', { name: 'Remote gateway' }).compareDocumentPosition(
+      within(section).getByLabelText('Enable LAN access'),
+    ) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(within(section).getByLabelText('Enable LAN access'))
     const dialog = screen.getByRole('dialog', { name: 'Enable LAN H5 access?' })
     expect(within(dialog).getByText(/desktop H5 app on your LAN address and port/i)).toBeInTheDocument()
 
@@ -1164,7 +1168,7 @@ describe('Settings > General tab', () => {
 
     fireEvent.click(screen.getByText('H5 Access'))
     const section = screen.getByRole('region', { name: 'H5 Access' })
-    fireEvent.click(within(section).getByLabelText('Enable H5 access'))
+    fireEvent.click(within(section).getByLabelText('Enable LAN access'))
 
     await act(async () => {
       fireEvent.click(within(screen.getByRole('dialog', { name: 'Enable LAN H5 access?' })).getByRole('button', { name: 'Enable H5 access' }))
@@ -1421,7 +1425,7 @@ describe('Settings > General tab', () => {
 
     fireEvent.click(screen.getByText('H5 Access'))
     const section = screen.getByRole('region', { name: 'H5 Access' })
-    fireEvent.click(within(section).getByLabelText('Enable H5 access'))
+    fireEvent.click(within(section).getByLabelText('Enable LAN access'))
 
     await act(async () => {
       fireEvent.click(within(screen.getByRole('dialog', { name: 'Enable LAN H5 access?' })).getByRole('button', { name: 'Enable H5 access' }))

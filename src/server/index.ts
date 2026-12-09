@@ -368,7 +368,7 @@ export function startServer(port = PORT, host = HOST) {
         const h5Settings = await h5AccessService.getSettings()
         const h5PublicOrigin = originFromUrl(h5Settings.publicBaseUrl)
         const cors = await resolveCors(origin, url.origin, {
-          h5Enabled: h5Settings.enabled,
+          h5Enabled: h5Settings.enabled && !h5RequestContext.gatewayForwarderAuthorized,
           isOriginAllowed: async (candidateOrigin) =>
             candidateOrigin === h5PublicOrigin ||
             await h5AccessService.isOriginAllowed(candidateOrigin),

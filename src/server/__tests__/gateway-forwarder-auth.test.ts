@@ -13,6 +13,7 @@ import {
   shouldRejectGatewayForwarderRequest,
 } from '../middleware/gatewayForwarderAuth.js'
 import { ProviderService } from '../services/providerService.js'
+import { H5AccessService } from '../services/h5AccessService.js'
 
 const originalToken = process.env[GATEWAY_FORWARDER_TOKEN_ENV]
 const validToken = 'f'.repeat(MIN_GATEWAY_FORWARDER_TOKEN_LENGTH)
@@ -136,6 +137,26 @@ describe('gatewayForwarderAuth', () => {
       const baseUrl = `http://127.0.0.1:${server.port}`
       const validHeaders = {
         [GATEWAY_FORWARDER_HEADER]: `Bearer ${validToken}`,
+      }
+
+      // The authenticated gateway is independent of the LAN switch, including
+      // cross-origin HTTP and WebSocket handshakes forwarded over loopback.
+      const lanAccess = new H5AccessService()
+      for (const enabled of [false, true, false]) {
+        if (enabled) await lanAccess.enable()
+        else await lanAccess.disable()
+        for (const method of ['GET', 'OPTIONS']) {
+          const response = await fetch(`${baseUrl}/api/status`, {
+            method,
+            headers: { ...validHeaders, Origin: 'https://gateway.example.test' },
+          })
+          expect(response.status).toBe(method === 'OPTIONS' ? 204 : 200)
+          expect(response.headers.get('access-control-allow-origin')).toBe('https://gateway.example.test')
+        }
+        const untrusted = await fetch(`${baseUrl}/api/status`, {
+          headers: { 'X-Forwarded-For': '203.0.113.10', Origin: 'https://gateway.example.test' },
+        })
+        expect([401, 403]).toContain(untrusted.status)
       }
 
       const statusResponse = await fetch(`${baseUrl}/api/status`, {
