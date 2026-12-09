@@ -17,6 +17,7 @@ import { resolvePromptCacheKey } from './promptCacheKey.js'
 import { anthropicToOpenaiChat } from './transform/anthropicToOpenaiChat.js'
 import { anthropicToOpenaiResponses } from './transform/anthropicToOpenaiResponses.js'
 import { openaiChatToAnthropic } from './transform/openaiChatToAnthropic.js'
+import { InvalidProviderToolArgumentsError } from './transform/toolArguments.js'
 import { openaiResponsesToAnthropic } from './transform/openaiResponsesToAnthropic.js'
 import { openaiChatStreamToAnthropic } from './streaming/openaiChatStreamToAnthropic.js'
 import { openaiResponsesStreamToAnthropic } from './streaming/openaiResponsesStreamToAnthropic.js'
@@ -370,6 +371,12 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
       return await handleOpenaiResponses(body, baseUrl, config.apiKey, isStream, networkSettings, traceContext, promptCacheKey, transport, req.signal)
     }
   } catch (err) {
+    if (err instanceof InvalidProviderToolArgumentsError) {
+      return Response.json(
+        { type: 'error', error: { type: 'invalid_request_error', message: 'Invalid tool arguments from provider' } },
+        { status: 400, headers: { 'x-should-retry': 'false' } },
+      )
+    }
     if (config.modelCatalog?.some(entry => entry.transport)) err = new Error('Provider protocol request failed')
     if (traceContext && !wasTraceErrorRecorded(err)) {
       void recordProxyTrace({
@@ -487,7 +494,16 @@ async function handleOpenaiChat(
 
   // Non-streaming
   const responseBody = await upstream.json()
-  const anthropicResponse = openaiChatToAnthropic(responseBody, body.model)
+  let anthropicResponse
+  try {
+    anthropicResponse = openaiChatToAnthropic(responseBody, body.model)
+  } catch (error) {
+    if (error instanceof InvalidProviderToolArgumentsError && traceContext) {
+      trace.recordInBackground({ error: new InvalidProviderToolArgumentsError() })
+      markTraceErrorRecorded(error)
+    }
+    throw error
+  }
   if (traceContext) {
     trace.recordInBackground({
       responseStatus: 200,
@@ -599,7 +615,16 @@ async function handleOpenaiResponses(
   // Non-streaming
   const responseBody = await upstream.json()
   if (transport?.features?.strictStream && responseBody.status !== 'completed') throw new Error('Upstream response did not complete')
-  const anthropicResponse = openaiResponsesToAnthropic(responseBody, body.model, { preserveOpenAIReasoning: transport?.features?.preserveReasoning })
+  let anthropicResponse
+  try {
+    anthropicResponse = openaiResponsesToAnthropic(responseBody, body.model, { preserveOpenAIReasoning: transport?.features?.preserveReasoning })
+  } catch (error) {
+    if (error instanceof InvalidProviderToolArgumentsError && traceContext) {
+      trace.recordInBackground({ error: new InvalidProviderToolArgumentsError() })
+      markTraceErrorRecorded(error)
+    }
+    throw error
+  }
   if (traceContext) {
     trace.recordInBackground({
       responseStatus: 200,

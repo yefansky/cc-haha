@@ -476,6 +476,51 @@ describe('buildSessionActivityModel', () => {
     expect(model.badgeCount).toBe(1)
   })
 
+  it('does not add task rows for cancelled and blocked creates', () => {
+    const model = buildSessionActivityModel({
+      sessionId: 'session-1',
+      messages: [
+        ...['first', 'cancelled', 'blocked'].map((subject, index) => ({ id: `call-${index}`, type: 'tool_use' as const, toolName: 'TaskCreate', toolUseId: `id-${index}`, input: { subject }, timestamp: 1000 + index })),
+        { id: 'result-0', type: 'tool_result', toolUseId: 'id-0', content: 'Task #1 created successfully: first', isError: false, timestamp: 1010 },
+        { id: 'result-1', type: 'tool_result', toolUseId: 'id-1', content: 'cancelled', isError: true, timestamp: 1011 },
+        { id: 'result-2', type: 'tool_result', toolUseId: 'id-2', content: 'blocked', isError: true, timestamp: 1012 },
+      ],
+      tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [],
+    })
+    expect(model.sections.tasks.rows).toEqual([expect.objectContaining({ id: '1', label: 'first', status: 'pending' })])
+  })
+
+  it('keeps TodoWrite visible when a later TaskCreate failed', () => {
+    const model = buildSessionActivityModel({
+      sessionId: 'session-1',
+      messages: [
+        { id: 'todo', type: 'tool_use', toolName: 'TodoWrite', toolUseId: 'todo-call', input: { todos: [{ content: 'existing', status: 'pending', activeForm: 'existing' }] }, timestamp: 1 },
+        { id: 'create', type: 'tool_use', toolName: 'TaskCreate', toolUseId: 'create-call', input: { subject: 'failed' }, timestamp: 2 },
+        { id: 'result', type: 'tool_result', toolUseId: 'create-call', content: 'blocked', isError: true, timestamp: 3 },
+      ],
+      tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [],
+    })
+    expect(model.sections.tasks.rows).toEqual([expect.objectContaining({ label: 'existing', status: 'pending' })])
+  })
+
+  it('retains a pending create and uses the real id of a later successful create', () => {
+    const model = buildSessionActivityModel({
+      sessionId: 'session-1',
+      messages: [
+        { id: 'fail', type: 'tool_use', toolName: 'TaskCreate', toolUseId: 'fail-call', input: { subject: 'failed' }, timestamp: 1 },
+        { id: 'fail-result', type: 'tool_result', toolUseId: 'fail-call', content: 'blocked', isError: true, timestamp: 2 },
+        { id: 'success', type: 'tool_use', toolName: 'TaskCreate', toolUseId: 'success-call', input: { subject: 'actual' }, timestamp: 3 },
+        { id: 'success-result', type: 'tool_result', toolUseId: 'success-call', content: 'Task #1 created successfully: actual', isError: false, timestamp: 4 },
+        { id: 'pending', type: 'tool_use', toolName: 'TaskCreate', toolUseId: 'pending-call', input: { subject: 'pending' }, timestamp: 5 },
+      ],
+      tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [],
+    })
+    expect(model.sections.tasks.rows).toEqual([
+      expect.objectContaining({ id: '1', label: 'actual' }),
+      expect.objectContaining({ id: '2', label: 'pending' }),
+    ])
+  })
+
   it('restores task rows from TaskCreate results and TaskUpdate messages', () => {
     const model = buildSessionActivityModel({
       sessionId: 'session-1',

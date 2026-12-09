@@ -40,6 +40,8 @@ public final class MainActivity extends Activity {
     private JSONObject pendingLogin;
     private boolean switchingAccount;
     private String helper;
+    private String backHelper;
+    private boolean backPending;
 
     static boolean trusted(Uri uri) {
         Uri origin = Uri.parse(ORIGIN);
@@ -57,6 +59,13 @@ public final class MainActivity extends Activity {
             while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
             helper = bytes.toString("UTF-8");
         } catch (java.io.IOException e) { helper = ""; }
+        try (java.io.InputStream input = getAssets().open("back-helper.js")) {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+            backHelper = bytes.toString("UTF-8");
+        } catch (java.io.IOException e) { backHelper = ""; }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setBackgroundColor(Color.rgb(255, 248, 236));
@@ -205,7 +214,44 @@ public final class MainActivity extends Activity {
         });
         menu.show();
     }
-    @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+    @Override public void onBackPressed() {
+        if (backPending) return;
+        final String current = web.getUrl();
+        if (current == null || !trusted(Uri.parse(current))) return;
+        backPending = true;
+        web.evaluateJavascript(backHelper, result -> {
+            backPending = false;
+            // A navigation may have completed while JavaScript was running.
+            if (!java.util.Objects.equals(current, web.getUrl())) return;
+            // On a script error or missing callback result, keep the page intact.
+            if ("\"none\"".equals(result)) fallbackBack(current);
+        });
+    }
+
+    private void fallbackBack(String current) {
+        android.webkit.WebBackForwardList history = web.copyBackForwardList();
+        int previousIndex = history.getCurrentIndex() - 1;
+        if (previousIndex >= 0) {
+            String previous = history.getItemAtIndex(previousIndex).getUrl();
+            Uri now = current == null ? null : Uri.parse(current);
+            Uri before = previous == null ? null : Uri.parse(previous);
+            // A device session must never fall back into the gateway management page.
+            // It can still navigate among pages belonging to the same device.
+            String device = now == null ? null : devicePrefix(now.getPath());
+            if (device == null || (before != null && trusted(before) && device.equals(devicePrefix(before.getPath())))) {
+                web.goBack();
+                return;
+            }
+        }
+        // No safe previous page: keep the current screen in the foreground.
+    }
+
+    private static String devicePrefix(String path) {
+        if (path == null) return null;
+        String[] parts = path.split("/");
+        return parts.length >= 3 && "device".equals(parts[1]) && !parts[2].isEmpty()
+            ? "/device/" + parts[2] : null;
+    }
     @Override protected void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); web.onPause(); }
     @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); if (updater != null) updater.onResume(); }

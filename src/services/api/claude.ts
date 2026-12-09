@@ -19,6 +19,7 @@
 } from "@anthropic-ai/sdk/resources/beta/messages/messages.mjs";
 import type { TextBlockParam } from "@anthropic-ai/sdk/resources/index.mjs";
 import type { Stream } from "@anthropic-ai/sdk/streaming.mjs";
+import { takeCompactAttempt, CompactBudgetExhausted } from './compactAttemptBudget.js';
 import { prepareHistoryForModel } from "./crossModelHistory.js";
 import { randomUUID } from "crypto";
 import {
@@ -740,6 +741,7 @@ export function assistantMessageToMessageParam(
 }
 
 export type Options = {
+  compactAttemptBudget?: import('./compactAttemptBudget.js').CompactAttemptBudget;
   getToolPermissionContext: () => Promise<ToolPermissionContext>;
   model: string;
   toolChoice?: BetaToolChoiceTool | BetaToolChoiceAuto | undefined;
@@ -804,6 +806,7 @@ export async function queryModelWithoutStreaming({
         ),
       options.model,
       messages,
+      options.compactAttemptBudget,
     );
   })) {
     if (message.type === "assistant") {
@@ -852,6 +855,7 @@ export async function* queryModelWithStreaming({
         ),
       options.model,
       messages,
+      options.compactAttemptBudget,
     );
   });
 }
@@ -905,6 +909,7 @@ export async function* executeNonStreamingRequest(
     fastMode?: boolean;
     signal: AbortSignal;
     initialConsecutive529Errors?: number;
+    compactAttemptBudget?: import('./compactAttemptBudget.js').CompactAttemptBudget;
     querySource?: QuerySource;
   },
   paramsFromContext: (context: RetryContext) => BetaMessageStreamParams,
@@ -979,6 +984,7 @@ export async function* executeNonStreamingRequest(
       signal: retryOptions.signal,
       initialConsecutive529Errors: retryOptions.initialConsecutive529Errors,
       querySource: retryOptions.querySource,
+      compactAttemptBudget: retryOptions.compactAttemptBudget,
     },
   );
 
@@ -1113,6 +1119,8 @@ async function* queryModel(
           ? (options.temperatureOverride ?? 1)
           : undefined;
 
+      if (options.compactAttemptBudget && signal.aborted) throw new APIUserAbortError();
+      if (!takeCompactAttempt(options.compactAttemptBudget)) throw new CompactBudgetExhausted(options.compactAttemptBudget?.lastError);
       const result = await requestAzureOpenAI({
         model: options.model,
         systemPrompt: systemText,
@@ -1126,6 +1134,24 @@ async function* queryModel(
         allowedAgentTypes: options.allowedAgentTypes,
         signal,
       });
+
+      // Azure returns its entire response in one JSON document. Treat a
+      // completed-looking tool block in an incomplete response just as the
+      // SSE path does: never dispatch it or auto-replay its side effects.
+      if (signal.aborted) throw new APIUserAbortError();
+      if (result.stopReason === "max_tokens") {
+        const truncatedToolUse = result.content.some(block => block.type === "tool_use");
+        const safeContent = result.content.filter(block => block.type !== "tool_use");
+        if (safeContent.length > 0) {
+          yield {
+            message: { id: result.responseId ?? randomUUID(), model: options.model, role: "assistant", content: safeContent, stop_reason: result.stopReason, usage: result.usage },
+            requestId: result.responseId ?? undefined,
+            type: "assistant", uuid: randomUUID(), timestamp: new Date().toISOString(),
+          };
+        }
+        yield createOutputLimitErrorMessage({ stopReason: "max_tokens", maxOutputTokens, truncatedToolUse });
+        return;
+      }
 
       const assistantMessage: AssistantMessage = {
         message: {
@@ -1144,6 +1170,7 @@ async function* queryModel(
 
       yield assistantMessage;
     } catch (error) {
+      if (options.compactAttemptBudget && !(error instanceof CompactBudgetExhausted)) options.compactAttemptBudget.lastError = error;
       yield getAssistantMessageFromError(error, options.model, { messages });
     }
     return;
@@ -1989,6 +2016,7 @@ async function* queryModel(
         ...(isFastModeEnabled() ? { fastMode: isFastMode } : false),
         signal,
         querySource: options.querySource,
+        compactAttemptBudget: options.compactAttemptBudget,
       },
     );
 
@@ -3025,6 +3053,7 @@ async function* queryModel(
           signal,
           initialConsecutive529Errors: is529Error(streamingError) ? 1 : 0,
           querySource: options.querySource,
+          compactAttemptBudget: options.compactAttemptBudget,
         },
         paramsFromContext,
         (attempt, _startTime, tokens) => {
@@ -3079,6 +3108,7 @@ async function* queryModel(
     // stream. Must escape the terminal error handling below, which would
     // otherwise yield an API-error message and end the turn.
     if (errorFromRetry instanceof RetriableStreamError) {
+      if (options.compactAttemptBudget) options.compactAttemptBudget.lastError = errorFromRetry.originalError;
       throw errorFromRetry;
     }
 

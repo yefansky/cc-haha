@@ -1,3 +1,4 @@
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { useState, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Search, X } from 'lucide-react'
@@ -43,6 +44,7 @@ export function GlobalSearchModal({ open, onClose }: Props) {
   const [activeIndex, setActiveIndex] = useState(0)
 
   const inputRef = useRef<HTMLInputElement>(null)
+  useMobileBack(open, onClose, () => inputRef.current, 60)
   const listRef = useRef<HTMLDivElement>(null)
   const requestIdRef = useRef(0)
   const requestControllerRef = useRef<AbortController | null>(null)

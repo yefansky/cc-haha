@@ -48,6 +48,7 @@ export async function* withStreamRetry(
   attempt: () => AsyncGenerator<StreamQueryMessage, void>,
   model: string,
   messages: Message[],
+  budget?: import('./compactAttemptBudget.js').CompactAttemptBudget,
 ): AsyncGenerator<StreamQueryMessage, void> {
   const maxRetries = getMaxStreamTransientRetries();
   for (let i = 0; ; i++) {
@@ -58,7 +59,8 @@ export async function* withStreamRetry(
       if (!(error instanceof RetriableStreamError)) {
         throw error;
       }
-      if (i >= maxRetries) {
+      if (budget) budget.lastError = error.originalError
+      if (i >= maxRetries || (budget !== undefined && budget.remaining <= 0)) {
         // Retries exhausted — surface the original error as an assistant
         // message, matching queryModel's normal terminal-error behavior.
         logForDebugging(

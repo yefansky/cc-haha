@@ -63,7 +63,7 @@ export function detectLineEndingsForString(content: string): LineEndingType {
  * detectLineEndings separately, which would each redo safeResolvePath +
  * readSync(4KB).
  */
-export function readFileSyncWithMetadata(filePath: string): {
+export function readFileSyncWithMetadata(filePath: string, maxBytes?: number): {
   content: string
   encoding: TextFileEncoding
   lineEndings: LineEndingType
@@ -75,7 +75,14 @@ export function readFileSyncWithMetadata(filePath: string): {
     logForDebugging(`Reading through symlink: ${filePath} -> ${resolvedPath}`)
   }
 
-  const { encoding, content: raw } = decodeTextFile(fs.readFileBytesSync(resolvedPath))
+  const bytes = maxBytes === undefined
+    ? fs.readFileBytesSync(resolvedPath)
+    : (() => {
+        const { buffer, bytesRead } = fs.readSync(resolvedPath, { length: maxBytes + 1 })
+        if (bytesRead > maxBytes) throw new Error('File exceeds the allowed read size.')
+        return buffer.subarray(0, bytesRead)
+      })()
+  const { encoding, content: raw } = decodeTextFile(bytes)
   // Detect line endings from the raw head before CRLF normalization erases
   // the distinction. 4096 code units is ≥ detectLineEndings's 4096-byte
   // readSync sample (line endings are ASCII, so the unit mismatch is moot).

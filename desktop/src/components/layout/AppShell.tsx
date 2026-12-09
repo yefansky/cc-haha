@@ -29,6 +29,8 @@ import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useTranslation } from '../../i18n'
 import { H5ConnectionView } from './H5ConnectionView'
+import { useMobileBack } from '../../hooks/useMobileBack'
+import { useMobileTabBack } from '../../hooks/useMobileTabBack'
 import { useMobileViewport } from '../../hooks/useMobileViewport'
 import type { Tab } from '../../stores/tabStore'
 import { getTraceLaunchRequest } from '../../lib/traceLaunch'
@@ -61,6 +63,7 @@ export function AppShell() {
   const tabs = useTabStore((s) => s.tabs)
   const activeTabId = useTabStore((s) => s.activeTabId)
   const setActiveTab = useTabStore((s) => s.setActiveTab)
+  useMobileTabBack(isMobileShell, activeTabId, tabs.map(tab => tab.sessionId), setActiveTab)
   const sessions = useSessionStore((s) => s.sessions)
   const activeSession = activeTabId
     ? sessions.find((session) => session.id === activeTabId) ?? null
@@ -71,6 +74,7 @@ export function AppShell() {
   const sessionSidebarPlacement = useUIStore((s) => s.sessionSidebarPlacement)
   const effectiveSidebarPlacement = isMobileShell ? 'left' : sessionSidebarPlacement
   const effectiveSidebarOpen = isMobileShell ? mobileSidebarOpen : sidebarOpen
+  useMobileBack(isMobileShell && mobileSidebarOpen, () => { setMobileSidebarOpen(false); setSidebarOpen(false) }, () => document.querySelector<HTMLElement>('.sidebar-shell--mobile'), 50)
   const sidebarResize = useSidebarResize(!isMobileShell, effectiveSidebarPlacement)
   const activeTab = tabs.find((tab) => tab.sessionId === activeTabId)
   const isActiveChatTab = isChatTab(activeTab)

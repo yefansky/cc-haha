@@ -1,3 +1,5 @@
+import { getDefaultMaxRetries } from '../api/withRetry.js'
+import { createCompactAttemptBudget, CompactBudgetExhausted, type CompactAttemptBudget } from '../api/compactAttemptBudget.js'
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
@@ -478,8 +480,10 @@ export async function compactConversation(
     let retryCacheSafeParams = cacheSafeParams
     let summaryResponse: AssistantMessage
     let summary: string | null
+    const compactAttemptBudget = experimentalCompactBudget()
     let ptlAttempts = 0
     for (;;) {
+      if (compactAttemptBudget && compactAttemptBudget.remaining <= 0) throw new CompactBudgetExhausted(compactAttemptBudget.lastError)
       summaryResponse = await streamCompactSummary({
         messages: messagesToSummarize,
         summaryRequest,
@@ -487,9 +491,12 @@ export async function compactConversation(
         context,
         preCompactTokenCount,
         cacheSafeParams: retryCacheSafeParams,
+        compactAttemptBudget,
       })
       summary = getAssistantMessageText(summaryResponse)
       if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
+      // The latest outcome supersedes any earlier transport failure.
+      if (compactAttemptBudget) compactAttemptBudget.lastError = new Error(ERROR_MESSAGE_PROMPT_TOO_LONG)
 
       // CC-1180: compact request itself hit prompt-too-long. Truncate the
       // oldest API-round groups and retry rather than leaving the user stuck.
@@ -890,8 +897,10 @@ export async function partialCompactConversation(
         : cacheSafeParams
     let summaryResponse: AssistantMessage
     let summary: string | null
+    const compactAttemptBudget = experimentalCompactBudget()
     let ptlAttempts = 0
     for (;;) {
+      if (compactAttemptBudget && compactAttemptBudget.remaining <= 0) throw new CompactBudgetExhausted(compactAttemptBudget.lastError)
       summaryResponse = await streamCompactSummary({
         messages: apiMessages,
         summaryRequest,
@@ -899,9 +908,12 @@ export async function partialCompactConversation(
         context,
         preCompactTokenCount,
         cacheSafeParams: retryCacheSafeParams,
+        compactAttemptBudget,
       })
       summary = getAssistantMessageText(summaryResponse)
       if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
+      // The latest outcome supersedes any earlier transport failure.
+      if (compactAttemptBudget) compactAttemptBudget.lastError = new Error(ERROR_MESSAGE_PROMPT_TOO_LONG)
 
       ptlAttempts++
       const truncated =
@@ -1165,6 +1177,37 @@ export function createCompactCanUseTool(): CanUseToolFn {
   })
 }
 
+function experimentalCompactBudget(): CompactAttemptBudget | undefined {
+  if (process.env.CC_HAHA_EXPERIMENTAL_COMPACT_BUDGET !== '1') return undefined
+  const retries = getDefaultMaxRetries()
+  return createCompactAttemptBudget((Number.isSafeInteger(retries) && retries >= 0 ? retries : 10) + 1)
+}
+
+export function createCompactProgressReporter(
+  context: Pick<ToolUseContext, 'setResponseLength' | 'setSDKStatus'>,
+  now: () => number = Date.now,
+): (event: import('../../types/message.js').StreamEvent['event']) => void {
+  let outputChars = 0
+  let lastReportedAt = 0
+  return event => {
+    if (event.type === 'message_start') {
+      outputChars = 0
+      lastReportedAt = 0
+      context.setResponseLength?.(() => 0)
+      context.setSDKStatus?.('compacting', { compactProgress: { outputChars: 0 } })
+      return
+    }
+    if (event.type !== 'content_block_delta' || event.delta.type !== 'text_delta') return
+    const count = event.delta.text.length
+    outputChars += count
+    context.setResponseLength?.(length => length + count)
+    const time = now()
+    if (time - lastReportedAt < 1000) return
+    lastReportedAt = time
+    context.setSDKStatus?.('compacting', { compactProgress: { outputChars } })
+  }
+}
+
 async function streamCompactSummary({
   messages,
   summaryRequest,
@@ -1172,6 +1215,7 @@ async function streamCompactSummary({
   context,
   preCompactTokenCount,
   cacheSafeParams,
+  compactAttemptBudget,
 }: {
   messages: Message[]
   summaryRequest: UserMessage
@@ -1179,6 +1223,7 @@ async function streamCompactSummary({
   context: ToolUseContext
   preCompactTokenCount: number
   cacheSafeParams: CacheSafeParams
+  compactAttemptBudget?: CompactAttemptBudget
 }): Promise<AssistantMessage> {
   // When prompt cache sharing is enabled, use forked agent to reuse the
   // main conversation's cached prefix (system prompt, tools, context messages).
@@ -1207,6 +1252,8 @@ async function streamCompactSummary({
       )
     : undefined
 
+  const reportProgress = createCompactProgressReporter(context)
+
   try {
     if (promptCacheSharingEnabled) {
       try {
@@ -1225,10 +1272,11 @@ async function streamCompactSummary({
           forkLabel: 'compact',
           maxTurns: 1,
           skipCacheWrite: true,
+          onStreamEvent: reportProgress,
           // Pass the compact context's abortController so user Esc aborts the
           // fork — same signal the streaming fallback uses at
           // `signal: context.abortController.signal` below.
-          overrides: { abortController: context.abortController },
+          overrides: { abortController: context.abortController, compactAttemptBudget },
         })
         const assistantMsg = getLastAssistantMessage(result.messages)
         const assistantText = assistantMsg
@@ -1279,6 +1327,8 @@ async function streamCompactSummary({
       }
     }
 
+    if (compactAttemptBudget && compactAttemptBudget.remaining <= 0) throw new CompactBudgetExhausted(compactAttemptBudget.lastError)
+
     // Regular streaming path (fallback when cache sharing fails or is disabled)
     const retryEnabled = getFeatureValue_CACHED_MAY_BE_STALE(
       'tengu_compact_streaming_retry',
@@ -1287,6 +1337,7 @@ async function streamCompactSummary({
     const maxAttempts = retryEnabled ? MAX_COMPACT_STREAMING_RETRIES : 1
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (compactAttemptBudget && compactAttemptBudget.remaining <= 0) throw new CompactBudgetExhausted(compactAttemptBudget.lastError)
       // Reset state for retry
       let hasStartedStreaming = false
       let response: AssistantMessage | undefined
@@ -1351,6 +1402,7 @@ async function streamCompactSummary({
             getMaxOutputTokensForModel(context.options.mainLoopModel),
           ),
           querySource: 'compact',
+          compactAttemptBudget,
           agents: context.options.agentDefinitions.activeAgents,
           mcpTools: [],
           effortValue: appState.effortValue,
@@ -1372,14 +1424,7 @@ async function streamCompactSummary({
           context.setStreamMode?.('responding')
         }
 
-        if (
-          event.type === 'stream_event' &&
-          event.event.type === 'content_block_delta' &&
-          event.event.delta.type === 'text_delta'
-        ) {
-          const charactersStreamed = event.event.delta.text.length
-          context.setResponseLength?.(length => length + charactersStreamed)
-        }
+        if (event.type === 'stream_event') reportProgress(event.event)
 
         if (event.type === 'assistant') {
           response = event

@@ -156,6 +156,7 @@ import { TASK_UPDATE_TOOL_NAME } from '../tools/TaskUpdateTool/constants.js'
 import { TODO_WRITE_TOOL_NAME } from '../tools/TodoWriteTool/constants.js'
 import type { PermissionMode } from '../types/permissions.js'
 import { normalizeToolInput, normalizeToolInputForAPI } from './api.js'
+import { invalidToolInput, isInvalidToolInput } from './invalidToolInput.js'
 import { getCurrentProjectConfig } from './config.js'
 import { logAntError, logForDebugging } from './debug.js'
 import { stripIdeContextTags } from './displayTags.js'
@@ -2248,7 +2249,7 @@ export function normalizeMessagesForAPI(
               content: message.message.content.map(block => {
                 if (block.type === 'tool_use') {
                   const tool = tools.find(t => toolMatchesName(t, block.name))
-                  const normalizedInput = tool
+                  const normalizedInput = tool && !isInvalidToolInput(block.input)
                     ? normalizeToolInputForAPI(
                         tool,
                         block.input as Record<string, unknown>,
@@ -2824,30 +2825,32 @@ export function normalizeContentFromAPI(
         // TODO: This needs patching as recursive fields can still be stringified
         let normalizedInput: unknown
         if (typeof contentBlock.input === 'string') {
-          const parsed = safeParseJSON(contentBlock.input)
-          if (parsed === null && contentBlock.input.length > 0) {
-            // TET/FC-v3 diagnostic: the streamed tool input JSON failed to
-            // parse. We fall back to {} which means downstream validation
-            // sees empty input. The raw prefix goes to debug log only — no
-            // PII-tagged proto column exists for it yet.
+          let parsed: unknown
+          let validObject = contentBlock.input.length === 0
+          if (contentBlock.input.length > 0) {
+            try {
+              parsed = JSON.parse(contentBlock.input.replace(/^\uFEFF/, ''))
+              validObject = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+            } catch {
+              validObject = false
+            }
+          }
+          if (!validObject) {
+            // Keep provenance in memory without storing or logging raw input.
             logEvent('tengu_tool_input_json_parse_fail', {
               toolName: sanitizeToolNameForAnalytics(contentBlock.name),
               inputLen: contentBlock.input.length,
             })
-            if (process.env.USER_TYPE === 'ant') {
-              logForDebugging(
-                `tool input JSON parse fail: ${contentBlock.input.slice(0, 200)}`,
-                { level: 'warn' },
-              )
-            }
+            normalizedInput = invalidToolInput()
+          } else {
+            normalizedInput = parsed ?? {}
           }
-          normalizedInput = parsed ?? {}
         } else {
           normalizedInput = contentBlock.input
         }
 
         // Then apply tool-specific corrections
-        if (typeof normalizedInput === 'object' && normalizedInput !== null) {
+        if (typeof normalizedInput === 'object' && normalizedInput !== null && !isInvalidToolInput(normalizedInput)) {
           const tool = findToolByName(tools, contentBlock.name)
           if (tool) {
             try {

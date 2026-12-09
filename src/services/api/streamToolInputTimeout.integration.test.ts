@@ -1,3 +1,4 @@
+import { IS_SDK_FIXTURE_CHILD, registerIsolatedSdkFixture } from './isolatedSdkFixture.js'
 import { expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -82,14 +83,14 @@ async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change' | 'server
   }
 }
 
-test('a progressing long tool input is not killed by the shorter idle budget', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('a progressing long tool input is not killed by the shorter idle budget', async () => {
   const result = await runFixture('slow')
   expect(result.requests).toBe(1)
   expect(result.seen.some(m => m.type === 'assistant' && m.message.content.some(c => c.type === 'tool_use'))).toBe(true)
   expect(result.executions).toBe(1)
 }, 15_000)
 
-test('other stream activity cannot hide a stalled tool input or trigger an automatic replay', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('other stream activity cannot hide a stalled tool input or trigger an automatic replay', async () => {
   const result = await runFixture('stall')
   expect(result.requests).toBe(1)
   expect(result.executions).toBe(0)
@@ -98,7 +99,7 @@ test('other stream activity cannot hide a stalled tool input or trigger an autom
   expect(JSON.stringify(result.seen)).toContain('Tool input generation exceeded')
 }, 15_000)
 
-test('a server-side tool start followed by a stalled local tool never replays or executes locally', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('a server-side tool start followed by a stalled local tool never replays or executes locally', async () => {
   const result = await runFixture('server')
   expect(result.requests).toBe(1)
   expect(result.executions).toBe(0)
@@ -106,20 +107,22 @@ test('a server-side tool start followed by a stalled local tool never replays or
   expect(JSON.stringify(result.seen)).toContain('Tool input generation exceeded')
 }, 15_000)
 
-test('user cancellation does not retry a pending tool input', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('user cancellation does not retry a pending tool input', async () => {
   try { const result = await runFixture('cancel'); expect(result.requests).toBe(1); expect(JSON.stringify(result.seen)).not.toContain('Tool input generation exceeded') }
   catch (error) { expect(String(error)).toMatch(/abort|cancel/i) }
 }, 15_000)
 
-test('changing the environment mid-stream does not alter the active timer', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('changing the environment mid-stream does not alter the active timer', async () => {
   const result = await runFixture('change')
   expect(result.requests).toBe(1)
   expect(JSON.stringify(result.seen)).toContain('Tool input generation exceeded')
 }, 15_000)
 
-test.each(['zero', 'invalid'] as const)('%s tool budget leaves the ordinary idle watchdog active', async kind => {
+if (IS_SDK_FIXTURE_CHILD) test.each(['zero', 'invalid'] as const)('%s tool budget leaves the ordinary idle watchdog active', async kind => {
   const result = await runFixture(kind)
   expect(result.requests).toBe(1)
   expect(result.executions).toBe(0)
   expect(JSON.stringify(result.seen)).toMatch(/idle timeout|stream stalled/i)
 }, 15_000)
+
+registerIsolatedSdkFixture(import.meta.url, 7)

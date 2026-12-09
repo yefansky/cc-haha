@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { useMobileBack } from './useMobileBack'
 
 export type DismissReason = 'outside' | 'escape' | 'scroll' | 'resize'
 
@@ -63,6 +64,7 @@ export function useDismissable({
   closeOnViewportChange = false,
   isExempt,
 }: UseDismissableOptions): void {
+  useMobileBack(open && closeOnEscape, () => onDismiss('escape'), () => refs.map(ref => ref.current).find(Boolean) ?? null, 40)
   useEffect(() => {
     if (!open) return
 

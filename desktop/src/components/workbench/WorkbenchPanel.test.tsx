@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import '@testing-library/jest-dom'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import legacyBackHelper from '../../../../mobile-app/app/src/main/assets/back-helper.js?raw'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../workspace/WorkspacePanel', () => ({
@@ -36,6 +37,8 @@ vi.mock('../change-review/ChangeReviewPanel', () => ({
 }))
 
 import { WorkbenchPanel } from './WorkbenchPanel'
+import { Modal } from '../ui/Modal'
+import { handleMobileBack } from '../../hooks/useMobileBack'
 import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useBrowserPanelStore } from '../../stores/browserPanelStore'
@@ -59,6 +62,31 @@ afterEach(() => {
 })
 
 describe('WorkbenchPanel', () => {
+  it('lets the Android compatibility helper activate the real old workbench back button', () => {
+    const previousHandler = window.ccHahaHandleBack
+    const previousPath = window.location.pathname
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 200, height: 60 } as DOMRect)
+    window.history.pushState({}, '', '/device/legacy-test/')
+    delete window.ccHahaHandleBack
+    try {
+      render(<Modal open onClose={() => useWorkspacePanelStore.getState().closePanel(SESSION_ID)} variant="fullscreen"><WorkbenchPanel sessionId={SESSION_ID} mobile /></Modal>)
+      act(() => { expect(window.eval(legacyBackHelper)).toBe('handled') })
+      expect(useWorkspacePanelStore.getState().isPanelOpen(SESSION_ID)).toBe(false)
+    } finally {
+      rect.mockRestore()
+      window.history.pushState({}, '', previousPath)
+      window.ccHahaHandleBack = previousHandler
+    }
+  })
+
+  it('uses the same close action for Android back while preserving the session', () => {
+    useTabStore.getState().openTab(SESSION_ID, 'Chat', 'session')
+    render(<Modal open onClose={() => useWorkspacePanelStore.getState().closePanel(SESSION_ID)} variant="fullscreen"><WorkbenchPanel sessionId={SESSION_ID} mobile /></Modal>)
+    act(() => { expect(handleMobileBack()).toBe(true) })
+    expect(useWorkspacePanelStore.getState().isPanelOpen(SESSION_ID)).toBe(false)
+    expect(useTabStore.getState().activeTabId).toBe(SESSION_ID)
+  })
+
   it('returns from the mobile reader without navigating away from the session', () => {
     render(<WorkbenchPanel sessionId={SESSION_ID} mobile />)
     expect(screen.getByTestId('workspace-panel')).toBeInTheDocument()

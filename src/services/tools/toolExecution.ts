@@ -1,4 +1,5 @@
 import { preserveFileChangeResultMetadata, preserveToolErrorMetadata } from './fileChangeResultMetadata.js'
+import { isInvalidToolInput } from '../../utils/invalidToolInput.js'
 import { feature } from 'bun:bundle'
 import type {
   ContentBlockParam,
@@ -342,6 +343,16 @@ export async function* runToolUse(
   toolUseContext: ToolUseContext,
 ): AsyncGenerator<MessageUpdateLazy, void> {
   const toolName = toolUse.name
+  if (isInvalidToolInput(toolUse.input)) {
+    yield {
+      message: createUserMessage({
+        content: [{ type: 'tool_result', tool_use_id: toolUse.id, is_error: true, content: '<tool_use_error>InputValidationError: Tool input is not valid JSON. Check quotes, escaping and brackets, then retry.</tool_use_error>' }],
+        toolUseResult: 'InputValidationError: invalid JSON',
+        sourceToolAssistantUUID: assistantMessage.uuid,
+      }),
+    }
+    return
+  }
   // First try to find in the available tools (what the model sees)
   let tool = findToolByName(toolUseContext.options.tools, toolName)
 

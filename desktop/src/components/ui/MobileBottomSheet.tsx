@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode, type Ref } from 'react'
+import { useEffect, useRef, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
+import { useMobileBack } from '../../hooks/useMobileBack'
 
 type Props = {
   open: boolean
@@ -34,6 +35,8 @@ export function MobileBottomSheet({
   panelRef,
   testId,
 }: Props) {
+  const shellRef = useRef<HTMLDivElement>(null)
+  useMobileBack(open, onClose, () => shellRef.current, 65)
   useEffect(() => {
     if (!open) return
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -46,7 +49,7 @@ export function MobileBottomSheet({
   if (!open) return null
 
   return createPortal(
-    <div className="fixed inset-0 z-[var(--z-sheet)] bg-black/25" onClick={onClose}>
+    <div ref={shellRef} className="fixed inset-0 z-[var(--z-sheet)] bg-black/25" onClick={onClose}>
       <div
         ref={panelRef}
         id={id}

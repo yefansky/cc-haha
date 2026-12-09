@@ -1,3 +1,4 @@
+import { takeCompactAttempt, CompactBudgetExhausted } from './compactAttemptBudget.js'
 import { feature } from 'bun:bundle'
 import type Anthropic from '@anthropic-ai/sdk'
 import {
@@ -131,6 +132,7 @@ export interface RetryContext {
 }
 
 interface RetryOptions {
+  compactAttemptBudget?: import('./compactAttemptBudget.js').CompactAttemptBudget
   maxRetries?: number
   model: string
   fallbackModel?: string
@@ -323,6 +325,12 @@ export async function* withRetry<T>(
       throw new APIUserAbortError()
     }
 
+    // Do not initialize clients or refresh credentials once the operation is spent.
+    // The actual debit remains immediately before operation dispatch below.
+    if (options.compactAttemptBudget && options.compactAttemptBudget.remaining <= 0) {
+      throw new CannotRetryError(new CompactBudgetExhausted(lastError ?? options.compactAttemptBudget.lastError), retryContext)
+    }
+
     // Capture whether fast mode is active before this attempt
     // (fallback may change the state mid-loop)
     const wasFastModeActive = isFastModeEnabled()
@@ -376,8 +384,12 @@ export async function* withRetry<T>(
         client = await getClient()
       }
 
+      if (options.compactAttemptBudget && options.signal?.aborted) throw new APIUserAbortError()
+      if (!takeCompactAttempt(options.compactAttemptBudget)) throw new CompactBudgetExhausted(lastError ?? options.compactAttemptBudget?.lastError)
       return await operation(client, attempt, retryContext)
     } catch (error) {
+      if (error instanceof CompactBudgetExhausted) throw new CannotRetryError(error, retryContext)
+      if (options.compactAttemptBudget) options.compactAttemptBudget.lastError = error
       lastError = error
       logForDebugging(
         `API error (attempt ${attempt}/${maxRetries + 1}): ${error instanceof APIError ? `${error.status} ${error.message}` : errorMessage(error)}`,

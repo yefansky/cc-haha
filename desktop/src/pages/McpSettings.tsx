@@ -1,3 +1,4 @@
+import { useMobileBack } from '../hooks/useMobileBack'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -475,6 +476,7 @@ export function McpSettings() {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const t = useTranslation()
   const [view, setView] = useState<EditorMode>({ type: 'list' })
+  useMobileBack(view.type !== 'list', () => { setView({ type: 'list' }); selectServer(null) }, () => document.querySelector<HTMLElement>('[data-mcp-back]'), 20)
   const [draft, setDraft] = useState<McpDraft>(createEmptyDraft)
   const [isSaving, setIsSaving] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -771,6 +773,7 @@ export function McpSettings() {
             variant="ghost"
             size="md"
             className="mb-5"
+            data-mcp-back
             onClick={() => {
               setView({ type: 'list' })
               selectServer(null)
@@ -852,6 +855,7 @@ export function McpSettings() {
             variant="ghost"
             size="md"
             className="mb-5"
+            data-mcp-back
             onClick={() => {
               setView({ type: 'list' })
               selectServer(null)

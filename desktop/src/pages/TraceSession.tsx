@@ -1,3 +1,4 @@
+import { useMobileBack } from '../hooks/useMobileBack'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -58,6 +59,7 @@ export function TraceSession({
   pollIntervalMs?: number
 }) {
   const t = useTranslation()
+  useMobileBack(Boolean(onBack), () => onBack?.(), () => document.querySelector<HTMLElement>('[data-trace-back]'), 20)
   const sessionTitle = useSessionStore((s) => s.sessions.find((session) => session.id === sessionId)?.title)
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -364,6 +366,7 @@ function TraceHeader({
             <Button
               variant="ghost"
               size="base"
+              data-trace-back
               onClick={onBack}
               icon={<ArrowLeft size={15} strokeWidth={2} aria-hidden="true" />}
               data-testid="trace-back"

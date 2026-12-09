@@ -1,3 +1,4 @@
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, CircleSlash2, FileText, Folder } from 'lucide-react'
 import { useTranslation } from '../../i18n'
@@ -59,6 +60,7 @@ export function SkillDetailView(props: SkillDetailViewProps) {
   const t = useTranslation()
   const [tab, setTab] = useState<'overview' | 'files'>('overview')
   const headingRef = useRef<HTMLHeadingElement>(null)
+  useMobileBack(true, props.onBack, () => headingRef.current, 20)
 
   useEffect(() => {
     headingRef.current?.focus()
