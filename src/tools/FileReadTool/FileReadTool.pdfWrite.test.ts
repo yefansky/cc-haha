@@ -8,7 +8,6 @@ import { createFileStateCacheWithSizeLimit } from '../../utils/fileStateCache.js
 import * as pdf from '../../utils/pdf.js'
 import { FileWriteTool } from '../FileWriteTool/FileWriteTool.js'
 import { FileReadTool } from './FileReadTool.js'
-import { getImageCreator } from './imageProcessor.js'
 import { asciiPDF } from './fixtures/asciiPDF.js'
 
 const directories: string[] = []
@@ -110,11 +109,6 @@ test('failed PDF Read never authorizes an existing target', async () => {
 
 test('PDF page extraction neither grants full-file Write access nor dedups against a full Read', async () => {
   const { root, filePath, original, replacement } = await fixture()
-  const creator = await getImageCreator()
-  const jpeg = await creator({ create: {
-    width: 4, height: 3, channels: 3, background: { r: 20, g: 40, b: 60 },
-  } }).jpeg().toBuffer()
-  await writeFile(join(root, 'page-1.jpg'), jpeg)
   const extraction = spyOn(pdf, 'extractPDFPages').mockResolvedValue({
     success: true,
     data: { type: 'parts', file: { filePath, originalSize: Buffer.byteLength(original), outputDir: root, count: 1 } },
