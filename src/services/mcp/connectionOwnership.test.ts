@@ -64,3 +64,59 @@ test('retired leased connection cannot start a new MCP tool call', async () => {
     call.mockRestore()
   } finally { await lease.release(); await clearServerCache(name, config) }
 }, 15000)
+
+
+test('retired resource client cannot reconnect through ensureConnectedClient', async () => {
+  const { ensureConnectedClient } = await import('./client.js')
+  const name = 'ownership-resource-fixture'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const lease = acquireConnectionLease(name, config)
+  try {
+    const client = await lease.value
+    if (client.type !== 'connected') throw new Error('fixture failed')
+    await clearServerCache(name, config)
+    await expect(ensureConnectedClient(client)).rejects.toThrow('retired')
+  } finally { await lease.release(); await clearServerCache(name, config) }
+}, 15000)
+
+
+test('retiring a lease does not replay or interrupt an already-running tool', async () => {
+  const { callIdeRpc } = await import('./client.js')
+  const name = 'ownership-running-fixture'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const lease = acquireConnectionLease(name, config)
+  try {
+    const client = await lease.value
+    if (client.type !== 'connected') throw new Error('fixture failed')
+    let finish!: (result: never) => void
+    const call = spyOn(client.client, 'callTool').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const running = callIdeRpc('lookup', {}, client)
+    for (let i = 0; !finish && i < 100; i++) await Bun.sleep(5)
+    expect(finish).toBeDefined()
+    await clearServerCache(name, config)
+    await expect(callIdeRpc('lookup', {}, client)).rejects.toThrow('retired')
+    expect(call).toHaveBeenCalledTimes(1)
+    finish({ content: [{ type: 'text', text: 'done' }] } as never)
+    await expect(running).resolves.toBeDefined()
+    expect(call).toHaveBeenCalledTimes(1)
+    call.mockRestore()
+  } finally { await lease.release(); await clearServerCache(name, config) }
+}, 15000)
+
+
+test('shutdown closes owned transport and prevents later tool calls', async () => {
+  const { callIdeRpc } = await import('./client.js')
+  const { runCleanupFunctions } = await import('../../utils/cleanupRegistry.js')
+  const name = 'ownership-shutdown-fixture'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const lease = acquireConnectionLease(name, config)
+  try {
+    const client = await lease.value
+    if (client.type !== 'connected') throw new Error('fixture failed')
+    const call = spyOn(client.client, 'callTool').mockResolvedValue({ content: [] } as never)
+    await runCleanupFunctions()
+    await expect(callIdeRpc('lookup', {}, client)).rejects.toThrow('retired')
+    expect(call).not.toHaveBeenCalled()
+    call.mockRestore()
+  } finally { await lease.release(); await clearServerCache(name, config) }
+}, 15000)

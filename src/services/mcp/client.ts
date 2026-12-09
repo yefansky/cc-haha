@@ -1570,7 +1570,10 @@ export const connectToServer = memoize(
 
       // Register cleanup for all transport types - even network transports might need cleanup
       // This ensures all MCP servers get properly terminated, not just stdio ones
-      const cleanupUnregister = registerCleanup(cleanup)
+      const cleanupUnregister = registerCleanup(async () => {
+        deferCleanupForOwnedClient(client)
+        await cleanup()
+      })
 
       // Create the wrapped cleanup that includes unregistering
       const wrappedCleanup = async () => {
@@ -1682,12 +1685,14 @@ export async function clearServerCache(
 export async function ensureConnectedClient(
   client: ConnectedMCPServer,
 ): Promise<ConnectedMCPServer> {
+  if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
   // SDK MCP servers run in-process and are handled separately via setupSdkMcpClients
   if (client.config.type === 'sdk') {
     return client
   }
 
   const connectedClient = await connectToServer(client.name, client.config)
+  if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
   if (connectedClient.type !== 'connected') {
     throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
       `MCP server "${client.name}" is not connected`,
