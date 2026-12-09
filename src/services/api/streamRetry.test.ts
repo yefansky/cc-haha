@@ -43,6 +43,47 @@ async function collect(gen: AsyncGenerator<any, void>): Promise<any[]> {
 }
 
 describe('withStreamRetry', () => {
+  test('honors a smaller per-error limit without extending the configured retry budget', async () => {
+    const previous = process.env[RETRY_ENV]
+    try {
+      for (const [configured, expectedCalls] of [['5', 2], ['0', 1]] as const) {
+        process.env[RETRY_ENV] = configured
+        let calls = 0
+        const attempt = () => (async function* () {
+          calls++
+          throw new RetriableStreamError(new Error('stalled tool input'), [], 1)
+        })()
+        const out = await collect(withStreamRetry(attempt, 'test-model', []))
+        expect(calls).toBe(expectedCalls)
+        expect(out.filter(message => message.type === 'system' && message.cause === 'stream_retry')).toHaveLength(expectedCalls - 1)
+        expect(out.at(-1)?.isApiErrorMessage).toBe(true)
+      }
+    } finally {
+      if (previous === undefined) delete process.env[RETRY_ENV]
+      else process.env[RETRY_ENV] = previous
+    }
+  })
+
+  test('a prior generic retry also consumes the stalled-input retry limit', async () => {
+    const previous = process.env[RETRY_ENV]
+    process.env[RETRY_ENV] = '5'
+    try {
+      let calls = 0
+      const attempt = () => (async function* () {
+        calls++
+        throw calls === 1
+          ? new RetriableStreamError(new Error('transport'))
+          : new RetriableStreamError(new Error('stalled tool input'), [], 1)
+      })()
+      const out = await collect(withStreamRetry(attempt, 'test-model', []))
+      expect(calls).toBe(2)
+      expect(out.filter(message => message.type === 'system' && message.cause === 'stream_retry')).toHaveLength(1)
+      expect(out.at(-1)?.isApiErrorMessage).toBe(true)
+    } finally {
+      if (previous === undefined) delete process.env[RETRY_ENV]
+      else process.env[RETRY_ENV] = previous
+    }
+  })
   test('retries after a transient mid-stream error and yields the successful attempt', async () => {
     process.env[RETRY_ENV] = '2'
     let calls = 0

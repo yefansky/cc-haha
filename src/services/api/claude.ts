@@ -189,6 +189,7 @@ import { isMcpInstructionsDeltaEnabled } from "src/utils/mcpInstructionsDelta.js
 import { calculateUSDCost } from "src/utils/modelCost.js";
 import { isOpenAIResponsesModel } from "src/services/openaiAuth/models.js";
 import {
+  canRetryOpenAICodexStreamWithBufferedContent,
   resolveOpenAICodexFirstTokenTimeoutMs,
 } from "src/services/openaiAuth/streamPolicy.js";
 import { endQueryProfile, queryCheckpoint } from "src/utils/queryProfiler.js";
@@ -2088,6 +2089,10 @@ async function* queryModel(
         streamResponse as Response | undefined,
         configuredFirstTokenTimeoutMs,
       );
+    // The response is released by the watchdog before the catch handler runs.
+    const isCodexStream = canRetryOpenAICodexStreamWithBufferedContent(
+      streamResponse as Response | undefined, false,
+    );
     // The idle watchdog waits the first-token budget until the first chunk
     // arrives, then switches to the shorter mid-stream idle budget (#826).
     let currentStreamIdleTimeoutMs = STREAM_FIRST_TOKEN_TIMEOUT_MS;
@@ -2106,6 +2111,7 @@ async function* queryModel(
     let streamAbortReason: "idle" | "max_duration" | "tool_input_duration" | null = null;
     const streamWatchdogState = createStreamWatchdogState();
     let streamWatchdogTimeoutError: StreamWatchdogTimeoutError | null = null;
+    let stalledToolInputProgressed = false;
     // performance.now() snapshot when watchdog fires, for measuring abort propagation delay
     let streamWatchdogFiredAt: number | null = null;
     let streamIdleWarningTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2114,12 +2120,15 @@ async function* queryModel(
     const toolInputDurationGuard = new StreamToolInputDurationGuard({
       enabled: streamWatchdogEnabled,
       timeoutMs: STREAM_TOOL_INPUT_MAX_DURATION_MS,
-      onTimeout: () => {
+      onTimeout: (index) => {
         if (streamIdleAborted || signal.aborted) return;
         toolInputDurationGuard.clear();
         streamIdleAborted = true;
         streamAbortReason = "tool_input_duration";
         streamWatchdogFiredAt = performance.now();
+        const stalledTool = contentBlocks[index];
+        stalledToolInputProgressed = stalledTool?.type === "tool_use" &&
+          typeof stalledTool.input === "string" && stalledTool.input.length > 0;
         streamWatchdogTimeoutError = streamWatchdogState.createTimeoutError("tool_input_duration", STREAM_TOOL_INPUT_MAX_DURATION_MS);
         releaseStreamResources();
       },
@@ -2841,9 +2850,16 @@ async function* queryModel(
         });
       }
 
-      // Tool-input stalls are surfaced without replay, regardless of whether
-      // cancellation ended the SDK iterator cleanly or raised an abort error.
+      // Only the marked Codex transport can retry a progressing input once;
+      // every other tool-input stall remains non-replayable.
       if (!signal.aborted && streamAbortReason === "tool_input_duration" && streamWatchdogTimeoutError) {
+        if (
+          isCodexStream && stalledToolInputProgressed &&
+          !assistantCommitBuffer.hasCrossedSideEffectBoundary() &&
+          !streamWatchdogTimeoutError.streamSnapshot.serverToolUseStarted
+        ) {
+          throw new RetriableStreamError(streamWatchdogTimeoutError, assistantCommitBuffer.flushWithoutToolUse(), 1);
+        }
         throw streamWatchdogTimeoutError;
       }
 

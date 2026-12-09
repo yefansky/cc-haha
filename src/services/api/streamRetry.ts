@@ -60,17 +60,18 @@ export async function* withStreamRetry(
         throw error;
       }
       if (budget) budget.lastError = error.originalError
-      if (i >= maxRetries || (budget !== undefined && budget.remaining <= 0)) {
+      const retryLimit = Math.min(maxRetries, error.retryLimit ?? maxRetries);
+      if (i >= retryLimit || (budget !== undefined && budget.remaining <= 0)) {
         // Retries exhausted — surface the original error as an assistant
         // message, matching queryModel's normal terminal-error behavior.
         logForDebugging(
-          `Transient mid-stream error: retries exhausted after ${maxRetries} attempt(s): ${errorMessage(
+          `Transient mid-stream error: retries exhausted after ${retryLimit} attempt(s): ${errorMessage(
             error.originalError,
           )}`,
           { level: "error" },
         );
         logEvent("tengu_stream_transient_retry_exhausted", {
-          attempts: maxRetries,
+          attempts: retryLimit,
           model:
             model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         });
@@ -83,7 +84,7 @@ export async function* withStreamRetry(
         return;
       }
       logForDebugging(
-        `Transient mid-stream error, retrying (attempt ${i + 1}/${maxRetries}): ${errorMessage(
+        `Transient mid-stream error, retrying (attempt ${i + 1}/${retryLimit}): ${errorMessage(
           error.originalError,
         )}`,
         { level: "warn" },

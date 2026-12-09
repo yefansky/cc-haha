@@ -189,6 +189,7 @@ export class RetriableStreamError extends Error {
   constructor(
     public readonly originalError: unknown,
     bufferedMessages: readonly AssistantMessage[] = [],
+    public readonly retryLimit?: number,
   ) {
     super(errorMessage(originalError))
     this.name = 'RetriableStreamError'
