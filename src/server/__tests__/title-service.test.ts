@@ -204,6 +204,11 @@ describe('titleService', () => {
     expect(deriveTitle('启动项目大脑，yefan1')).toBeUndefined()
   })
 
+  test('drops the private-brain startup phrase while keeping the actual request', () => {
+    expect(deriveTitle('启动私人大脑，检查会话标题')).toBe('检查会话标题')
+    expect(deriveTitle('启动私人大脑')).toBeUndefined()
+  })
+
   test('sends cleaned slash-command text to the title model', async () => {
     let requestBody: {
       messages?: Array<{ content?: string }>
