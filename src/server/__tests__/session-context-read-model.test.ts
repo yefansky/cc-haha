@@ -32,13 +32,20 @@ describe('SessionContextReadModel', () => {
   })
 
   it('returns live when it settles after the budget but before the transcript', async () => {
-    const model = makeModel()
-    const result = await model.read<Context>({
+    const model = makeModel({ hardTimeoutMs: 5_000 })
+    const live = deferred<Context>()
+    const transcriptStarted = deferred<void>()
+    const pending = model.read<Context>({
       sessionId: 'live-beats-transcript',
       identity: {},
-      readLive: async () => { await Bun.sleep(15); return { model: 'live', totalTokens: 140 } },
-      readTranscript: async () => { await Bun.sleep(40); return estimate },
+      readLive: () => live.promise,
+      readTranscript: () => { transcriptStarted.resolve(undefined); return never<Context>() },
     })
+    // Starting the transcript proves the first budget elapsed. Resolve live in
+    // the same task, before either the transcript or the second budget settles.
+    await transcriptStarted.promise
+    live.resolve({ model: 'live', totalTokens: 140 })
+    const result = await pending
     expect(result.context).toEqual({ model: 'live', totalTokens: 140 })
     expect(result.contextEstimate).toBeUndefined()
   })
