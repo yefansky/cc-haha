@@ -16,6 +16,7 @@ import {
 export type FetchedModel = {
   id: string
   ownedBy?: string
+  contextWindow?: number
 }
 
 export type FetchProviderModelsErrorCode =
@@ -286,7 +287,12 @@ export async function fetchProviderModels(
       }
     }
 
-    return { ok: true, models: toFetchedModels(rawList), endpoint }
+    // The meaning of `context_window` is only established for DeepSeek's own
+    // API. Do not apply that interpretation to Codex-compatible catalogs on
+    // other gateways, even when they happen to use the same field name.
+    const sourceUrl = new URL(response.url || endpoint)
+    const isDeepSeekCatalog = sourceUrl.protocol === 'https:' && sourceUrl.hostname === 'api.deepseek.com'
+    return { ok: true, models: toFetchedModels(rawList, isDeepSeekCatalog), endpoint }
   }
 
   return {
@@ -358,7 +364,7 @@ function findModelArray(payload: unknown): unknown[] | null {
 }
 
 /** Map a model array leniently: entries may be plain strings or objects. */
-function toFetchedModels(entries: unknown[]): FetchedModel[] {
+function toFetchedModels(entries: unknown[], isDeepSeekCatalog: boolean): FetchedModel[] {
   const models: FetchedModel[] = []
   const seen = new Set<string>()
 
@@ -367,7 +373,16 @@ function toFetchedModels(entries: unknown[]): FetchedModel[] {
     if (!id || seen.has(id)) continue
     seen.add(id)
     const ownedBy = readModelOwner(entry)
-    models.push(ownedBy ? { id, ownedBy } : { id })
+    const record = entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? entry as Record<string, unknown> : undefined
+    // OpenRouter documents context_length as the total model window; do not
+    // substitute max input or output limits, which have different semantics.
+    const values = [record?.context_length, ...(isDeepSeekCatalog ? [record?.context_window] : [])]
+      .filter((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 16000 && value <= 10000000)
+    // If a catalog supplies conflicting valid totals, use the smaller one so
+    // automatic compaction cannot exceed the lower stated limit.
+    const contextWindow = values.length > 0 ? Math.min(...values) : undefined
+    models.push({ id, ...(ownedBy ? { ownedBy } : {}), ...(contextWindow !== undefined ? { contextWindow } : {}) })
   }
 
   // cc-switch only dedupes on its OAuth path, but duplicate ids are never

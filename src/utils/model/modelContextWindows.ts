@@ -69,29 +69,42 @@ export function normalizeModelContextKey(model: string): string {
     .toLowerCase()
 }
 
-function normalizeWindow(value: unknown): number | undefined {
+function normalizeWindow(value: unknown, minimum = MODEL_CONTEXT_WINDOW_MIN): number | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
     return undefined
   }
-  if (value < MODEL_CONTEXT_WINDOW_MIN || value > MODEL_CONTEXT_WINDOW_MAX) {
+  if (value < minimum || value > MODEL_CONTEXT_WINDOW_MAX) {
     return undefined
   }
   return value
 }
 
-function normalizeConfiguredContextWindows(parsed: unknown): Record<string, number> {
+function normalizeConfiguredContextWindows(parsed: unknown, minimum = MODEL_CONTEXT_WINDOW_MIN): Record<string, number> {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return {}
   }
 
   const windows: Record<string, number> = {}
   for (const [model, value] of Object.entries(parsed)) {
-    const normalized = normalizeWindow(value)
+    const normalized = normalizeWindow(value, minimum)
     if (normalized !== undefined) {
       windows[normalizeModelContextKey(model)] = normalized
     }
   }
   return windows
+}
+
+export const MODEL_MAX_INPUT_TOKENS_ENV_KEY = 'CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS'
+
+/** Input limits are separate from total windows and may be smaller than 16K. */
+export function getModelMaxInputTokensFromEnv(model: string): number | undefined {
+  const raw = process.env[MODEL_MAX_INPUT_TOKENS_ENV_KEY]
+  if (!raw?.trim()) return undefined
+  try {
+    return findConfiguredModelContextWindow(model, normalizeConfiguredContextWindows(JSON.parse(raw), 1))
+  } catch {
+    return undefined
+  }
 }
 
 function findConfiguredModelContextWindow(

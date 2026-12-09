@@ -3,10 +3,38 @@ import { describe, expect, it } from 'vitest'
 import { en } from '../i18n/locales/en'
 import {
   PROVIDER_MODELS_ERROR_KEYS,
+  buildFetchedModelCatalog,
   groupProviderModels,
   providerModelsErrorKey,
 } from './providerModels'
-import type { ProviderModelsErrorCode } from '../types/provider'
+import type { ProviderModelsErrorCode, SavedProvider } from '../types/provider'
+
+describe('buildFetchedModelCatalog', () => {
+  const provider = {
+    id: 'one', presetId: 'custom', name: 'one', baseUrl: 'https://old.test', apiKey: '', apiFormat: 'anthropic',
+    models: { main: 'm', haiku: 'm', sonnet: 'm', opus: 'm' },
+    modelCatalog: [{ id: 'm', capabilities: ['thinking'], contextWindow: 64_000 }],
+  } as SavedProvider
+
+  it('stores a fetched window and preserves unrelated attributes for the same endpoint', () => {
+    expect(buildFetchedModelCatalog([{ id: 'm', contextWindow: 500_000 }], provider, provider.baseUrl))
+      .toEqual([{ id: 'm', capabilities: ['thinking'], contextWindow: 500_000 }])
+    expect(buildFetchedModelCatalog([{ id: 'm' }], provider, provider.baseUrl))
+      .toEqual([{ id: 'm', capabilities: ['thinking'] }])
+  })
+
+  it('keeps old data without a new fetch but clears it on a changed endpoint', () => {
+    expect(buildFetchedModelCatalog(null, provider, provider.baseUrl)).toBeUndefined()
+    expect(buildFetchedModelCatalog(null, provider, 'https://new.test')).toBeNull()
+    expect(buildFetchedModelCatalog([{ id: 'm', contextWindow: 128_000 }], provider, 'https://new.test'))
+      .toEqual([{ id: 'm', capabilities: [], contextWindow: 128_000 }])
+  })
+
+  it('never overwrites an integration-owned transport catalog', () => {
+    const integrated = { ...provider, modelCatalog: [{ id: 'm', capabilities: [], transport: { apiFormat: 'anthropic' as const, endpoint: 'https://api.test' } }] }
+    expect(buildFetchedModelCatalog([{ id: 'm', contextWindow: 500_000 }], integrated, integrated.baseUrl)).toBeUndefined()
+  })
+})
 
 describe('groupProviderModels', () => {
   it('sorts groups alphabetically and keeps the provider order inside a group', () => {
