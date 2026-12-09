@@ -5,6 +5,13 @@ import {
 } from './streamWatchdog.js'
 
 describe('stream watchdog state', () => {
+  test('tool input timeout remains non-retryable even before a tool completes', () => {
+    const state = createStreamWatchdogState()
+    state.recordEvent({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use' } })
+    const error = state.createTimeoutError('tool_input_duration', 600_000)
+    expect(error.code).toBe('STREAM_TOOL_INPUT_DURATION')
+    expect(error.safeToRetryStream()).toBe(false)
+  })
   test('keeps the first-token budget until content deltas arrive', () => {
     const state = createStreamWatchdogState()
 

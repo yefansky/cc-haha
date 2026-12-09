@@ -27,6 +27,14 @@ export type NetworkSettings = {
 export const DEFAULT_AI_REQUEST_TIMEOUT_MS = 600_000
 export const MIN_AI_REQUEST_TIMEOUT_MS = 30_000
 export const MAX_AI_REQUEST_TIMEOUT_MS = 1_800_000
+// Keep the existing desktop floors: tool input must not get a shorter default
+// silence budget than the existing 240s mid-stream watchdog.
+export function resolveStreamToolInputDurationMs(apiTimeoutMs: string | number | undefined, idleMs: string | number | undefined): number {
+  return Math.max(240_000, Number(apiTimeoutMs) || 0, Number(idleMs) || 0)
+}
+export function resolveStreamMaxDurationMs(apiTimeoutMs: string | number | undefined): number {
+  return Math.max(600_000, Number(apiTimeoutMs) || 0)
+}
 export const SYSTEM_PROXY_URL_ENV = 'CC_HAHA_SYSTEM_PROXY_URL'
 export const SYSTEM_PROXY_ERROR_ENV = 'CC_HAHA_SYSTEM_PROXY_ERROR'
 

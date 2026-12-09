@@ -223,6 +223,7 @@ import {
 } from "../../utils/sessionActivity.js";
 import { shouldRetryInterruptedStream, shouldTriggerNonStreamingFallbackForEmptyStream } from "./streamFallback.js";
 import { StreamAssistantCommitBuffer } from "./streamAssistantCommitBuffer.js";
+import { StreamToolInputDurationGuard } from "./streamToolInputDurationGuard.js";
 import { commitOutputLimitResponse, createOutputLimitErrorMessage } from "./streamResponseBoundary.js";
 import {
   StreamWatchdogTimeoutError,
@@ -2053,9 +2054,11 @@ async function* queryModel(
     // 0 disables it (terminal CLI default); the desktop injects a value.
     const STREAM_MAX_DURATION_MS =
       parseInt(process.env.CLAUDE_STREAM_MAX_DURATION_MS || "", 10) || 0;
+    const STREAM_TOOL_INPUT_MAX_DURATION_MS =
+      parseInt(process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS || "", 10) || 0;
     let streamIdleAborted = false;
     // Which watchdog tripped, so the thrown error message is accurate.
-    let streamAbortReason: "idle" | "max_duration" | null = null;
+    let streamAbortReason: "idle" | "max_duration" | "tool_input_duration" | null = null;
     const streamWatchdogState = createStreamWatchdogState();
     let streamWatchdogTimeoutError: StreamWatchdogTimeoutError | null = null;
     // performance.now() snapshot when watchdog fires, for measuring abort propagation delay
@@ -2063,6 +2066,19 @@ async function* queryModel(
     let streamIdleWarningTimer: ReturnType<typeof setTimeout> | null = null;
     let streamIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let streamMaxDurationTimer: ReturnType<typeof setTimeout> | null = null;
+    const toolInputDurationGuard = new StreamToolInputDurationGuard({
+      enabled: streamWatchdogEnabled,
+      timeoutMs: STREAM_TOOL_INPUT_MAX_DURATION_MS,
+      onTimeout: () => {
+        if (streamIdleAborted || signal.aborted) return;
+        toolInputDurationGuard.clear();
+        streamIdleAborted = true;
+        streamAbortReason = "tool_input_duration";
+        streamWatchdogFiredAt = performance.now();
+        streamWatchdogTimeoutError = streamWatchdogState.createTimeoutError("tool_input_duration", STREAM_TOOL_INPUT_MAX_DURATION_MS);
+        releaseStreamResources();
+      },
+    });
     function clearStreamIdleTimers(): void {
       if (streamIdleWarningTimer !== null) {
         clearTimeout(streamIdleWarningTimer);
@@ -2080,7 +2096,9 @@ async function* queryModel(
       }
       // Snapshot the active budget so a fire reports the value it was armed
       // with, even if the phase (first-token → idle) flips between arm and fire.
-      const idleMs = currentStreamIdleTimeoutMs;
+      const idleMs = toolInputDurationGuard.hasActiveInput()
+        ? Math.max(currentStreamIdleTimeoutMs, STREAM_TOOL_INPUT_MAX_DURATION_MS)
+        : currentStreamIdleTimeoutMs;
       const warningMs = idleMs / 2;
       streamIdleWarningTimer = setTimeout(
         (warnMs) => {
@@ -2101,6 +2119,9 @@ async function* queryModel(
         warningMs,
         warningMs,
       );
+      // Each open tool input has its own watchdog. Do not race a global idle
+      // abort against a freshly advanced per-tool deadline.
+      if (toolInputDurationGuard.hasActiveInput()) return;
       streamIdleTimer = setTimeout(() => {
         streamIdleAborted = true;
         streamAbortReason = "idle";
@@ -2255,6 +2276,8 @@ async function* queryModel(
                   ...part.content_block,
                   input: "",
                 };
+                toolInputDurationGuard.start(part.index);
+                resetStreamIdleTimer();
                 break;
               case "server_tool_use":
                 contentBlocks[part.index] = {
@@ -2365,6 +2388,7 @@ async function* queryModel(
                     throw new Error("Content block input is not a string");
                   }
                   contentBlock.input += delta.partial_json;
+                  if (delta.partial_json.length > 0) toolInputDurationGuard.progress(part.index);
                   break;
                 case "text_delta":
                   if (contentBlock.type !== "text") {
@@ -2425,6 +2449,8 @@ async function* queryModel(
             break;
           }
           case "content_block_stop": {
+            toolInputDurationGuard.stop(part.index);
+            resetStreamIdleTimer();
             const contentBlock = contentBlocks[part.index];
             if (!contentBlock) {
               logEvent("tengu_streaming_error", {
@@ -2568,6 +2594,7 @@ async function* queryModel(
       }
       // Clear the idle timeout watchdog now that the stream loop has exited
       clearStreamIdleTimers();
+      toolInputDurationGuard.clear();
       if (streamMaxDurationTimer !== null) {
         clearTimeout(streamMaxDurationTimer);
         streamMaxDurationTimer = null;
@@ -2604,6 +2631,8 @@ async function* queryModel(
             streamAbortReason ?? "idle",
             streamAbortReason === "max_duration"
               ? STREAM_MAX_DURATION_MS
+              : streamAbortReason === "tool_input_duration"
+                ? STREAM_TOOL_INPUT_MAX_DURATION_MS
               : currentStreamIdleTimeoutMs,
           );
       }
@@ -2735,6 +2764,7 @@ async function* queryModel(
     } catch (streamingError) {
       // Clear the idle timeout watchdog on error path too
       clearStreamIdleTimers();
+      toolInputDurationGuard.clear();
       if (streamMaxDurationTimer !== null) {
         clearTimeout(streamMaxDurationTimer);
         streamMaxDurationTimer = null;
@@ -2764,6 +2794,12 @@ async function* queryModel(
           model:
             options.model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         });
+      }
+
+      // Tool-input stalls are surfaced without replay, regardless of whether
+      // cancellation ended the SDK iterator cleanly or raised an abort error.
+      if (!signal.aborted && streamAbortReason === "tool_input_duration" && streamWatchdogTimeoutError) {
+        throw streamWatchdogTimeoutError;
       }
 
       if (streamingError instanceof RetriableStreamError) {
@@ -3020,6 +3056,8 @@ async function* queryModel(
       yield m;
     } finally {
       clearStreamIdleTimers();
+      toolInputDurationGuard.clear();
+      if (streamMaxDurationTimer !== null) clearTimeout(streamMaxDurationTimer);
     }
   } catch (errorFromRetry) {
     // FallbackTriggeredError must propagate to query.ts, which performs the

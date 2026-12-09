@@ -14,7 +14,17 @@ import {
   getNetworkProxyUrl,
   loadNetworkSettings,
   normalizeNetworkSettings,
+  resolveStreamMaxDurationMs,
+  resolveStreamToolInputDurationMs,
 } from '../services/networkSettings.js'
+
+it('keeps existing timeout floors while allowing the request and idle settings to extend them', () => {
+  expect(resolveStreamToolInputDurationMs(30_000, 90_000)).toBe(240_000)
+  expect(resolveStreamToolInputDurationMs(600_000, 240_000)).toBe(600_000)
+  expect(resolveStreamToolInputDurationMs(600_000, 900_000)).toBe(900_000)
+  expect(resolveStreamMaxDurationMs(30_000)).toBe(600_000)
+  expect(resolveStreamMaxDurationMs(1_800_000)).toBe(1_800_000)
+})
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 
 let tmpDir: string

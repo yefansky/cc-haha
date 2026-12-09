@@ -59,6 +59,8 @@ import { attributionHeaderEnvForModel } from './attributionHeaderPolicy.js'
 import {
   buildNetworkEnvironment,
   loadNetworkSettings,
+  resolveStreamMaxDurationMs,
+  resolveStreamToolInputDurationMs,
   SYSTEM_PROXY_URL_ENV,
   type NetworkSettings,
 } from './networkSettings.js'
@@ -206,6 +208,9 @@ type SessionProcess = {
   permissionMode: string
   networkRoutingFingerprint: string
   networkDerivedFirstTokenTimeout: boolean
+  networkDerivedToolInputTimeout: boolean
+  networkDerivedMaxDuration: boolean
+  networkStreamIdleTimeout: string
   sdkToken: string
   sdkSocket: { send(data: string): void } | null
   sdkAttached: Promise<void>
@@ -451,7 +456,7 @@ export class ConversationService {
     // chdir 后落到正确目录。
     //
     const networkSettings = await loadNetworkSettings()
-    const networkRuntimeMetadata: { firstTokenTimeoutDerived: boolean; providerSnapshot?: import('../types/provider.js').SavedProvider } = { firstTokenTimeoutDerived: false }
+    const networkRuntimeMetadata: { firstTokenTimeoutDerived: boolean; toolInputTimeoutDerived: boolean; maxDurationDerived: boolean; streamIdleTimeout: string; providerSnapshot?: import('../types/provider.js').SavedProvider } = { firstTokenTimeoutDerived: false, toolInputTimeoutDerived: false, maxDurationDerived: false, streamIdleTimeout: '240000' }
     const childEnv = await this.buildChildEnv(
       launchWorkDir,
       sdkUrl,
@@ -507,6 +512,9 @@ export class ConversationService {
       permissionMode: options?.permissionMode || 'default',
       networkRoutingFingerprint: networkRoutingFingerprint(networkSettings, childEnv),
       networkDerivedFirstTokenTimeout: networkRuntimeMetadata.firstTokenTimeoutDerived,
+      networkDerivedToolInputTimeout: networkRuntimeMetadata.toolInputTimeoutDerived,
+      networkDerivedMaxDuration: networkRuntimeMetadata.maxDurationDerived,
+      networkStreamIdleTimeout: networkRuntimeMetadata.streamIdleTimeout,
       sdkToken: this.getSdkTokenFromUrl(sdkUrl),
       sdkSocket: null,
       seenSdkMessageUuids: new Set<string>(),
@@ -704,6 +712,12 @@ export class ConversationService {
     }
     if (session.networkDerivedFirstTokenTimeout) {
       variables.CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS = networkEnv.API_TIMEOUT_MS
+    }
+    if (session.networkDerivedToolInputTimeout) {
+      variables.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = String(resolveStreamToolInputDurationMs(networkEnv.API_TIMEOUT_MS, session.networkStreamIdleTimeout))
+    }
+    if (session.networkDerivedMaxDuration) {
+      variables.CLAUDE_STREAM_MAX_DURATION_MS = String(resolveStreamMaxDurationMs(networkEnv.API_TIMEOUT_MS))
     }
 
     const sent = this.sendSdkMessage(sessionId, {
@@ -1792,7 +1806,7 @@ export class ConversationService {
     sdkUrl?: string,
     options?: SessionStartOptions,
     networkSettingsOverride?: NetworkSettings,
-    networkRuntimeMetadata?: { firstTokenTimeoutDerived: boolean; providerSnapshot?: import('../types/provider.js').SavedProvider },
+    networkRuntimeMetadata?: { firstTokenTimeoutDerived: boolean; toolInputTimeoutDerived: boolean; maxDurationDerived: boolean; streamIdleTimeout: string; providerSnapshot?: import('../types/provider.js').SavedProvider },
   ): Promise<Record<string, string>> {
     // Provider isolation: when Desktop has its own provider config/index,
     // strip inherited provider env vars so the child CLI reads fresh values
@@ -1876,6 +1890,12 @@ export class ConversationService {
     const explicitProviderEnv = explicitProvider
       ? await this.providerService.getProviderRuntimeEnv(explicitProvider.id, explicitProvider.modelCatalog?.some(entry => entry.transport) ? explicitProvider : undefined)
       : null
+    const streamIdleTimeout = explicitProviderEnv?.CLAUDE_STREAM_IDLE_TIMEOUT_MS || cleanEnv.CLAUDE_STREAM_IDLE_TIMEOUT_MS || '240000'
+    if (networkRuntimeMetadata) {
+      networkRuntimeMetadata.toolInputTimeoutDerived = !(explicitProviderEnv?.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS || cleanEnv.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS)
+      networkRuntimeMetadata.maxDurationDerived = !(explicitProviderEnv?.CLAUDE_STREAM_MAX_DURATION_MS || cleanEnv.CLAUDE_STREAM_MAX_DURATION_MS)
+      networkRuntimeMetadata.streamIdleTimeout = streamIdleTimeout
+    }
     if (networkRuntimeMetadata && explicitProvider?.modelCatalog?.some(entry => entry.transport)) networkRuntimeMetadata.providerSnapshot = structuredClone(explicitProvider)
     const networkEnv = buildNetworkEnvironment(
       networkSettingsOverride ?? await loadNetworkSettings(),
@@ -1920,7 +1940,8 @@ export class ConversationService {
       // just under 240s apart keeps it alive forever and the request hangs with
       // no completion (#766: "卡住" with slowly growing tokens). This independent
       // cap frees such a stream after a fixed duration regardless of trickle.
-      CLAUDE_STREAM_MAX_DURATION_MS: cleanEnv.CLAUDE_STREAM_MAX_DURATION_MS || '600000',
+      CLAUDE_STREAM_MAX_DURATION_MS: cleanEnv.CLAUDE_STREAM_MAX_DURATION_MS || String(resolveStreamMaxDurationMs(networkEnv.API_TIMEOUT_MS)),
+      CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS: cleanEnv.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS || String(resolveStreamToolInputDurationMs(networkEnv.API_TIMEOUT_MS, streamIdleTimeout)),
       // Time-to-first-token budget: how long to wait for the FIRST streamed
       // chunk after response headers arrive. The idle timer above is the wrong
       // knob for slow prefill — it kills healthy local/3P models that take

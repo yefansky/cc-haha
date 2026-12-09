@@ -189,6 +189,9 @@ describe('ConversationService', () => {
       outputCallbacks: [],
       networkRoutingFingerprint: '',
       networkDerivedFirstTokenTimeout,
+      networkDerivedToolInputTimeout: true,
+      networkDerivedMaxDuration: true,
+      networkStreamIdleTimeout: '240000',
       sdkSocket: {
         send(line: string) {
           sent.push(line)
@@ -306,6 +309,27 @@ describe('ConversationService', () => {
     }
   })
 
+  test('explicit inherited tool and total watchdog values stay explicit', async () => {
+    const oldTool = process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS
+    const oldTotal = process.env.CLAUDE_STREAM_MAX_DURATION_MS
+    process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '700000'
+    process.env.CLAUDE_STREAM_MAX_DURATION_MS = '900000'
+    try {
+      const service = new ConversationService() as any
+      const metadata = { firstTokenTimeoutDerived: false, toolInputTimeoutDerived: true, maxDurationDerived: true, streamIdleTimeout: '' }
+      const env = await service.buildChildEnv('/tmp', undefined, undefined, undefined, metadata)
+      expect(env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS).toBe('700000')
+      expect(env.CLAUDE_STREAM_MAX_DURATION_MS).toBe('900000')
+      expect(metadata.toolInputTimeoutDerived).toBe(false)
+      expect(metadata.maxDurationDerived).toBe(false)
+    } finally {
+      if (oldTool === undefined) delete process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS
+      else process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = oldTool
+      if (oldTotal === undefined) delete process.env.CLAUDE_STREAM_MAX_DURATION_MS
+      else process.env.CLAUDE_STREAM_MAX_DURATION_MS = oldTotal
+    }
+  })
+
   test('builds hidden CLI spawn options for desktop session subprocesses', () => {
     const env = { CLAUDECODE: '1' }
 
@@ -403,6 +427,8 @@ describe('ConversationService', () => {
     const env = (await service.buildChildEnv('/tmp')) as Record<string, string>
 
     expect(env.API_TIMEOUT_MS).toBe('180000')
+    expect(env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS).toBe('240000')
+    expect(env.CLAUDE_STREAM_MAX_DURATION_MS).toBe('600000')
     expect(env.HTTP_PROXY).toBe('http://127.0.0.1:7890')
     expect(env.HTTPS_PROXY).toBe('http://127.0.0.1:7890')
     expect(env.ALL_PROXY).toBe('http://127.0.0.1:7890')
@@ -678,8 +704,29 @@ describe('ConversationService', () => {
       all_proxy: 'http://127.0.0.1:17892',
       API_TIMEOUT_MS: '180000',
       CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS: '180000',
+      CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS: '240000',
+      CLAUDE_STREAM_MAX_DURATION_MS: '600000',
     })
     expect(JSON.parse(sent[1]!).type).toBe('user')
+  })
+
+  test('next turn updates derived tool and total budgets but preserves explicit overrides', async () => {
+    await fs.writeFile(path.join(tmpDir, 'settings.json'), JSON.stringify({ network: { aiRequestTimeoutMs: 600_000 } }), 'utf-8')
+    const service = new ConversationService() as any
+    const sent: string[] = []
+    const derived = installNetworkTestSession(service, 'timeout-derived', sent)
+    const custom = installNetworkTestSession(service, 'timeout-custom', sent)
+    custom.networkDerivedToolInputTimeout = false
+    custom.networkDerivedMaxDuration = false
+    await service.refreshNetworkEnvironmentBeforeTurn('timeout-derived', derived)
+    await service.refreshNetworkEnvironmentBeforeTurn('timeout-custom', custom)
+    await fs.writeFile(path.join(tmpDir, 'settings.json'), JSON.stringify({ network: { aiRequestTimeoutMs: 1_800_000 } }), 'utf-8')
+    expect(await service.refreshNetworkEnvironmentBeforeTurn('timeout-derived', derived)).toBe(true)
+    expect(await service.refreshNetworkEnvironmentBeforeTurn('timeout-custom', custom)).toBe(true)
+    const [derivedUpdate, customUpdate] = sent.map(line => JSON.parse(line).variables)
+    expect(derivedUpdate).toMatchObject({ CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS: '1800000', CLAUDE_STREAM_MAX_DURATION_MS: '1800000' })
+    expect(customUpdate.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS).toBeUndefined()
+    expect(customUpdate.CLAUDE_STREAM_MAX_DURATION_MS).toBeUndefined()
   })
 
   test('sendMessage does not resend network env when the system bridge fingerprint is unchanged', async () => {
