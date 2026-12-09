@@ -6,6 +6,7 @@ import { getEmptyToolPermissionContext, type ToolUseContext } from '../../Tool.j
 import { getChangedFiles } from '../../utils/attachments.js'
 import { cacheToObject, cloneFileStateCache, createFileStateCacheWithSizeLimit } from '../../utils/fileStateCache.js'
 import * as pdf from '../../utils/pdf.js'
+import { getFsImplementation, setFsImplementation } from '../../utils/fsOperations.js'
 import { FileWriteTool } from '../FileWriteTool/FileWriteTool.js'
 import { FileReadTool } from './FileReadTool.js'
 import { asciiPDF } from './fixtures/asciiPDF.js'
@@ -255,4 +256,70 @@ test('PDF unchanged bytes with newer mtime retain existing validation behavior',
   await utimes(filePath, later, later)
   expect(await FileWriteTool.validateInput({ file_path: filePath, content: replacement }, ctx))
     .toMatchObject({ result: false, errorCode: 3 })
+})
+
+
+test('denied PDF Write does not stat or hash an unauthorized path', async () => {
+  const { filePath, replacement } = await fixture()
+  const ctx = context()
+  await FileReadTool.call({ file_path: filePath }, ctx)
+  const originalFs = getFsImplementation()
+  let probes = 0
+  setFsImplementation({
+    ...originalFs,
+    stat: async (...args) => { probes++; return originalFs.stat(...args) },
+    readFileBytes: async (...args) => { probes++; return originalFs.readFileBytes(...args) },
+  })
+  try {
+    const posixPath = filePath.replaceAll('\\', '/')
+    const pattern = posixPath.replace(/^([A-Za-z]):/, (_, drive) => `//${drive.toLowerCase()}`)
+    ctx.getAppState = () => ({
+      toolPermissionContext: { ...getEmptyToolPermissionContext(), alwaysDenyRules: { session: [`Edit(${pattern})`] } },
+    } as never)
+    expect(await FileWriteTool.validateInput({ file_path: filePath, content: replacement }, ctx))
+      .toMatchObject({ result: false, errorCode: 1 })
+    expect(probes).toBe(0)
+  } finally {
+    setFsImplementation(originalFs)
+  }
+})
+
+test('UNC validation does not stat or hash remote paths', async () => {
+  const ctx = context()
+  const filePath = '\\\\example.invalid\\share\\report.pdf'
+  ctx.readFileState.set(filePath, { content: '', timestamp: 0, offset: 1, limit: undefined, pdfSha256: 'a'.repeat(64) })
+  const originalFs = getFsImplementation()
+  let probes = 0
+  setFsImplementation({
+    ...originalFs,
+    stat: async (...args) => { probes++; return originalFs.stat(...args) },
+    readFileBytes: async (...args) => { probes++; return originalFs.readFileBytes(...args) },
+  })
+  try {
+    expect(await FileWriteTool.validateInput({ file_path: filePath, content: 'replacement' }, ctx)).toEqual({ result: true })
+    expect(probes).toBe(0)
+  } finally {
+    setFsImplementation(originalFs)
+  }
+})
+
+test('failed PDF fingerprint reads fail closed during validation and execution', async () => {
+  const { filePath, original, replacement } = await fixture()
+  const ctx = context()
+  await FileReadTool.call({ file_path: filePath }, ctx)
+  const input = { file_path: filePath, content: replacement }
+  const originalFs = getFsImplementation()
+  setFsImplementation({
+    ...originalFs,
+    readFileBytes: async () => { throw new Error('injected hash read failure') },
+    readFileBytesSync: () => { throw new Error('injected sync hash read failure') },
+  })
+  try {
+    expect(await FileWriteTool.validateInput(input, ctx)).toMatchObject({ result: false, errorCode: 3 })
+    await expect(FileWriteTool.call(input, ctx, undefined as never, { uuid: 'hash-read-failure' } as never))
+      .rejects.toThrow('injected sync hash read failure')
+    expect(await readFile(filePath, 'utf8')).toBe(original)
+  } finally {
+    setFsImplementation(originalFs)
+  }
 })
