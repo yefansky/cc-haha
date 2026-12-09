@@ -54,4 +54,28 @@ describe('Electron main window startup', () => {
     expect(reveal).toHaveBeenCalledTimes(1)
     expect(onLoadFailure).toHaveBeenCalledWith(undefined)
   })
+
+  it('reveals the main window and reports a renderer that never finishes loading', async () => {
+    vi.useFakeTimers()
+    const reveal = vi.fn()
+    const onLoadFailure = vi.fn()
+    const startup = loadAndRevealMainWindow({
+      load: () => new Promise<void>(() => {}),
+      beforeReveal: vi.fn(),
+      reveal,
+      onLoadFailure,
+      loadTimeoutMs: 5,
+    })
+
+    await vi.advanceTimersByTimeAsync(5)
+    const result = await startup
+
+    expect(result).toEqual({
+      loaded: false,
+      error: new Error('Electron renderer did not finish loading within 5ms'),
+    })
+    expect(reveal).toHaveBeenCalledOnce()
+    expect(onLoadFailure).toHaveBeenCalledWith(result.loaded ? undefined : result.error)
+    vi.useRealTimers()
+  })
 })
