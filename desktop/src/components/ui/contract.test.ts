@@ -32,10 +32,14 @@ describe('components/ui contract', () => {
     expect(sources.length).toBeGreaterThan(0)
   })
 
-  it.each(sources)('$file imports no store', ({ code }) => {
+  it.each(sources)('$file imports no store except the modal overlay guard', ({ file, code }) => {
     // A primitive that reads a store cannot be reused anywhere the store is not
     // mounted, and cannot be rendered twice with different data.
-    expect(code).not.toMatch(/from\s+['"][^'"]*stores\//)
+    // The shared modal must suppress native child webviews while open (CH-06.9).
+    // Keep this exception exact; Modal.test.tsx checks registration and cleanup.
+    const overlayImport = "import { useSuppressBrowserOverlay } from '../../stores/overlayStore'"
+    const checked = file === 'Modal.tsx' ? code.replace(overlayImport, '') : code
+    expect(checked).not.toMatch(/from\s+['"][^'"]*stores\//)
   })
 
   it.each(sources)('$file imports no api client', ({ code }) => {
