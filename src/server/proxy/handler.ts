@@ -494,7 +494,16 @@ async function handleOpenaiChat(
 
   // Non-streaming
   const responseBody = await upstream.json()
-  const anthropicResponse = openaiChatToAnthropic(responseBody, body.model)
+  let anthropicResponse
+  try {
+    anthropicResponse = openaiChatToAnthropic(responseBody, body.model)
+  } catch (error) {
+    if (error instanceof InvalidProviderToolArgumentsError && traceContext) {
+      trace.recordInBackground({ error: new InvalidProviderToolArgumentsError() })
+      markTraceErrorRecorded(error)
+    }
+    throw error
+  }
   if (traceContext) {
     trace.recordInBackground({
       responseStatus: 200,
@@ -606,7 +615,16 @@ async function handleOpenaiResponses(
   // Non-streaming
   const responseBody = await upstream.json()
   if (transport?.features?.strictStream && responseBody.status !== 'completed') throw new Error('Upstream response did not complete')
-  const anthropicResponse = openaiResponsesToAnthropic(responseBody, body.model, { preserveOpenAIReasoning: transport?.features?.preserveReasoning })
+  let anthropicResponse
+  try {
+    anthropicResponse = openaiResponsesToAnthropic(responseBody, body.model, { preserveOpenAIReasoning: transport?.features?.preserveReasoning })
+  } catch (error) {
+    if (error instanceof InvalidProviderToolArgumentsError && traceContext) {
+      trace.recordInBackground({ error: new InvalidProviderToolArgumentsError() })
+      markTraceErrorRecorded(error)
+    }
+    throw error
+  }
   if (traceContext) {
     trace.recordInBackground({
       responseStatus: 200,
