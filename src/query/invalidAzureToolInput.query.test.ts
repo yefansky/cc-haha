@@ -7,7 +7,7 @@ import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environmen
 import type { Tool, ToolUseContext } from '../Tool.js'
 import type { QueryParams } from '../query.js'
 
-const scenarios = ['azure-mixed', 'azure-cancel', 'azure-incomplete'] as const
+const scenarios = ['azure-mixed', 'azure-null', 'azure-cancel', 'azure-incomplete'] as const
 type Scenario = typeof scenarios[number]
 const resultPrefix = 'PROXY_TOOL_COMMIT_RESULT:'
 const childScenario = process.env.CC_HAHA_PROXY_TOOL_COMMIT_SCENARIO
@@ -70,7 +70,7 @@ async function runScenario(root: string, scenario: Scenario) {
     }
     if (requests === 1) return Response.json({ id: 'azure-fixture', status: scenario === 'azure-incomplete' ? 'incomplete' : 'completed', output: [
       { type: 'function_call', id: 'valid', name: 'FixtureWrite', arguments: args },
-      { type: 'function_call', id: 'invalid', name: 'FixtureWrite', arguments: '{"secret":"DO-NOT-ECHO' },
+      { type: 'function_call', id: 'invalid', name: 'FixtureWrite', arguments: scenario === 'azure-null' ? null : '{"secret":"DO-NOT-ECHO' },
     ] })
     return Response.json({ id: 'done', status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'done' }] }] })
   } })
