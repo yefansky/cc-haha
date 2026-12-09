@@ -3742,6 +3742,14 @@ function runHeadlessStreaming(
           } else {
             await revokeServerTokens(serverName, config)
             const result = await reconnectMcpServerImpl(serverName, config)
+            if (isMcpServerDisabled(serverName)) {
+              setAppState(prev => {
+                const disabled = disableStaleMcpReconnect(serverName, config, result.client, prev.mcp, dynamicMcpState)
+                dynamicMcpState = disabled.dynamic
+                return { ...prev, mcp: disabled.mcp }
+              })
+              sendControlResponseSuccess(message, {})
+            } else {
             const prefix = getMcpPrefix(serverName)
             setAppState(prev => ({
               ...prev,
@@ -3770,6 +3778,7 @@ function runHeadlessStreaming(
               },
             }))
             sendControlResponseSuccess(message, {})
+            }
           }
         } else if (message.request.subtype === 'apply_flag_settings') {
           // Snapshot the current model before applying — we need to detect

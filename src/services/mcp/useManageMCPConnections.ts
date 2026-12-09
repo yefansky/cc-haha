@@ -232,11 +232,19 @@ export function useManageMCPConnections(
     if (updates.length === 0) return
     pendingUpdatesRef.current = []
 
+    const safeUpdates: PendingUpdate[] = []
+    for (const queuedUpdate of updates) {
+      const disabled = isMcpServerDisabled(queuedUpdate.name)
+      if (queuedUpdate.type === 'disabled' && !disabled) continue
+      if (disabled && queuedUpdate.type === 'connected') void queuedUpdate.cleanup()
+      safeUpdates.push(disabled && queuedUpdate.type !== 'disabled'
+        ? { name: queuedUpdate.name, type: 'disabled', config: queuedUpdate.config }
+        : queuedUpdate)
+    }
     setAppState(prevState => {
       let mcp = prevState.mcp
 
-      for (const update of updates) {
-        if (update.type === 'disabled' && !isMcpServerDisabled(update.name)) continue
+      for (const update of safeUpdates) {
         const {
           tools: rawTools,
           commands: rawCmds,

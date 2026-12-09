@@ -14,12 +14,14 @@ process.env.ANTHROPIC_API_KEY = 'test-key'
 
 const mcpClient = { ...await import('../services/mcp/client.js') }
 const mcpConfig = { ...await import('../services/mcp/config.js') }
+const mcpAuth = { ...await import('../services/mcp/auth.js') }
 
 let isDisabled = false
 let hasConfig = true
 let resolveReconnect: ((result: ReturnType<typeof reconnectResult>) => void) | undefined
 const cleanup = mock(async () => {})
 const clearServerCache = mock(async () => {})
+const revokeServerTokens = mock(async () => {})
 
 function reconnectResult(
   client: MCPServerConnection = connectedClient(),
@@ -86,6 +88,8 @@ mock.module('../services/mcp/config.js', () => ({
   },
 }))
 
+mock.module('../services/mcp/auth.js', () => ({ ...mcpAuth, revokeServerTokens }))
+
 const { __runHeadlessStreamingForTests } = await import('./print.js')
 
 function startHeadless(input: Stream<string>, initialClient?: MCPServerConnection) {
@@ -150,6 +154,7 @@ afterEach(() => {
 afterAll(() => {
   mock.module('../services/mcp/client.js', () => mcpClient)
   mock.module('../services/mcp/config.js', () => mcpConfig)
+  mock.module('../services/mcp/auth.js', () => mcpAuth)
   if (originalAnthropicApiKey === undefined) {
     delete process.env.ANTHROPIC_API_KEY
   } else {
@@ -392,3 +397,20 @@ test.each(['mcp_reconnect', 'mcp_toggle'] as const)(
     }
   },
 )
+
+
+test('clear auth reconnect cannot restore a server disabled while it was connecting', async () => {
+  const input = new Stream<string>()
+  const { output, getState } = startHeadless(input)
+  try {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'clear', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    isDisabled = true
+    resolveReconnect!(reconnectResult(connectedClient(), true))
+    await nextControlResponse(output)
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(getState().mcp.clients[0]?.type).toBe('disabled')
+    expect(getState().mcp.tools.some(t => t.name?.startsWith('mcp__test-server__'))).toBe(false)
+  } finally { input.done() }
+})
