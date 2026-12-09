@@ -527,8 +527,10 @@ function buildTaskRowsFromTaskTools(
     if (message.type !== 'tool_use') continue
 
     if (message.toolName === 'TaskCreate') {
+      const toolResult = resultsByToolUseId.get(message.toolUseId)
+      if (toolResult?.isError) continue
       const input = isRecordValue(message.input) ? message.input : {}
-      const result = parseCreatedTaskResult(resultsByToolUseId.get(message.toolUseId)?.content)
+      const result = parseCreatedTaskResult(toolResult?.content)
       const taskId = result?.id || stringField(input, 'taskId') || stringField(input, 'id') || `${createIndex + 1}`
       const row = buildTaskToolRow(taskId, input, createIndex, result)
       rowsByTaskId.set(taskId, row)
@@ -593,7 +595,7 @@ function buildTaskRowsFromTurnMessages(
       latestTodoWrite = message
       latestTodoWriteIndex = index
     } else if (message.type === 'tool_use' && message.toolName === 'TaskCreate') {
-      latestTaskToolIndex = index
+      if (!resultsByToolUseId.get(message.toolUseId)?.isError) latestTaskToolIndex = index
     } else if (message.type === 'tool_use' && message.toolName === 'TaskUpdate') {
       const input = isRecordValue(message.input) ? message.input : {}
       if (isSuccessfulTaskUpdate(input, resultsByToolUseId.get(message.toolUseId))) {

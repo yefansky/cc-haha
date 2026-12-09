@@ -69,7 +69,9 @@ export const TaskCreateTool = buildTool({
     return isTodoV2Enabled()
   },
   isConcurrencySafe() {
-    return true
+    // Task IDs follow lock acquisition order, so serialize calls to preserve
+    // the tool-use order expected by subsequent TaskUpdate calls.
+    return false
   },
   toAutoClassifierInput(input) {
     return input.subject
