@@ -1,4 +1,4 @@
-import { retireLeasedConnection } from './connectionOwnership.js'
+import { deferCleanupForOwnedClient, isOwnedClientRetired, retireLeasedConnection } from './connectionOwnership.js'
 import { feature } from 'bun:bundle'
 import type {
   Base64ImageSource,
@@ -1574,6 +1574,10 @@ export const connectToServer = memoize(
 
       // Create the wrapped cleanup that includes unregistering
       const wrappedCleanup = async () => {
+        if (deferCleanupForOwnedClient(client)) {
+          if (connectionAttemptsByKey.get(attempt.key) === attempt) connectToServer.cache.delete(attempt.key)
+          return
+        }
         cleanupUnregister?.()
         await cleanup()
       }
@@ -3034,6 +3038,7 @@ async function callMCPTool({
   _meta?: Record<string, unknown>
   structuredContent?: Record<string, unknown>
 }> {
+  if (isOwnedClientRetired(client)) throw new Error(`MCP connection "${name}" was retired`)
   const toolStartTime = Date.now()
   let progressInterval: NodeJS.Timeout | undefined
 

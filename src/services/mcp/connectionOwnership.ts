@@ -4,6 +4,7 @@ import type { MCPServerConnection, ScopedMcpServerConfig } from './types.js'
 type Record = { refs: number; retired: boolean; pending: Promise<MCPServerConnection>; cleanup?: Promise<void> }
 const current = new Map<string, Record>()
 const byPromise = new WeakMap<Promise<MCPServerConnection>, Record>()
+const byClient = new WeakMap<object, Record>()
 
 export function acquireConnectionLease(name: string, config: ScopedMcpServerConfig) {
   const key = getServerCacheKey(name, config)
@@ -12,6 +13,8 @@ export function acquireConnectionLease(name: string, config: ScopedMcpServerConf
     const pending = connectToServer(name, config)
     record = { refs: 0, retired: false, pending }
     current.set(key, record); byPromise.set(pending, record)
+    const registered = record
+    void pending.then(client => { if (client.type === 'connected') byClient.set(client.client, registered) })
   }
   const selected = record
   selected.refs++
@@ -41,3 +44,13 @@ export async function retireLeasedConnection(pending: Promise<MCPServerConnectio
   if (record.refs === 0) await cleanup(record)
   return true
 }
+
+// Compatibility bridge for legacy callers holding the raw connected object.
+export function deferCleanupForOwnedClient(client: object): boolean {
+  const record = byClient.get(client)
+  if (!record || record.refs === 0) return false
+  record.retired = true
+  return true
+}
+
+export function isOwnedClientRetired(client: object): boolean { return byClient.get(client)?.retired === true }

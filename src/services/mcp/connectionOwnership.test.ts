@@ -1,5 +1,5 @@
 import '../../../preload.ts'
-import { expect, test } from 'bun:test'
+import { expect, test, spyOn } from 'bun:test'
 import { resolve } from 'node:path'
 import { acquireConnectionLease } from './connectionOwnership.js'
 import { clearServerCache, fetchToolsForClient } from './client.js'
@@ -31,4 +31,36 @@ test('a new lease after invalidation begins never receives the retired generatio
     try { expect(await next.value).not.toBe(first); await invalidating }
     finally { await next.release() }
   } finally { await old.release(); await clearServerCache(name, config) }
+}, 15000)
+
+
+test('legacy direct cleanup cannot close a connection held by a subscriber', async () => {
+  const name = 'ownership-direct-fixture'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const old = acquireConnectionLease(name, config)
+  try {
+    const first = await old.value
+    if (first.type !== 'connected') throw new Error('fixture failed')
+    await first.cleanup()
+    expect((await fetchToolsForClient(first)).length).toBeGreaterThan(0)
+    const next = acquireConnectionLease(name, config)
+    try { expect(await next.value).not.toBe(first) } finally { await next.release() }
+  } finally { await old.release(); await clearServerCache(name, config) }
+}, 15000)
+
+
+test('retired leased connection cannot start a new MCP tool call', async () => {
+  const { callIdeRpc } = await import('./client.js')
+  const name = 'ownership-revoked-fixture'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const lease = acquireConnectionLease(name, config)
+  try {
+    const client = await lease.value
+    if (client.type !== 'connected') throw new Error('fixture failed')
+    const call = spyOn(client.client, 'callTool').mockResolvedValue({ content: [{ type: 'text', text: 'fixture' }] } as never)
+    await clearServerCache(name, config)
+    await expect(callIdeRpc('lookup', {}, client)).rejects.toThrow('retired')
+    expect(call).not.toHaveBeenCalled()
+    call.mockRestore()
+  } finally { await lease.release(); await clearServerCache(name, config) }
 }, 15000)
