@@ -7,7 +7,7 @@ import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environmen
 import type { Tool, ToolUseContext } from '../Tool.js'
 import type { QueryParams } from '../query.js'
 
-const scenarios = ['azure-mixed', 'azure-cancel'] as const
+const scenarios = ['azure-mixed', 'azure-cancel', 'azure-incomplete'] as const
 type Scenario = typeof scenarios[number]
 const resultPrefix = 'PROXY_TOOL_COMMIT_RESULT:'
 const childScenario = process.env.CC_HAHA_PROXY_TOOL_COMMIT_SCENARIO
@@ -68,7 +68,7 @@ async function runScenario(root: string, scenario: Scenario) {
       abortRequest?.()
       await Bun.sleep(100)
     }
-    if (requests === 1) return Response.json({ id: 'azure-fixture', status: 'completed', output: [
+    if (requests === 1) return Response.json({ id: 'azure-fixture', status: scenario === 'azure-incomplete' ? 'incomplete' : 'completed', output: [
       { type: 'function_call', id: 'valid', name: 'FixtureWrite', arguments: args },
       { type: 'function_call', id: 'invalid', name: 'FixtureWrite', arguments: '{"secret":"DO-NOT-ECHO' },
     ] })
@@ -199,7 +199,7 @@ for (const scenario of scenarios) {
       const resultLine = stdout.split('\n').find(line => line.startsWith(resultPrefix))
       expect(resultLine, stdout + stderr).toBeDefined()
       const result = JSON.parse(resultLine!.slice(resultPrefix.length))
-      if (scenario === 'azure-cancel') {
+      if (scenario === 'azure-cancel' || scenario === 'azure-incomplete') {
         expect(result.requests).toBe(1)
         expect(result.executions).toBe(0)
         expect(result.permissions).toBe(0)

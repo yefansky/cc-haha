@@ -1135,6 +1135,24 @@ async function* queryModel(
         signal,
       });
 
+      // Azure returns its entire response in one JSON document. Treat a
+      // completed-looking tool block in an incomplete response just as the
+      // SSE path does: never dispatch it or auto-replay its side effects.
+      if (signal.aborted) throw new APIUserAbortError();
+      if (result.stopReason === "max_tokens") {
+        const truncatedToolUse = result.content.some(block => block.type === "tool_use");
+        const safeContent = result.content.filter(block => block.type !== "tool_use");
+        if (safeContent.length > 0) {
+          yield {
+            message: { id: result.responseId ?? randomUUID(), model: options.model, role: "assistant", content: safeContent, stop_reason: result.stopReason, usage: result.usage },
+            requestId: result.responseId ?? undefined,
+            type: "assistant", uuid: randomUUID(), timestamp: new Date().toISOString(),
+          };
+        }
+        yield createOutputLimitErrorMessage({ stopReason: "max_tokens", maxOutputTokens, truncatedToolUse });
+        return;
+      }
+
       const assistantMessage: AssistantMessage = {
         message: {
           id: result.responseId ?? randomUUID(),

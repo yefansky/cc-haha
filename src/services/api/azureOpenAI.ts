@@ -326,6 +326,9 @@ export function parseAzureOpenAIResponse(response: OpenAIResponse): {
   responseId?: string
   stopReason: 'end_turn' | 'tool_use' | 'max_tokens'
 } {
+  if (response.status && response.status !== 'completed' && response.status !== 'incomplete') {
+    throw new Error('Azure OpenAI response did not complete')
+  }
   const contentBlocks: BetaContentBlock[] = []
 
   if (Array.isArray(response.output)) {

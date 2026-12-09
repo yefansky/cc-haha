@@ -15,3 +15,6 @@ test.each(['', '{}', '\uFEFF{}', '{"__unparsedToolInput":{"raw":"x","len":1}}'])
   if (block?.type !== 'tool_use') throw new Error('missing tool')
   expect(isInvalidToolInput(block.input)).toBe(false)
 })
+test.each(['failed', 'cancelled', 'in_progress'])('Azure does not accept %s as completed', status => {
+  expect(() => parseAzureOpenAIResponse({ status, output: [{ type: 'function_call', name: 'Fixture', arguments: '{}' }] })).toThrow('did not complete')
+})
