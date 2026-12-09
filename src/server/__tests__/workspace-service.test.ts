@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import * as os from 'node:os'
@@ -476,6 +476,24 @@ describe('WorkspaceService', () => {
     })
     await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await fs.readdir(workspaceDir)).toEqual([])
+  })
+
+  it('fails closed when the filesystem cannot publish an exclusive hard link', async () => {
+    const workspaceDir = await makeTempDir('workspace-service-review-link-unsupported-')
+    const target = path.join(workspaceDir, 'unsupported.txt')
+    const service = new WorkspaceService(async () => workspaceDir)
+    const link = spyOn(fs, 'link').mockRejectedValueOnce(
+      Object.assign(new Error('hard links unsupported'), { code: 'ENOTSUP' }),
+    )
+    try {
+      const result = await service.writeTextFile('session-1', 'unsupported.txt', null, 'must not publish\n')
+      expect(link).toHaveBeenCalledTimes(1)
+      expect(result).toMatchObject({ state: 'error' })
+      await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await fs.readdir(workspaceDir)).toEqual([])
+    } finally {
+      link.mockRestore()
+    }
   })
 
   it('rejects unsafe or unwritable parents when creating a missing review file', async () => {
