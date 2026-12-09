@@ -77,7 +77,11 @@ function isBlockedExecutablePath(realPath: string, isDirectory: boolean) {
 
 export async function openExternalUrl(target: string): Promise<void> {
   const { shell } = await import('electron')
-  await shell.openExternal(normalizeExternalUrl(target))
+  await shell.openExternal(normalizeExternalUrl(target), externalOpenOptions(process.platform))
+}
+
+export function externalOpenOptions(platform: NodeJS.Platform): { logUsage: true } | undefined {
+  return platform === 'win32' ? { logUsage: true } : undefined
 }
 
 export function normalizeSystemSettingsUrl(target: string): string {

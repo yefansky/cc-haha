@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expandTildePath, normalizeExternalUrl, normalizeOpenPath, normalizeSystemSettingsUrl } from './shell'
+import { expandTildePath, externalOpenOptions, normalizeExternalUrl, normalizeOpenPath, normalizeSystemSettingsUrl } from './shell'
 
 describe('Electron shell service', () => {
   it('allows only explicit external URL schemes', () => {
@@ -10,6 +10,12 @@ describe('Electron shell service', () => {
     expect(normalizeExternalUrl('mailto:support@example.com')).toBe('mailto:support@example.com')
     expect(() => normalizeExternalUrl('file:///tmp/report.md')).toThrow('Unsupported external URL scheme')
     expect(() => normalizeExternalUrl('/tmp/report.md')).toThrow('absolute URLs')
+  })
+
+  it('marks user initiated Windows external launches for the OS URL handler', () => {
+    expect(externalOpenOptions('win32')).toEqual({ logUsage: true })
+    expect(externalOpenOptions('darwin')).toBeUndefined()
+    expect(externalOpenOptions('linux')).toBeUndefined()
   })
 
   it('allows only existing non-executable file-system paths for openPath', () => {
