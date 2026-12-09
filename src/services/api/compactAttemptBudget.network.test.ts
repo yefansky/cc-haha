@@ -56,6 +56,20 @@ test('mock network counts shared budget across independent requests', async () =
     expect(requests[0]).toContain('/openai/responses')
     expect(azureBudget.remaining).toBe(0)
     expect(String(azureBudget.lastError)).toContain('400')
+    const azureCancelled = new AbortController()
+    azureCancelled.abort()
+    const untouched = createCompactAttemptBudget(1)
+    try {
+      await queryModelWithoutStreaming({
+        messages: [createUserMessage({ content: 'synthetic' })], systemPrompt: asSystemPrompt([]),
+        thinkingConfig: { type: 'disabled' }, tools: [], signal: azureCancelled.signal,
+        options: { model: 'test-model', querySource: 'compact', agents: [], mcpTools: [], isNonInteractiveSession: true,
+          hasAppendSystemPrompt: false, getToolPermissionContext: async () => getEmptyToolPermissionContext(), compactAttemptBudget: untouched },
+      })
+    } catch { /* cancellation may reject */ }
+    expect(requests).toHaveLength(1)
+    expect(untouched.remaining).toBe(1)
+
     delete process.env.CLAUDE_CODE_USE_AZURE_OPENAI
     requests.length = 0
     const first = createCompactAttemptBudget(1), second = createCompactAttemptBudget(1)
@@ -71,6 +85,20 @@ test('mock network counts shared budget across independent requests', async () =
     expect(requests).toHaveLength(2)
     await query()
     expect(requests).toHaveLength(3)
+    const cancelled = new AbortController()
+    cancelled.abort()
+    const cancelBudget = createCompactAttemptBudget(1)
+    try {
+      await queryModelWithoutStreaming({
+        messages: [createUserMessage({ content: 'synthetic' })], systemPrompt: asSystemPrompt([]),
+        thinkingConfig: { type: 'disabled' }, tools: [], signal: cancelled.signal,
+        options: { model: 'claude-sonnet-4-5', querySource: 'compact', agents: [], mcpTools: [],
+          isNonInteractiveSession: true, hasAppendSystemPrompt: false, getToolPermissionContext: async () => getEmptyToolPermissionContext(), compactAttemptBudget: cancelBudget },
+      })
+    } catch { /* cancellation may be surfaced as a rejected query */ }
+    expect(requests).toHaveLength(3)
+    expect(cancelBudget.remaining).toBe(1)
+
 
 
   } finally {

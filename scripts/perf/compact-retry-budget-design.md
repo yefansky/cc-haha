@@ -7,3 +7,7 @@
 - 默认关闭，仅 `CC_HAHA_EXPERIMENTAL_COMPACT_BUDGET=1` 时完整/部分压缩创建独立预算；缺省预算保持原有路径。预算通过压缩 fork 的显式 override → ToolUseContext → query → Anthropic 流/非流 withRetry，另在 Azure 直发前扣减；不自动传给其他子代理。流内 RetriableStreamError 保存错误并在预算耗尽时结束重试；PTL 和 fallback 开始前检查预算。摘要模板未改。
 - 本地 fake Anthropic 接口对同一预算 2 连续发 3 次查询，实收 2；fake Azure 预算 1 连续发 2 次实收 1；两个预算并发各 1 次互不影响，无预算第三次正常发送。80 项包括既有 TokenHub proxy、截断提交缓冲、超时和重试测试通过。仅客户端派发次数，不计代理内重试；请求原语测试不是压缩完整 fork/PTL/fallback 系统验收。
 - 尚未验证完整压缩调用链中 hook、fork→流→非流→PTL 联合场景、真实模型、真实 TokenHub、进程崩溃及现场恢复；预算耗尽后错误是否完整显示及旧上下文完整保留需专门系统测试。实验不能默认开启或宣称生产通过。test 直接继承进程中的非模型环境变量，mock 指向 loopback，非 OS 级断网。
+
+## 整链补充（2026-12-09）
+- Windows 实际 CLI、空私有配置和 loopback 模拟服务：截断流压缩设最大重试 2，服务实收压缩请求 3 次、没有 compact boundary；失败后同一会话发下一问成功，捕获的请求包含原始用户消息。模拟 prompt-too-long 返回时实收压缩请求 3 次且无 boundary，但未证明进入截头 PTL 的内部路径。两项均通过。客户端使用受控 PATH 系统变量与假配置；非 OS 级网络隔离。压缩测试会把虚拟数据保留在 `G:/tmp/cc-haha-tracking-tests/cc-haha-print-compaction-*`，此前清理工具被策略拒绝，未绕过。
+- Anthropic 和 Azure 模拟接口中，发送前取消后网络请求次数不增加、预算不消耗；修复 Azure 实验路径发送前取消仍扣预算。运行中取消、工具调用中断、PTL 截头、原始错误向界面的完整语义和 TokenHub 实际网关仍待系统验证，不能宣称完整验收或默认启用。

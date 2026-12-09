@@ -1119,6 +1119,7 @@ async function* queryModel(
           ? (options.temperatureOverride ?? 1)
           : undefined;
 
+      if (options.compactAttemptBudget && signal.aborted) throw new APIUserAbortError();
       if (!takeCompactAttempt(options.compactAttemptBudget)) throw new CompactBudgetExhausted(options.compactAttemptBudget?.lastError);
       const result = await requestAzureOpenAI({
         model: options.model,
