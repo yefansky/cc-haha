@@ -219,6 +219,7 @@ import {
   setupSdkMcpClients,
   connectToServer,
   clearServerCache,
+  revokeServerCache,
   fetchToolsForClient,
   areMcpConfigsEqual,
   reconnectMcpServerImpl,
@@ -3341,9 +3342,7 @@ function runHeadlessStreaming(
               ...currentAppState.mcp.clients,
             ].find(c => c.name === serverName)
             markDisabled(config)
-            if (client && client.type === 'connected') {
-              await clearServerCache(serverName, config)
-            }
+            await revokeServerCache(serverName, config, client?.type === 'connected' ? client : undefined)
             sendControlResponseSuccess(message)
           } else {
             // Enabling: persist + reconnect
@@ -5651,16 +5650,12 @@ export async function reconcileMcpServers(
   for (const name of [...toRemove, ...toReplace]) {
     const client = newClients.find(c => c.name === name)
     const config = currentState.configs[name]
-    if (client && config) {
-      if (client.type === 'connected') {
-        try {
-          await client.cleanup()
-        } catch (e) {
-          logError(e)
-        }
+    if (config) {
+      try {
+        await revokeServerCache(name, config, client?.type === 'connected' ? client : undefined)
+      } catch (e) {
+        logError(e)
       }
-      // Clear the memoization cache
-      await clearServerCache(name, config)
     }
 
     // Remove tools from this server

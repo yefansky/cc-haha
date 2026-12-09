@@ -34,12 +34,23 @@ test('real local stdio MCP stays enabled and discoverable after disable, re-enab
   try {
     await send('add', { subtype: 'mcp_set_servers', servers })
     await send('context1', { subtype: 'get_context_usage', estimateOnly: true }); expect(hasTool()).toBe(true)
+    const oldClient = state.mcp.clients.find(c => c.name === 'fixture')
+    const oldTool = state.mcp.tools.find(t => t.name === 'mcp__fixture__lookup')
+    expect(oldClient).toBeDefined(); expect(oldTool).toBeDefined()
     await send('disable', { subtype: 'mcp_toggle', serverName: 'fixture', enabled: false })
     await send('context2', { subtype: 'get_context_usage', estimateOnly: true }); expect(hasTool()).toBe(false)
+    const context = { abortController: new AbortController(), setAppState: () => {}, options: { mcpClients: [oldClient] } }
+    await expect(oldTool!.call({}, context as any, (() => {}) as any, { type: 'assistant', uuid: 'fixture', message: { content: [] } } as any)).rejects.toThrow('retired')
     await send('enable', { subtype: 'mcp_toggle', serverName: 'fixture', enabled: true })
     await send('reconcile', { subtype: 'mcp_set_servers', servers })
     await send('context3', { subtype: 'get_context_usage', estimateOnly: true }); expect(hasTool()).toBe(true)
     expect(state.mcp.clients.find(c => c.name === 'fixture')?.type).toBe('connected')
+    const reenabledClient = state.mcp.clients.find(c => c.name === 'fixture')
+    const reenabledTool = state.mcp.tools.find(t => t.name === 'mcp__fixture__lookup')
+    expect(reenabledClient).toBeDefined(); expect(reenabledTool).toBeDefined()
+    await send('remove', { subtype: 'mcp_set_servers', servers: {} })
+    const removedContext = { abortController: new AbortController(), setAppState: () => {}, options: { mcpClients: [reenabledClient] } }
+    await expect(reenabledTool!.call({}, removedContext as any, (() => {}) as any, { type: 'assistant', uuid: 'fixture-removed', message: { content: [] } } as any)).rejects.toThrow('retired')
   } finally {
     await send('remove', { subtype: 'mcp_set_servers', servers: {} })
     input.done()
