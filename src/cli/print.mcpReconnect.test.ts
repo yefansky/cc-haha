@@ -19,6 +19,8 @@ const contextModule = { ...await import('../commands/context/context-noninteract
 let assembledTools: Tool[] = []
 const fixtureTool = { name: 'mcp__test-server__lookup', isReadOnly: () => true, isEnabled: () => true } as unknown as Tool
 
+let resolveDynamicConnect: ((client: ConnectedMCPServer) => void) | undefined
+let deferDynamicConnect = false
 let isDisabled = false
 let hasConfig = true
 let resolveReconnect: ((result: ReturnType<typeof reconnectResult>) => void) | undefined
@@ -79,7 +81,7 @@ mock.module('../services/mcp/client.js', () => ({
       resolveReconnect = resolve
     }),
   clearServerCache,
-  connectToServer: async () => connectedClient(),
+  connectToServer: async () => deferDynamicConnect ? new Promise<ConnectedMCPServer>(resolve => { resolveDynamicConnect = resolve }) : connectedClient(),
   fetchToolsForClient: async () => [fixtureTool],
 }))
 
@@ -156,6 +158,8 @@ async function nextControlResponse(output: AsyncIterable<unknown>) {
 
 afterEach(() => {
   hasConfig = true
+  deferDynamicConnect = false
+  resolveDynamicConnect = undefined
   isDisabled = false
   resolveReconnect = undefined
   resolveOAuth = undefined
@@ -519,7 +523,63 @@ test('superseded OAuth must not close a shared client while enable is pending', 
     const shared = connectedClient(); oldReconnect(reconnectResult(shared, true)); await Bun.sleep(10)
     expect(cleanup).not.toHaveBeenCalled()
     resolveReconnect!(reconnectResult(shared, true)); await enabled
+    await Bun.sleep(20)
     expect(cleanup).not.toHaveBeenCalled()
     expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(shared)
+  } finally { input.done() }
+}, 15000)
+
+
+test('background OAuth cannot override a dynamic configuration being added', async () => {
+  const input = new Stream<string>(); const { output, getState } = startHeadless(input)
+  const iterator = output[Symbol.asyncIterator]()
+  const send = async (id: string, request: object) => {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: id, request })}\n`)
+    for (;;) { const { value, done } = await iterator.next(); if (done) throw new Error('Missing response'); if (value.type === 'control_response' && value.response.request_id === id) return value }
+  }
+  try {
+    await send('auth-dynamic', { subtype: 'mcp_authenticate', serverName: 'test-server' }); resolveOAuth!()
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined(); const oldReconnect = resolveReconnect!
+    deferDynamicConnect = true
+    const add = send('dynamic-add', { subtype: 'mcp_set_servers', servers: { 'test-server': { type: 'sse', url: 'https://example.com/mcp' } } })
+    for (let i = 0; !resolveDynamicConnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveDynamicConnect).toBeDefined()
+    const shared = connectedClient(); oldReconnect(reconnectResult(shared, true)); await Bun.sleep(10)
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).not.toBe(shared)
+    resolveDynamicConnect!(shared); await add
+    await Bun.sleep(20)
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(shared)
+    await send('dynamic-context', { subtype: 'get_context_usage', estimateOnly: true })
+    expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(true)
+  } finally { input.done() }
+}, 15000)
+
+test('different stale OAuth client closes after dynamic connection publishes', async () => {
+  const input = new Stream<string>(); const { output, getState } = startHeadless(input)
+  const iterator = output[Symbol.asyncIterator]()
+  const send = async (id: string, request: object) => {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: id, request })}\n`)
+    for (;;) { const { value, done } = await iterator.next(); if (done) throw new Error('Missing response'); if (value.type === 'control_response' && value.response.request_id === id) return value }
+  }
+  try {
+    await send('auth-dynamic', { subtype: 'mcp_authenticate', serverName: 'test-server' }); resolveOAuth!()
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined(); const oldReconnect = resolveReconnect!
+    deferDynamicConnect = true
+    const add = send('dynamic-add', { subtype: 'mcp_set_servers', servers: { 'test-server': { type: 'sse', url: 'https://example.com/mcp' } } })
+    for (let i = 0; !resolveDynamicConnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveDynamicConnect).toBeDefined()
+    const staleCleanup = mock(async () => {}); const stale = { ...connectedClient(), cleanup: staleCleanup }; const shared = connectedClient(); oldReconnect(reconnectResult(stale, true)); await Bun.sleep(10)
+    expect(staleCleanup).not.toHaveBeenCalled()
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).not.toBe(shared)
+    resolveDynamicConnect!(shared); await add
+    await Bun.sleep(20)
+    expect(staleCleanup).toHaveBeenCalledTimes(1)
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(shared)
+    await send('dynamic-context', { subtype: 'get_context_usage', estimateOnly: true })
+    expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(true)
   } finally { input.done() }
 }, 15000)

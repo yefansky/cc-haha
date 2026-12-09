@@ -1477,7 +1477,28 @@ function runHeadlessStreaming(
 
   // Any later operation invalidates background OAuth reconnects for this name.
   const mcpOperationGeneration = new Map<string, number>()
-  const pendingMcpOperations = new Set<string>()
+  const pendingMcpOperations = new Map<string, number>()
+  const deferredMcpCleanup = new Map<string, MCPServerConnection[]>()
+  const beginMcpOperation = (name: string) => pendingMcpOperations.set(name, (pendingMcpOperations.get(name) ?? 0) + 1)
+  const finishMcpOperation = (name: string) => {
+    const remaining = (pendingMcpOperations.get(name) ?? 1) - 1
+    if (remaining > 0) { pendingMcpOperations.set(name, remaining); return }
+    pendingMcpOperations.delete(name)
+    // Run after the current operation publishes its resulting client.
+    setTimeout(() => {
+      if (pendingMcpOperations.has(name)) return
+      const stale = deferredMcpCleanup.get(name) ?? []
+      deferredMcpCleanup.delete(name)
+      const current = getAppState().mcp.clients.find(c => c.name === name)
+      const closed = new Set<object>()
+      for (const client of stale) {
+        if (client.type === 'connected' && !closed.has(client.client) && (current?.type !== 'connected' || current.client !== client.client)) {
+          closed.add(client.client)
+          void client.cleanup()
+        }
+      }
+    }, 0)
+  }
   const invalidateMcpOperation = (name: string) => {
     const next = (mcpOperationGeneration.get(name) ?? 0) + 1
     mcpOperationGeneration.set(name, next)
@@ -1584,7 +1605,7 @@ function runHeadlessStreaming(
       const affectedNames = new Set([...Object.keys(dynamicMcpState.configs), ...Object.keys(servers)])
       for (const name of affectedNames) {
         invalidateMcpOperation(name)
-        pendingMcpOperations.add(name)
+        beginMcpOperation(name)
       }
       const oldSdkClientNames = new Set(sdkClients.map(c => c.name))
 
@@ -1597,7 +1618,7 @@ function runHeadlessStreaming(
           setAppState,
         )
       } finally {
-        for (const name of affectedNames) pendingMcpOperations.delete(name)
+        for (const name of affectedNames) finishMcpOperation(name)
       }
 
       // Update SDK state (need to mutate sdkMcpConfigs since it's shared)
@@ -3157,10 +3178,10 @@ function runHeadlessStreaming(
           if (!config) {
             sendControlResponseError(message, `Server not found: ${serverName}`)
           } else {
-            pendingMcpOperations.add(serverName)
+            beginMcpOperation(serverName)
             let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
             try { result = await reconnectMcpServerImpl(serverName, config) }
-            finally { pendingMcpOperations.delete(serverName) }
+            finally { finishMcpOperation(serverName) }
             // If the server was disabled while the reconnect was in flight,
             // close any fresh connection and keep the disabled state
             if (isMcpServerDisabled(serverName)) {
@@ -3322,10 +3343,10 @@ function runHeadlessStreaming(
           } else {
             // Enabling: persist + reconnect
             setMcpServerEnabled(serverName, true)
-            pendingMcpOperations.add(serverName)
+            beginMcpOperation(serverName)
             let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
             try { result = await reconnectMcpServerImpl(serverName, config) }
-            finally { pendingMcpOperations.delete(serverName) }
+            finally { finishMcpOperation(serverName) }
             // If the server was disabled while the reconnect was in flight,
             // close any fresh connection and keep the disabled state
             if (isMcpServerDisabled(serverName)) {
@@ -3491,8 +3512,14 @@ function runHeadlessStreaming(
                     const current = getAppState().mcp.clients.find(c => c.name === serverName)
                     // Do not close a potentially shared client while a later
                     // operation is still pending or owns the same transport.
-                    if (!pendingMcpOperations.has(serverName) && result.client.type === 'connected' && current?.type === 'connected' && current.client !== result.client.client) {
-                      void result.client.cleanup()
+                    if (result.client.type === 'connected') {
+                      if (pendingMcpOperations.has(serverName)) {
+                        const stale = deferredMcpCleanup.get(serverName) ?? []
+                        stale.push(result.client)
+                        deferredMcpCleanup.set(serverName, stale)
+                      } else if (current?.type !== 'connected' || current.client !== result.client.client) {
+                        void result.client.cleanup()
+                      }
                     }
                     return
                   }
@@ -3787,10 +3814,10 @@ function runHeadlessStreaming(
             )
           } else {
             await revokeServerTokens(serverName, config)
-            pendingMcpOperations.add(serverName)
+            beginMcpOperation(serverName)
             let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
             try { result = await reconnectMcpServerImpl(serverName, config) }
-            finally { pendingMcpOperations.delete(serverName) }
+            finally { finishMcpOperation(serverName) }
             if (isMcpServerDisabled(serverName)) {
               setAppState(prev => {
                 const disabled = disableStaleMcpReconnect(
