@@ -130,3 +130,39 @@ test('a normally closed HTTP transport can reconnect for a later resource read',
     expect(calls).toBe(2)
   } finally { await clearServerCache(name, config); server.stop(true) }
 }, 15000)
+
+test('revoking a pending HTTP connection cannot invalidate a later re-enabled connection', async () => {
+  let initializations = 0; let reads = 0; let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    if (req.method !== 'POST') return new Response(null, { status: 405 })
+    const message = await req.json() as any
+    if (!message.id && message.method?.startsWith('notifications/')) return new Response(null, { status: 202 })
+    const headers = { 'content-type': 'application/json', 'mcp-session-id': `generation-${initializations}` }
+    if (message.method === 'initialize') {
+      const number = ++initializations
+      if (number === 1) await gate
+      headers['mcp-session-id'] = `generation-${number}`
+      return Response.json({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: { resources: {} }, serverInfo: { name: 'fixture', version: '1' } } }, { headers })
+    }
+    if (message.method === 'resources/read') { reads++; return Response.json({ jsonrpc: '2.0', id: message.id, result: { contents: [{ uri: 'test://item', text: 'ok' }] } }, { headers }) }
+    return Response.json({ jsonrpc: '2.0', id: message.id, result: {} }, { headers })
+  } })
+  const name = 'pending-reenable'; const config = { type: 'http' as const, url: `http://127.0.0.1:${server.port}/mcp`, scope: 'dynamic' as const }
+  try {
+    const oldPromise = connectToServer(name, config)
+    for (let i = 0; initializations === 0 && i < 100; i++) await Bun.sleep(5)
+    expect(initializations).toBe(1)
+    const revoke = revokeServerCache(name, config)
+    const newPromise = connectToServer(name, config)
+    const fresh = await newPromise
+    expect(fresh.type).toBe('connected')
+    release()
+    const old = await oldPromise
+    await revoke
+    expect(old.type).toBe('connected')
+    await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [old] } } as any, (() => {}) as any, {} as any)).rejects.toThrow('retired')
+    await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [fresh] } } as any, (() => {}) as any, {} as any)).resolves.toMatchObject({ data: { contents: [{ text: 'ok' }] } })
+    expect(reads).toBe(1)
+  } finally { release(); await clearServerCache(name, config); server.stop(true) }
+}, 15000)
