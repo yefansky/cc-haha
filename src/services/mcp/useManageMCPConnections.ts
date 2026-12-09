@@ -14,6 +14,7 @@ import {
 } from './client.js'
 import type {
   MCPServerConnection,
+  ConnectedMCPServer,
   ScopedMcpServerConfig,
   ServerResource,
 } from './types.js'
@@ -168,6 +169,47 @@ export function useManageMCPConnections(
 
   // Track active reconnection attempts to allow cancellation
   const reconnectTimersRef = useRef<Map<string, NodeJS.Timeout>>(new Map())
+  const reconnectGenerationRef = useRef(new Map<string, number>())
+  const reconnectOwnersRef = useRef(new Map<string, {
+    active: Set<number>
+    stale: Set<ConnectedMCPServer>
+    winner?: ConnectedMCPServer
+  }>())
+  const nextGeneration = (name: string) => {
+    const generation = (reconnectGenerationRef.current.get(name) ?? 0) + 1
+    reconnectGenerationRef.current.set(name, generation)
+    return generation
+  }
+  const beginReconnect = (name: string, generation: number) => {
+    let owners = reconnectOwnersRef.current.get(name)
+    if (!owners) {
+      owners = { active: new Set(), stale: new Set() }
+      reconnectOwnersRef.current.set(name, owners)
+    }
+    owners.active.add(generation)
+  }
+  const finishReconnect = (name: string, generation: number, client?: MCPServerConnection) => {
+    const owners = reconnectOwnersRef.current.get(name)!
+    const superseded = reconnectGenerationRef.current.get(name) !== generation
+    owners.active.delete(generation)
+    if (client?.type === 'connected') {
+      if (superseded) owners.stale.add(client)
+      else owners.winner = client
+    }
+    if (owners.active.size === 0) {
+      const current = store.getState().mcp.clients.find(c => c.name === name)
+      const closed = new Set<ConnectedMCPServer['client']>()
+      for (const stale of owners.stale) {
+        if (stale.client !== owners.winner?.client && !closed.has(stale.client) && (current?.type !== 'connected' || stale.client !== current.client)) {
+          closed.add(stale.client)
+          void stale.cleanup()
+        }
+      }
+      reconnectOwnersRef.current.delete(name)
+    }
+    return superseded
+  }
+
 
   // Dedup the --channels blocked warning per skip kind so that a user who
   // sees "run /login" (auth skip), logs in, then hits the policy gate
@@ -395,6 +437,7 @@ export function useManageMCPConnections(
               }
 
               // Attempt reconnection with exponential backoff
+              const generation = nextGeneration(client.name)
               const reconnectWithBackoff = async () => {
                 for (
                   let attempt = 1;
@@ -402,7 +445,7 @@ export function useManageMCPConnections(
                   attempt++
                 ) {
                   // Check if server was disabled while we were waiting
-                  if (isMcpServerDisabled(client.name)) {
+                  if (reconnectGenerationRef.current.get(client.name) !== generation || isMcpServerDisabled(client.name)) {
                     logMCPDebug(
                       client.name,
                       `Server disabled during reconnection, stopping retry`,
@@ -419,12 +462,17 @@ export function useManageMCPConnections(
                   })
 
                   const reconnectStartTime = Date.now()
+                  beginReconnect(client.name, generation)
+                  let finished = false
                   try {
                     const result = await reconnectMcpServerImpl(
                       client.name,
                       client.config,
                     )
                     const elapsed = Date.now() - reconnectStartTime
+                    const superseded = finishReconnect(client.name, generation, result.client)
+                    finished = true
+                    if (superseded) return
 
                     if (result.client.type === 'connected') {
                       logMCPDebug(
@@ -452,6 +500,7 @@ export function useManageMCPConnections(
                       return
                     }
                   } catch (error) {
+                    if (!finished && finishReconnect(client.name, generation)) return
                     const elapsed = Date.now() - reconnectStartTime
                     logMCPError(
                       client.name,
@@ -1086,8 +1135,12 @@ export function useManageMCPConnections(
         reconnectTimersRef.current.delete(serverName)
       }
 
-      const result = await reconnectMcpServerImpl(serverName, client.config)
-
+      const generation = nextGeneration(serverName)
+      beginReconnect(serverName, generation)
+      let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
+      try { result = await reconnectMcpServerImpl(serverName, client.config) }
+      catch (error) { finishReconnect(serverName, generation); throw error }
+      if (finishReconnect(serverName, generation, result.client)) return result
       onConnectionAttempt(result)
 
       // Don't throw, just let UI handle the client type in case the reconnect failed
@@ -1108,6 +1161,7 @@ export function useManageMCPConnections(
       }
 
       const isCurrentlyDisabled = client.type === 'disabled'
+      const generation = nextGeneration(serverName)
 
       if (!isCurrentlyDisabled) {
         // Cancel any pending automatic reconnection attempt
@@ -1141,8 +1195,11 @@ export function useManageMCPConnections(
         })
 
         // Reconnect the server
-        const result = await reconnectMcpServerImpl(serverName, client.config)
-
+        beginReconnect(serverName, generation)
+        let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
+        try { result = await reconnectMcpServerImpl(serverName, client.config) }
+        catch (error) { finishReconnect(serverName, generation); throw error }
+        if (finishReconnect(serverName, generation, result.client)) return
         onConnectionAttempt(result)
       }
     },
