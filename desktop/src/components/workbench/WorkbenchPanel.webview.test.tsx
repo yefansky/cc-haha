@@ -25,6 +25,16 @@ const { bridge } = vi.hoisted(() => ({
   },
 }))
 vi.mock('../../lib/previewBridge', () => ({ previewBridge: bridge }))
+vi.mock('../../lib/desktopHost', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/desktopHost')>()
+  return {
+    ...actual,
+    getDesktopHost: () => {
+      const host = actual.getDesktopHost()
+      return { ...host, capabilities: { ...host.capabilities, previewWebview: true } }
+    },
+  }
+})
 vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}) }))
 
 // Keep the file workspace a lightweight stub — this test is about the webview.
