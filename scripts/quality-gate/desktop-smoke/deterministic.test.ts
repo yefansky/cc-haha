@@ -30,7 +30,7 @@ describe('deterministic desktop UI smoke setup', () => {
     expect(bootstrap).toContain(`localStorage.setItem('cc-haha-locale', "${DESKTOP_UI_SMOKE_LOCALE}")`)
     expect(bootstrap).toContain('cc-haha-open-tabs')
     expect(bootstrap).toContain('session-1')
-    // No runtime is pinned: the lane must exercise the default no-provider path.
+    // No session runtime is pinned: the lane uses the isolated default provider.
     expect(bootstrap).toContain("localStorage.removeItem('cc-haha-session-runtime')")
   })
 
