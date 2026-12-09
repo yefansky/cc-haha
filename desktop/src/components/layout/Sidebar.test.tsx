@@ -350,6 +350,46 @@ describe('Sidebar', () => {
     expect(screen.getByTestId('sidebar-title-region')).toHaveAttribute('data-desktop-drag-region')
   })
 
+  it('does not create duplicate sessions while a sidebar creation is pending', async () => {
+    let finish!: (id: string) => void
+    createSession.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve }))
+    render(<Sidebar />)
+    const button = screen.getByRole('button', { name: 'New Session' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(createSession).toHaveBeenCalledTimes(1)
+    await act(async () => { finish('session-only') })
+    expect(connectToSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows another creation after the previous request fails', async () => {
+    createSession.mockRejectedValueOnce(new Error('creation failed')).mockResolvedValueOnce('session-retry')
+    render(<Sidebar />)
+    const button = screen.getByRole('button', { name: 'New Session' })
+    await act(async () => { fireEvent.click(button) })
+    await act(async () => { fireEvent.click(button) })
+    expect(createSession).toHaveBeenCalledTimes(2)
+    expect(connectToSession).toHaveBeenCalledWith('session-retry')
+  })
+
+  it('allows pending creations for different project folders', async () => {
+    let finishAlpha!: (id: string) => void
+    let finishBeta!: (id: string) => void
+    createSession.mockReturnValueOnce(new Promise<string>(resolve => { finishAlpha = resolve }))
+      .mockReturnValueOnce(new Promise<string>(resolve => { finishBeta = resolve }))
+    useSessionStore.setState({ sessions: [
+      makeSession('alpha-1', 'Alpha', '/workspace/alpha', new Date().toISOString()),
+      makeSession('beta-1', 'Beta', '/workspace/beta', new Date().toISOString()),
+    ] })
+    render(<Sidebar />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session in alpha' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New session in beta' }))
+    expect(createSession).toHaveBeenCalledTimes(2)
+    await act(async () => { finishAlpha('alpha-new'); finishBeta('beta-new') })
+    expect(connectToSession).toHaveBeenCalledWith('alpha-new')
+    expect(connectToSession).toHaveBeenCalledWith('beta-new')
+  })
+
   // The header used to render both "Claude Code Haha" and "cc-haha" and hide
   // one with a container query, so the app answered to two names depending on
   // how far the sidebar had been dragged. Only the short one ships now — and

@@ -381,7 +381,10 @@ export function Sidebar({ isMobile = false, onRequestClose }: SidebarProps) {
     clearProjectDragState()
   }, [clearProjectDragState, draggingProjectKey, hiddenProjectKeys, orderedProjectGroups, persistSidebarProjectPreferences, pinnedProjectKeys, pinnedSessionIds, projectDropTarget, projectOrganization, projectSortBy])
 
+  const pendingSessionCreations = useRef(new Set<string | undefined>())
   const createSessionForWorkDir = useCallback(async (workDir?: string) => {
+    if (pendingSessionCreations.current.has(workDir)) return
+    pendingSessionCreations.current.add(workDir)
     try {
       const sessionId = await useSessionStore.getState().createSession(workDir)
       restoreHiddenProjectForWorkDir(workDir)
@@ -393,6 +396,8 @@ export function Sidebar({ isMobile = false, onRequestClose }: SidebarProps) {
         type: 'error',
         message: error instanceof Error ? error.message : t('sidebar.sessionListFailed'),
       })
+    } finally {
+      pendingSessionCreations.current.delete(workDir)
     }
   }, [addToast, closeMobileDrawer, restoreHiddenProjectForWorkDir, t])
 
