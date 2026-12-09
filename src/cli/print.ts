@@ -3339,6 +3339,13 @@ function runHeadlessStreaming(
                       : omit(prev.mcp.resources, serverName),
                 },
               }))
+              if (dynamicMcpState.clients.some(c => c.name === serverName)) {
+                dynamicMcpState = {
+                  ...dynamicMcpState,
+                  clients: dynamicMcpState.clients.map(c => c.name === serverName ? result.client : c),
+                  tools: [...dynamicMcpState.tools.filter(t => !t.name?.startsWith(prefix)), ...result.tools],
+                }
+              }
               if (result.client.type === 'connected') {
                 registerElicitationHandlers([result.client])
                 reregisterChannelHandlerAfterReconnect(result.client)

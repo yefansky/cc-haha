@@ -15,6 +15,9 @@ process.env.ANTHROPIC_API_KEY = 'test-key'
 const mcpClient = { ...await import('../services/mcp/client.js') }
 const mcpConfig = { ...await import('../services/mcp/config.js') }
 const mcpAuth = { ...await import('../services/mcp/auth.js') }
+const contextModule = { ...await import('../commands/context/context-noninteractive.js') }
+let assembledTools: Tool[] = []
+const fixtureTool = { name: 'mcp__test-server__lookup', isReadOnly: () => true, isEnabled: () => true } as unknown as Tool
 
 let isDisabled = false
 let hasConfig = true
@@ -71,6 +74,8 @@ mock.module('../services/mcp/client.js', () => ({
       resolveReconnect = resolve
     }),
   clearServerCache,
+  connectToServer: async () => connectedClient(),
+  fetchToolsForClient: async () => [fixtureTool],
 }))
 
 mock.module('../services/mcp/config.js', () => ({
@@ -89,6 +94,7 @@ mock.module('../services/mcp/config.js', () => ({
 }))
 
 mock.module('../services/mcp/auth.js', () => ({ ...mcpAuth, revokeServerTokens }))
+mock.module('../commands/context/context-noninteractive.js', () => ({ ...contextModule, collectContextData: async ({ options }: any) => { assembledTools = options.tools; return {} } }))
 
 const { __runHeadlessStreamingForTests } = await import('./print.js')
 
@@ -155,6 +161,7 @@ afterAll(() => {
   mock.module('../services/mcp/client.js', () => mcpClient)
   mock.module('../services/mcp/config.js', () => mcpConfig)
   mock.module('../services/mcp/auth.js', () => mcpAuth)
+  mock.module('../commands/context/context-noninteractive.js', () => contextModule)
   if (originalAnthropicApiKey === undefined) {
     delete process.env.ANTHROPIC_API_KEY
   } else {
@@ -414,3 +421,39 @@ test('clear auth reconnect cannot restore a server disabled while it was connect
     expect(getState().mcp.tools.some(t => t.name?.startsWith('mcp__test-server__'))).toBe(false)
   } finally { input.done() }
 })
+
+
+test('dynamic server tools disappear on disable and return after re-enable in the actual request pool', async () => {
+  const input = new Stream<string>()
+  const { output, getState } = startHeadless(input)
+  const iterator = output[Symbol.asyncIterator]()
+  const send = async (id: string, request: object) => {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: id, request })}\n`)
+    for (;;) { const { value, done } = await iterator.next(); if (done) throw new Error('Missing response'); if (value.type === 'control_response' && value.response.request_id === id) return value }
+  }
+  try {
+    await send('add', { subtype: 'mcp_set_servers', servers: { 'test-server': { type: 'sse', url: 'https://example.com/mcp' } } })
+    await send('before', { subtype: 'get_context_usage', estimateOnly: true })
+    expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(true)
+    await send('disable', { subtype: 'mcp_toggle', serverName: 'test-server', enabled: false })
+    await send('disabled-context', { subtype: 'get_context_usage', estimateOnly: true })
+    expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(false)
+    expect(getState().mcp.tools.some(t => t.name === fixtureTool.name)).toBe(false)
+    const enabled = send('enable', { subtype: 'mcp_toggle', serverName: 'test-server', enabled: true })
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    resolveReconnect!(reconnectResult(connectedClient(), true))
+    await enabled
+    await send('enabled-context', { subtype: 'get_context_usage', estimateOnly: true })
+    expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(true)
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')?.type).toBe('connected')
+    expect(getState().mcp.tools.some(t => t.name === fixtureTool.name)).toBe(true)
+    expect(getState().mcp.resources['test-server']).toHaveLength(1)
+    // A subsequent no-op reconciliation reprojects the dynamic state into
+    // AppState; a stale disabled client must not overwrite the active one.
+    await send('reconcile', { subtype: 'mcp_set_servers', servers: { 'test-server': { type: 'sse', url: 'https://example.com/mcp' } } })
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')?.type).toBe('connected')
+    await send('after-reconcile', { subtype: 'get_context_usage', estimateOnly: true })
+    expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(true)
+  } finally { input.done() }
+}, 15000)
