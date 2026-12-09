@@ -4,6 +4,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod/v4'
 import { ensureConnectedClient } from '../../services/mcp/client.js'
+import { acquireConnectionLease, acquireSdkConnectionLease, isOwnedClientRetired, isConnectionLeaseReleased } from '../../services/mcp/connectionOwnership.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import {
@@ -91,14 +92,27 @@ export const ReadMcpResourceTool = buildTool({
       throw new Error(`Server "${serverName}" does not support resources`)
     }
 
-    const connectedClient = await ensureConnectedClient(client)
-    const result = (await connectedClient.client.request(
-      {
-        method: 'resources/read',
-        params: { uri },
-      },
-      ReadResourceResultSchema,
-    )) as ReadResourceResult
+    if (isConnectionLeaseReleased(client) || isOwnedClientRetired(client.client)) {
+      throw new Error(`MCP connection "${serverName}" was retired`)
+    }
+    const lease = client.config.type === 'sdk'
+      ? acquireSdkConnectionLease(client)
+      : acquireConnectionLease(client.name, client.config)
+    let result: ReadResourceResult
+    try {
+      await ensureConnectedClient(client)
+      const connectedClient = await lease.value
+      if (connectedClient.type !== 'connected') throw new Error(`Server "${serverName}" is not connected`)
+      if (connectedClient.client !== client.client || isConnectionLeaseReleased(connectedClient) || isOwnedClientRetired(connectedClient.client)) {
+        throw new Error(`MCP connection "${serverName}" was retired`)
+      }
+      result = (await connectedClient.client.request(
+        { method: 'resources/read', params: { uri } },
+        ReadResourceResultSchema,
+      )) as ReadResourceResult
+    } finally {
+      await lease.release()
+    }
 
     // Intercept any blob fields: decode, write raw bytes to disk with a
     // mime-derived extension, and replace with a path. Otherwise the base64
