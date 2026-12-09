@@ -8007,77 +8007,87 @@ describe('chatStore history mapping', () => {
   })
 
   it('flushes a cached stop failure when a task start makes history stale', async () => {
-    let resolveHistory!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
-    let resolveReload!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
-    vi.mocked(sessionsApi.getMessages)
-      .mockReturnValueOnce(new Promise((resolve) => {
-        resolveHistory = resolve
-      }))
-      .mockReturnValueOnce(new Promise((resolve) => {
-        resolveReload = resolve
-      }))
-    useChatStore.setState({
-      sessions: {
-        [TEST_SESSION_ID]: makeSession({ chatState: 'idle' }),
-      },
-    })
+    vi.useFakeTimers()
+    try {
+      const sessionId = 'cached-stop-failure-stale-history'
+      let resolveHistory!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
+      let resolveReload!: (value: { messages: MessageEntry[]; taskNotifications: [] }) => void
+      vi.mocked(sessionsApi.getMessages)
+        .mockReturnValueOnce(new Promise((resolve) => {
+          resolveHistory = resolve
+        }))
+        .mockReturnValueOnce(new Promise((resolve) => {
+          resolveReload = resolve
+        }))
+      useChatStore.setState({
+        sessions: {
+          [sessionId]: makeSession({ chatState: 'idle' }),
+        },
+      })
 
-    const historyLoad = useChatStore.getState().loadHistory(TEST_SESSION_ID)
-    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
-      type: 'background_task_stop_failed',
-      taskId: 'agent-task-cold-order',
-      message: 'Agent was still starting',
-    })
-    expect(
-      useChatStore.getState().sessions[TEST_SESSION_ID]?.pendingBackgroundTaskStopFailures,
-    ).toEqual({ 'agent-task-cold-order': 'Agent was still starting' })
+      const historyLoad = useChatStore.getState().loadHistory(sessionId)
+      useChatStore.getState().handleServerMessage(sessionId, {
+        type: 'background_task_stop_failed',
+        taskId: 'agent-task-cold-order',
+        message: 'Agent was still starting',
+      })
+      expect(
+        useChatStore.getState().sessions[sessionId]?.pendingBackgroundTaskStopFailures,
+      ).toEqual({ 'agent-task-cold-order': 'Agent was still starting' })
 
-    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
-      type: 'system_notification',
-      subtype: 'task_started',
-      data: {
-        task_id: 'agent-task-cold-order',
-        tool_use_id: 'agent-tool-cold-order',
-        task_type: 'local_agent',
-        description: 'Late task start',
-      },
-    })
-    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
-      type: 'session_state',
-      turnState: 'idle',
-    })
-    resolveHistory({ messages: [], taskNotifications: [] })
-    await historyLoad
+      useChatStore.getState().handleServerMessage(sessionId, {
+        type: 'system_notification',
+        subtype: 'task_started',
+        data: {
+          task_id: 'agent-task-cold-order',
+          tool_use_id: 'agent-tool-cold-order',
+          task_type: 'local_agent',
+          description: 'Late task start',
+        },
+      })
+      useChatStore.getState().handleServerMessage(sessionId, {
+        type: 'session_state',
+        turnState: 'idle',
+      })
+      resolveHistory({ messages: [], taskNotifications: [] })
+      await historyLoad
 
-    await vi.waitFor(() => {
+      await vi.advanceTimersByTimeAsync(0)
       expect(sessionsApi.getMessages).toHaveBeenCalledTimes(2)
-    })
-    resolveReload({
-      messages: [{
-        id: 'stale-reload-answer',
-        type: 'assistant',
-        timestamp: '2026-07-10T00:00:00.000Z',
-        content: [{ type: 'text', text: 'stale reload answer' }],
-      }],
-      taskNotifications: [],
-    })
-    await new Promise((resolve) => setTimeout(resolve, 0))
+      resolveReload({
+        messages: [{
+          id: 'stale-reload-answer',
+          type: 'assistant',
+          timestamp: '2026-07-10T00:00:00.000Z',
+          content: [{ type: 'text', text: 'stale reload answer' }],
+        }],
+        taskNotifications: [],
+      })
+      await vi.advanceTimersByTimeAsync(0)
 
-    const session = useChatStore.getState().sessions[TEST_SESSION_ID]
-    expect(session?.historyStatus).toBe('idle')
-    expect(session?.pendingBackgroundTaskStopFailures).toEqual({})
-    expect(session?.backgroundAgentTasks?.['agent-task-cold-order']?.status).toBe('running')
-    expect(session?.messages.at(-1)).toMatchObject({
-      type: 'error',
-      code: 'STOP_BACKGROUND_TASK_FAILED',
-      message: 'Agent was still starting',
-    })
-    expect(session?.messages).not.toContainEqual(expect.objectContaining({
-      type: 'assistant_text',
-      content: 'stale reload answer',
-    }))
+      const session = useChatStore.getState().sessions[sessionId]
+      expect(session?.historyStatus).toBe('idle')
+      expect(session?.pendingBackgroundTaskStopFailures).toEqual({})
+      expect(session?.backgroundAgentTasks?.['agent-task-cold-order']?.status).toBe('running')
+      expect(session?.messages.at(-1)).toMatchObject({
+        type: 'error',
+        code: 'STOP_BACKGROUND_TASK_FAILED',
+        message: 'Agent was still starting',
+      })
+      expect(session?.messages).not.toContainEqual(expect.objectContaining({
+        type: 'assistant_text',
+        content: 'stale reload answer',
+      }))
+      await vi.advanceTimersByTimeAsync(150)
+      expect(sessionsApi.getMessages).toHaveBeenCalledTimes(3)
+      expect(useChatStore.getState().sessions[sessionId]?.messages).toContainEqual(
+        expect.objectContaining({ code: 'STOP_BACKGROUND_TASK_FAILED' }),
+      )
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
   })
-
   it('clears local desktop chat state when the server confirms /clear', () => {
     vi.useFakeTimers()
 
