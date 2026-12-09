@@ -324,6 +324,17 @@ test('failed PDF fingerprint reads fail closed during validation and execution',
   }
 })
 
+test('a PDF deleted after Read is not silently recreated', async () => {
+  const { filePath, replacement } = await fixture()
+  const ctx = context()
+  await FileReadTool.call({ file_path: filePath }, ctx)
+  await rm(filePath)
+  const input = { file_path: filePath, content: replacement }
+  expect(await FileWriteTool.validateInput(input, ctx)).toMatchObject({ result: false, errorCode: 3 })
+  await expect(FileWriteTool.call(input, ctx, undefined as never, { uuid: 'deleted-pdf' } as never)).rejects.toThrow()
+  expect(await Bun.file(filePath).exists()).toBe(false)
+})
+
 
 test('PDF replaced by an oversized file is read only up to the limit even if it grows after stat', async () => {
   const { filePath, original, replacement } = await fixture()

@@ -194,6 +194,9 @@ export const FileWriteTool = buildTool({
       fileSize = fileStat.size
     } catch (e) {
       if (isENOENT(e)) {
+        if (toolUseContext.readFileState.get(fullFilePath)?.pdfSha256) {
+          return { result: false, message: 'File has been removed since read. Read it again before writing.', errorCode: 3 }
+        }
         return { result: true }
       }
       throw e
@@ -291,6 +294,7 @@ export const FileWriteTool = buildTool({
       meta = readFileSyncWithMetadata(fullFilePath, pdfReadLimit)
     } catch (e) {
       if (isENOENT(e)) {
+        if (lastRead?.pdfSha256) throw new Error(FILE_UNEXPECTEDLY_MODIFIED_ERROR)
         meta = null
       } else {
         throw e
