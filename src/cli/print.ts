@@ -1475,6 +1475,15 @@ function runHeadlessStreaming(
 
   void updateSdkMcp()
 
+  // Any later operation invalidates background OAuth reconnects for this name.
+  const mcpOperationGeneration = new Map<string, number>()
+  const pendingMcpOperations = new Set<string>()
+  const invalidateMcpOperation = (name: string) => {
+    const next = (mcpOperationGeneration.get(name) ?? 0) + 1
+    mcpOperationGeneration.set(name, next)
+    return next
+  }
+
   // State for dynamically added MCP servers (via mcp_set_servers control message)
   // These are separate from SDK MCP servers and support all transport types
   let dynamicMcpState: DynamicMcpState = {
@@ -1572,14 +1581,24 @@ function runHeadlessStreaming(
       response: SDKControlMcpSetServersResponse
       sdkServersChanged: boolean
     }> => {
+      const affectedNames = new Set([...Object.keys(dynamicMcpState.configs), ...Object.keys(servers)])
+      for (const name of affectedNames) {
+        invalidateMcpOperation(name)
+        pendingMcpOperations.add(name)
+      }
       const oldSdkClientNames = new Set(sdkClients.map(c => c.name))
 
-      const result = await handleMcpSetServers(
-        servers,
-        { configs: sdkMcpConfigs, clients: sdkClients, tools: sdkTools },
-        dynamicMcpState,
-        setAppState,
-      )
+      let result: Awaited<ReturnType<typeof handleMcpSetServers>>
+      try {
+        result = await handleMcpSetServers(
+          servers,
+          { configs: sdkMcpConfigs, clients: sdkClients, tools: sdkTools },
+          dynamicMcpState,
+          setAppState,
+        )
+      } finally {
+        for (const name of affectedNames) pendingMcpOperations.delete(name)
+      }
 
       // Update SDK state (need to mutate sdkMcpConfigs since it's shared)
       for (const key of Object.keys(sdkMcpConfigs)) {
@@ -3120,6 +3139,7 @@ function runHeadlessStreaming(
         } else if (message.request.subtype === 'mcp_reconnect') {
           const currentAppState = getAppState()
           const { serverName } = message.request
+          invalidateMcpOperation(serverName)
           elicitationRegistered.delete(serverName)
           // Config-existence gate must cover the SAME sources as the
           // operations below. SDK-injected servers (query({mcpServers:{...}}))
@@ -3137,7 +3157,10 @@ function runHeadlessStreaming(
           if (!config) {
             sendControlResponseError(message, `Server not found: ${serverName}`)
           } else {
-            const result = await reconnectMcpServerImpl(serverName, config)
+            pendingMcpOperations.add(serverName)
+            let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
+            try { result = await reconnectMcpServerImpl(serverName, config) }
+            finally { pendingMcpOperations.delete(serverName) }
             // If the server was disabled while the reconnect was in flight,
             // close any fresh connection and keep the disabled state
             if (isMcpServerDisabled(serverName)) {
@@ -3240,6 +3263,7 @@ function runHeadlessStreaming(
         } else if (message.request.subtype === 'mcp_toggle') {
           const currentAppState = getAppState()
           const { serverName, enabled } = message.request
+          invalidateMcpOperation(serverName)
           elicitationRegistered.delete(serverName)
           // Gate must match the client-lookup spread below (which
           // includes sdkClients and dynamicMcpState.clients). Same fix as
@@ -3298,7 +3322,10 @@ function runHeadlessStreaming(
           } else {
             // Enabling: persist + reconnect
             setMcpServerEnabled(serverName, true)
-            const result = await reconnectMcpServerImpl(serverName, config)
+            pendingMcpOperations.add(serverName)
+            let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
+            try { result = await reconnectMcpServerImpl(serverName, config) }
+            finally { pendingMcpOperations.delete(serverName) }
             // If the server was disabled while the reconnect was in flight,
             // close any fresh connection and keep the disabled state
             if (isMcpServerDisabled(serverName)) {
@@ -3401,6 +3428,8 @@ function runHeadlessStreaming(
                 resolveAuthUrl = resolve
               })
 
+              const generation = invalidateMcpOperation(serverName)
+
               // Start the OAuth flow in the background
               const oauthPromise = performMCPOAuthFlow(
                 serverName,
@@ -3444,7 +3473,7 @@ function runHeadlessStreaming(
               const fullFlowPromise = oauthPromise
                 .then(async () => {
                   // Don't reconnect if the server was disabled during the OAuth flow
-                  if (isMcpServerDisabled(serverName)) {
+                  if (isMcpServerDisabled(serverName) || mcpOperationGeneration.get(serverName) !== generation) {
                     return
                   }
                   // Skip reconnect if the manual callback path was used —
@@ -3458,6 +3487,15 @@ function runHeadlessStreaming(
                     serverName,
                     config,
                   )
+                  if (mcpOperationGeneration.get(serverName) !== generation) {
+                    const current = getAppState().mcp.clients.find(c => c.name === serverName)
+                    // Do not close a potentially shared client while a later
+                    // operation is still pending or owns the same transport.
+                    if (!pendingMcpOperations.has(serverName) && result.client.type === 'connected' && current?.type === 'connected' && current.client !== result.client.client) {
+                      void result.client.cleanup()
+                    }
+                    return
+                  }
                   // If the server was disabled while the reconnect was in
                   // flight, close any fresh connection and keep the disabled
                   // state
@@ -3732,6 +3770,7 @@ function runHeadlessStreaming(
           }
         } else if (message.request.subtype === 'mcp_clear_auth') {
           const { serverName } = message.request
+          invalidateMcpOperation(serverName)
           const currentAppState = getAppState()
           const config =
             getMcpConfigByName(serverName) ??
@@ -3748,7 +3787,10 @@ function runHeadlessStreaming(
             )
           } else {
             await revokeServerTokens(serverName, config)
-            const result = await reconnectMcpServerImpl(serverName, config)
+            pendingMcpOperations.add(serverName)
+            let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
+            try { result = await reconnectMcpServerImpl(serverName, config) }
+            finally { pendingMcpOperations.delete(serverName) }
             if (isMcpServerDisabled(serverName)) {
               setAppState(prev => {
                 const disabled = disableStaleMcpReconnect(

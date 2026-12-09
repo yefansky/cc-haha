@@ -25,6 +25,11 @@ let resolveReconnect: ((result: ReturnType<typeof reconnectResult>) => void) | u
 const cleanup = mock(async () => {})
 const clearServerCache = mock(async () => {})
 const revokeServerTokens = mock(async () => {})
+let resolveOAuth: (() => void) | undefined
+const performMCPOAuthFlow = mock((_name: string, _config: unknown, onUrl: (url: string) => void) => {
+  onUrl('http://127.0.0.1/fixture')
+  return new Promise<void>(resolve => { resolveOAuth = resolve })
+})
 
 function reconnectResult(
   client: MCPServerConnection = connectedClient(),
@@ -93,7 +98,7 @@ mock.module('../services/mcp/config.js', () => ({
   },
 }))
 
-mock.module('../services/mcp/auth.js', () => ({ ...mcpAuth, revokeServerTokens }))
+mock.module('../services/mcp/auth.js', () => ({ ...mcpAuth, revokeServerTokens, performMCPOAuthFlow }))
 mock.module('../commands/context/context-noninteractive.js', () => ({ ...contextModule, collectContextData: async ({ options }: any) => { assembledTools = options.tools; return {} } }))
 
 const { __runHeadlessStreamingForTests } = await import('./print.js')
@@ -153,6 +158,7 @@ afterEach(() => {
   hasConfig = true
   isDisabled = false
   resolveReconnect = undefined
+  resolveOAuth = undefined
   clearServerCache.mockClear()
   cleanup.mockClear()
 })
@@ -467,5 +473,53 @@ test('dynamic server tools disappear on disable and return after re-enable in th
     expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(refreshed)
     await send('context-after-auth', { subtype: 'get_context_usage', estimateOnly: true })
     expect(assembledTools.some(t => t.name === fixtureTool.name)).toBe(true)
+  } finally { input.done() }
+}, 15000)
+
+
+test('a background OAuth reconnect cannot replace a later explicit enable', async () => {
+  const input = new Stream<string>()
+  const { output, getState } = startHeadless(input)
+  const iterator = output[Symbol.asyncIterator]()
+  const send = async (id: string, request: object) => {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: id, request })}\n`)
+    for (;;) { const { value, done } = await iterator.next(); if (done) throw new Error('Missing response'); if (value.type === 'control_response' && value.response.request_id === id) return value }
+  }
+  try {
+    await send('auth', { subtype: 'mcp_authenticate', serverName: 'test-server' })
+    expect(resolveOAuth).toBeDefined(); resolveOAuth!()
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    const oldReconnect = resolveReconnect!; resolveReconnect = undefined
+    await send('disable', { subtype: 'mcp_toggle', serverName: 'test-server', enabled: false })
+    const enabled = send('enable', { subtype: 'mcp_toggle', serverName: 'test-server', enabled: true })
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    const newer = connectedClient(); resolveReconnect!(reconnectResult(newer, true)); await enabled
+    const old = connectedClient(); oldReconnect(reconnectResult(old, true)); await Bun.sleep(20)
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(newer)
+  } finally { input.done() }
+}, 15000)
+
+
+test('superseded OAuth must not close a shared client while enable is pending', async () => {
+  const input = new Stream<string>(); const { output, getState } = startHeadless(input)
+  const iterator = output[Symbol.asyncIterator]()
+  const send = async (id: string, request: object) => {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: id, request })}\n`)
+    for (;;) { const { value, done } = await iterator.next(); if (done) throw new Error('Missing response'); if (value.type === 'control_response' && value.response.request_id === id) return value }
+  }
+  try {
+    await send('auth-shared', { subtype: 'mcp_authenticate', serverName: 'test-server' }); resolveOAuth!()
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    const oldReconnect = resolveReconnect!; resolveReconnect = undefined
+    await send('disable-shared', { subtype: 'mcp_toggle', serverName: 'test-server', enabled: false })
+    const enabled = send('enable-shared', { subtype: 'mcp_toggle', serverName: 'test-server', enabled: true })
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    const shared = connectedClient(); oldReconnect(reconnectResult(shared, true)); await Bun.sleep(10)
+    expect(cleanup).not.toHaveBeenCalled()
+    resolveReconnect!(reconnectResult(shared, true)); await enabled
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(shared)
   } finally { input.done() }
 }, 15000)
