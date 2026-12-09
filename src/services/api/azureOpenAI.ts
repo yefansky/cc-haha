@@ -298,7 +298,9 @@ function mapOutputItemToBlocks(item: OpenAIResponseOutputItem): BetaContentBlock
   if (item.type === 'tool_call' || item.type === 'function_call') {
     const name = item.name ?? item.function?.name
     if (name) {
-      const rawArgs = item.arguments ?? item.function?.arguments ?? '{}'
+      const rawArgs = item.arguments !== undefined
+        ? item.arguments
+        : item.function?.arguments !== undefined ? item.function.arguments : '{}'
       let parsed: unknown = rawArgs
       if (typeof rawArgs === 'string') {
         if (rawArgs === '') parsed = {}
