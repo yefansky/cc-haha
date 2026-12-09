@@ -1,3 +1,4 @@
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { useMemo, useState, type ReactNode } from 'react'
 import { usePluginStore } from '../../stores/pluginStore'
 import { useSessionStore } from '../../stores/sessionStore'
@@ -40,6 +41,7 @@ export function PluginDetail() {
   const fetchServersForKnownProjects = useMcpStore((s) => s.fetchServersForKnownProjects)
   const selectServer = useMcpStore((s) => s.selectServer)
   const t = useTranslation()
+  useMobileBack(Boolean(selectedPlugin), clearSelection, () => document.querySelector<HTMLElement>('[data-plugin-detail-back]'), 20)
   const [actionKey, setActionKey] = useState<string | null>(null)
   const [showUninstallDialog, setShowUninstallDialog] = useState(false)
 
@@ -195,6 +197,7 @@ export function PluginDetail() {
           variant="ghost"
           size="base"
           icon={<span className="material-symbols-outlined text-[16px]">arrow_back</span>}
+          data-plugin-detail-back
           onClick={clearSelection}
         >
           {t('settings.plugins.back')}

@@ -1,3 +1,4 @@
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { WorkspaceTableCompareSurface, canCompareAsTable } from './WorkspaceTableCompareSurface'
 import {
   memo,
@@ -860,6 +861,8 @@ function WorkspaceTextCompareSurface({
     document.addEventListener('keydown', handleEscape, true)
     return () => document.removeEventListener('keydown', handleEscape, true)
   }, [closeManualAlignmentDraft, manualAlignmentDraft])
+
+  useMobileBack(Boolean(manualAlignmentDraft), closeManualAlignmentDraft, () => lineContextMenuRef.current ?? comparisonSurfaceRef.current, 30)
 
   const dismissLineContextMenu = useCallback((reason: 'outside' | 'escape' | 'scroll' | 'resize') => {
     setLineContextMenu(null)

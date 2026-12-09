@@ -2,6 +2,7 @@ import '@testing-library/jest-dom'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { WebBrowserSurface } from './WebBrowserSurface'
+import { handleMobileBack } from '../../hooks/useMobileBack'
 import { useBrowserPanelStore } from '../../stores/browserPanelStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { setBaseUrl, getDefaultBaseUrl } from '../../api/client'
@@ -26,6 +27,15 @@ describe('WebBrowserSurface', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
     expect(screen.getByTitle('Browser')).not.toBe(frame)
     expect(useBrowserPanelStore.getState().bySession.s?.loading).toBe(true)
+  })
+
+  it('uses Android back for browser history before leaving the workbench', () => {
+    useBrowserPanelStore.getState().open('s', 'https://gateway.example/one.html')
+    render(<WebBrowserSurface sessionId="s" />)
+    act(() => useBrowserPanelStore.getState().navigate('s', 'https://gateway.example/two.html'))
+    act(() => { expect(handleMobileBack()).toBe(true) })
+    expect(screen.getByTitle('Browser')).toHaveAttribute('src', 'https://gateway.example/one.html')
+    expect(handleMobileBack()).toBe(false)
   })
 
   it('navigates back to a prior document and rejects executable URL schemes', () => {

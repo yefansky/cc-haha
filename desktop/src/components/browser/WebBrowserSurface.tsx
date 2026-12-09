@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { useTranslation } from '../../i18n'
 import { useBrowserPanelStore } from '../../stores/browserPanelStore'
 import { BrowserAddressBar } from './BrowserAddressBar'
@@ -13,13 +14,15 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
   const session = useBrowserPanelStore((state) => state.bySession[sessionId])
   const [reload, setReload] = useState(0)
   const store = useBrowserPanelStore.getState()
+  const surfaceRef = useRef<HTMLDivElement>(null)
+  useMobileBack(Boolean(session?.canGoBack), () => store.goBack(sessionId), () => surfaceRef.current, 20)
   if (!session) return null
   const url = resolveBrowserNavigationUrl(session.url, sessionId)
   const safeUrl = /^https?:\/\//i.test(url) ? url : ''
   const downloadUrl = previewFileDownloadUrl(safeUrl)
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
+    <div ref={surfaceRef} className="flex h-full min-h-0 min-w-0 flex-col">
       <BrowserAddressBar url={url} canGoBack={session.canGoBack} canGoForward={session.canGoForward}
         rightActions={downloadUrl ? <FileDownloadLink key={downloadUrl} url={downloadUrl} /> : undefined}
         loading={session.loading && Boolean(safeUrl)}

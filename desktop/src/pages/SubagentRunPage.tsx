@@ -1,3 +1,4 @@
+import { useMobileBack } from '../hooks/useMobileBack'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import {
@@ -53,6 +54,8 @@ export function SubagentRunPage({
     store.returnFromSubagent(tabId)
   }
 
+  useMobileBack(true, handleReturn, () => document.querySelector<HTMLElement>('[data-mobile-subagent-back]'), 10)
+
   const load = useCallback(async (options?: { resetData?: boolean }) => {
     const requestId = requestIdRef.current + 1
     requestIdRef.current = requestId
@@ -93,6 +96,7 @@ export function SubagentRunPage({
           <Button
             variant="ghost"
             size="base"
+            data-mobile-subagent-back
             onClick={handleReturn}
             icon={<ArrowLeft size={15} strokeWidth={2} aria-hidden="true" />}
             className="mt-0.5 shrink-0"

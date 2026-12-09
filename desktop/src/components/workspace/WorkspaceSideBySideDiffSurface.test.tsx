@@ -4,6 +4,7 @@ import { act, createEvent, fireEvent, render, screen } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkspaceComparison, WorkspaceComparisonSide } from '@/api/sessions'
 import { useSettingsStore } from '../../stores/settingsStore'
+import { handleMobileBack } from '../../hooks/useMobileBack'
 import { WorkspaceSideBySideDiffSurface } from './WorkspaceSideBySideDiffSurface'
 import {
   createWorkspaceComparisonSession,
@@ -1024,6 +1025,11 @@ describe('WorkspaceSideBySideDiffSurface', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByText('new line 2 selected. Select a line from old.')).not.toBeInTheDocument()
     expect(sourceCell).toHaveFocus()
+
+    fireEvent.contextMenu(diffCellForText('left', 'old'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Align to this line' }))
+    act(() => { expect(handleMobileBack()).toBe(true) })
+    expect(screen.queryByText('old line 2 selected. Select a line from new.')).not.toBeInTheDocument()
 
     fireEvent.contextMenu(diffCellForText('left', 'old'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Align to this line' }))

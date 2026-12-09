@@ -1,3 +1,4 @@
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
@@ -42,6 +43,7 @@ export function FindInPageModal({ open, onClose }: Props) {
   const [activeIndex, setActiveIndex] = useState(0)
   const [auxiliaryRevision, setAuxiliaryRevision] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  useMobileBack(open, onClose, () => inputRef.current, 60)
   const rangesRef = useRef<Range[]>([])
   const conversationControllerRef = useRef<ConversationFindController | null>(null)
   const lastSearchQueryRef = useRef('')

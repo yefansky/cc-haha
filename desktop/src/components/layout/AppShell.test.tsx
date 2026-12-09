@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useUIStore } from '../../stores/uiStore'
+import { handleMobileBack } from '../../hooks/useMobileBack'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useActivityPanelStore } from '../../stores/activityPanelStore'
 import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
@@ -603,6 +604,9 @@ describe('AppShell boot flow', () => {
     expect(screen.getByText('sidebar loaded')).toBeInTheDocument()
     expect(screen.getByTestId('sidebar-backdrop')).toBeInTheDocument()
 
+    act(() => { expect(handleMobileBack()).toBe(true) })
+    expect(useUIStore.getState().sidebarOpen).toBe(false)
+    fireEvent.click(screen.getByTestId('mobile-sidebar-toggle'))
     fireEvent.click(screen.getByTestId('sidebar-backdrop'))
 
     expect(useUIStore.getState().sidebarOpen).toBe(false)

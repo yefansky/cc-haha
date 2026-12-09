@@ -1,3 +1,4 @@
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -43,6 +44,8 @@ export function WorkspaceComparisonSettingsPanel({
   const [draft, setDraft] = useState(() => cloneWorkspaceComparisonSettings(settings))
   const [error, setError] = useState<WorkspaceComparisonSettingsError | null>(null)
   const nextRule = useRef(settings.rules.length + 1)
+  const panelRef = useRef<HTMLElement>(null)
+  useMobileBack(true, onCancel, () => panelRef.current, 30)
   const updateRule = (id: string, update: Partial<WorkspaceComparisonRule>) => {
     setDraft((current) => ({
       ...current,
@@ -87,6 +90,7 @@ export function WorkspaceComparisonSettingsPanel({
 
   return (
     <section
+      ref={panelRef}
       role="dialog"
       aria-modal="false"
       aria-labelledby="workspace-comparison-settings-title"

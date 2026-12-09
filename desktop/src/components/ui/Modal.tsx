@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { useSuppressBrowserOverlay } from '../../stores/overlayStore'
 
 const FOCUSABLE_SELECTOR = [
@@ -32,6 +33,7 @@ export function Modal({
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   useSuppressBrowserOverlay(open)
+  useMobileBack(open, onClose, () => dialogRef.current, 60)
 
   useEffect(() => {
     if (!open) return
