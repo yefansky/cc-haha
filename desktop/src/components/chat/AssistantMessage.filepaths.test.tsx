@@ -38,8 +38,15 @@ vi.mock('../../stores/workspacePanelStore', () => {
 })
 
 const getWorkspaceFile = vi.hoisted(() => vi.fn().mockResolvedValue({ state: 'ok', content: 'file body' }))
+const resolveFileReference = vi.hoisted(() => vi.fn(async (_sessionId: string, request: { reference: string; candidates?: string[] }) => ({
+  state: 'resolved', path: request.reference.startsWith('/') ? request.reference : (request.candidates?.[0] ?? `/work/${request.reference}`),
+  complete: true, scope: { workDir: '/work', permissionGeneration: 1 },
+})))
 vi.mock('../../api/sessions', () => ({
-  sessionsApi: { getWorkspaceFile },
+  sessionsApi: {
+    getWorkspaceFile,
+    resolveFileReference,
+  },
 }))
 
 const copyTextToClipboard = vi.hoisted(() => vi.fn().mockResolvedValue(true))
@@ -67,20 +74,22 @@ afterEach(() => {
   openPreviewFn.mockReset().mockResolvedValue(undefined)
   copyTextToClipboard.mockReset().mockResolvedValue(true)
   getWorkspaceFile.mockReset().mockResolvedValue({ state: 'ok', content: 'file body' })
+  resolveFileReference.mockClear()
 })
 
 describe('AssistantMessage file references', () => {
-  it('opens the code view at the referenced line', () => {
+  it('opens the code view at the referenced line', async () => {
     // #1146, and the contract src/constants/prompts.ts already asks the model for.
     render(<AssistantMessage sessionId="s1" content={'越界在 desktop/src/lib/foo.ts:42'} isStreaming={false} />)
     fireEvent.click(screen.getByRole('link', { name: 'desktop/src/lib/foo.ts:42' }))
-    expect(openPreviewFn).toHaveBeenCalledWith('s1', 'desktop/src/lib/foo.ts', 'file', undefined, { line: 42 })
+    await waitFor(() => expect(openPreviewFn).toHaveBeenCalledWith('s1', '/work/desktop/src/lib/foo.ts', 'file', undefined, { line: 42 }))
+    expect(resolveFileReference).toHaveBeenCalledWith('s1', expect.objectContaining({ reference: 'desktop/src/lib/foo.ts' }), expect.anything())
   })
 
-  it('opens an inline-code reference through the same route', () => {
+  it('opens an inline-code reference through the same route', async () => {
     render(<AssistantMessage sessionId="s1" content={'改 `src/app.ts:7`'} isStreaming={false} />)
     fireEvent.click(screen.getByRole('link', { name: 'src/app.ts:7' }))
-    expect(openPreviewFn).toHaveBeenCalledWith('s1', 'src/app.ts', 'file', undefined, { line: 7 })
+    await waitFor(() => expect(openPreviewFn).toHaveBeenCalledWith('s1', '/work/src/app.ts', 'file', undefined, { line: 7 }))
   })
 
   it('does not linkify a bare path mid-stream', () => {
@@ -92,7 +101,7 @@ describe('AssistantMessage file references', () => {
     render(<AssistantMessage sessionId="s1" content={'见 src/app.ts:42'} isStreaming={false} />)
     fireEvent.contextMenu(screen.getByRole('link', { name: 'src/app.ts:42' }))
 
-    await waitFor(() => expect(screen.getByRole('menu')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0))
     const labels = screen.getAllByRole('menuitem').map((el) => el.textContent)
     expect(labels).toContain('openWith.openInTarget:VS Code')
     expect(labels).toContain('openWith.revealInTarget:Finder')
@@ -104,7 +113,7 @@ describe('AssistantMessage file references', () => {
     render(<AssistantMessage sessionId="s1" content={'见 src/app.ts:42'} isStreaming={false} />)
     fireEvent.contextMenu(screen.getByRole('link', { name: 'src/app.ts:42' }))
 
-    await waitFor(() => expect(screen.getByRole('menu')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'openWith.copyPath' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('menuitem', { name: 'openWith.copyPath' }))
     expect(copyTextToClipboard).toHaveBeenCalledWith('/work/src/app.ts')
   })
@@ -113,10 +122,10 @@ describe('AssistantMessage file references', () => {
     render(<AssistantMessage sessionId="s1" content={'见 src/app.ts:42'} isStreaming={false} />)
     fireEvent.contextMenu(screen.getByRole('link', { name: 'src/app.ts:42' }))
 
-    await waitFor(() => expect(screen.getByRole('menu')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'openWith.copyFileContent' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('menuitem', { name: 'openWith.copyFileContent' }))
     await waitFor(() => expect(copyTextToClipboard).toHaveBeenCalledWith('file body'))
-    expect(getWorkspaceFile).toHaveBeenCalledWith('s1', 'src/app.ts')
+    expect(getWorkspaceFile).toHaveBeenCalledWith('s1', '/work/src/app.ts')
   })
 
   it('leaves the native context menu alone when the target is not a reference', () => {
