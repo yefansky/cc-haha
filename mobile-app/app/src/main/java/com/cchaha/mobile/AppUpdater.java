@@ -44,6 +44,7 @@ final class AppUpdater {
     private final AtomicBoolean canceled = new AtomicBoolean();
     private AlertDialog progressDialog;
     private File pendingApk;
+    private Update pendingUpdate;
     private boolean awaitingPermission;
     private volatile boolean closed;
 
@@ -53,7 +54,9 @@ final class AppUpdater {
         final int code;
         final String version, url, sha256;
         final long size;
+        final String metadata;
         Update(JSONObject json) throws Exception {
+            metadata = json.toString();
             code = json.getInt("versionCode");
             version = json.getString("versionName");
             url = json.getString("apkUrl");
@@ -189,7 +192,7 @@ final class AppUpdater {
                 validateApk(part, update);
                 if (apk.exists() && !apk.delete()) throw new IOException("无法替换旧安装包");
                 if (!part.renameTo(apk)) throw new IOException("无法保存安装包");
-                pendingApk = apk;
+                pendingApk = apk; pendingUpdate = update;
                 ui(() -> { dismissProgress(); requestInstall(); });
             } catch (Exception error) {
                 part.delete();
@@ -231,6 +234,10 @@ final class AppUpdater {
                 .setMessage("首次更新需要在系统设置中允许 cc-haha 安装应用。授权后返回即可继续。")
                 .setNegativeButton("取消", null).setPositiveButton("去设置", (d, w) -> {
                     try {
+                        // Changing this app-op may kill our process. Persist only this user-approved handoff.
+                        if (pendingUpdate == null || !activity.getSharedPreferences("app-updates", 0).edit()
+                            .putString("pendingInstall", pendingUpdate.metadata).commit())
+                            throw new IOException("无法保存安装进度，请重试");
                         awaitingPermission = true;
                         activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName())));
                     } catch (Exception error) { awaitingPermission = false; failure("无法打开安装设置", error); }
@@ -246,10 +253,28 @@ final class AppUpdater {
     }
 
     void onResume() {
-        if (!awaitingPermission) return;
+        android.content.SharedPreferences prefs = activity.getSharedPreferences("app-updates", 0);
+        String saved = prefs.getString("pendingInstall", null);
+        if (!awaitingPermission && saved == null) return;
         awaitingPermission = false;
-        if (activity.getPackageManager().canRequestPackageInstalls()) requestInstall();
-        else toast("尚未允许安装更新，可在菜单中重新检查更新");
+        prefs.edit().remove("pendingInstall").commit();
+        if (!activity.getPackageManager().canRequestPackageInstalls()) {
+            toast("尚未允许安装更新，可在菜单中重新检查更新"); return;
+        }
+        if (saved == null) { requestInstall(); return; }
+        if (!busy.compareAndSet(false, true)) return;
+        worker.execute(() -> {
+            try {
+                Update update = new Update(new JSONObject(saved));
+                File apk = new File(activity.getCacheDir(), "updates/update.apk");
+                if (!apk.isFile() || apk.length() != update.size || !digest(apk).equals(update.sha256))
+                    throw new IOException("安装包已失效，请重新检查更新");
+                validateApk(apk, update);
+                pendingApk = apk; pendingUpdate = update;
+                ui(this::requestInstall);
+            } catch (Exception error) { ui(() -> failure("无法继续安装更新", error)); }
+            finally { busy.set(false); }
+        });
     }
     private void ui(Runnable task) { main.post(() -> { if (!closed && !activity.isFinishing() && !activity.isDestroyed()) task.run(); }); }
     private void toast(String message) { Toast.makeText(activity, message, Toast.LENGTH_SHORT).show(); }
