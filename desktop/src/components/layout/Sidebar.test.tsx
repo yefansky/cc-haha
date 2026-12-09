@@ -350,6 +350,18 @@ describe('Sidebar', () => {
     expect(screen.getByTestId('sidebar-title-region')).toHaveAttribute('data-desktop-drag-region')
   })
 
+  it('creates a new session while an existing session is running', async () => {
+    createSession.mockResolvedValue('session-new-running')
+    useTabStore.setState({
+      tabs: [{ sessionId: 'session-running', title: 'Running', type: 'session', status: 'running' }],
+      activeTabId: 'session-running',
+    })
+    render(<Sidebar />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'New Session' })) })
+    expect(connectToSession).toHaveBeenCalledWith('session-new-running')
+    expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual(['session-running', 'session-new-running'])
+  })
+
   it('does not create duplicate sessions while a sidebar creation is pending', async () => {
     let finish!: (id: string) => void
     createSession.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve }))
