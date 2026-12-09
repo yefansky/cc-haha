@@ -118,9 +118,9 @@ export function WorkspaceTableCompareSurface(props: WorkspaceSideBySideDiffSurfa
             const element = event.currentTarget; setTop(element.scrollTop); setScrolls(old => ({ ...old, [side]: element.scrollLeft }))
             const other = panes.current[side === 'left' ? 'right' : 'left']; if (other && other.scrollTop !== element.scrollTop) other.scrollTop = element.scrollTop
           }}>
-            <div role="grid" style={{ position: 'relative', width: GUTTER + columns * COLUMN, height: (rows.length + 1) * ROW }}>
-              <div role="row" style={{ position: 'sticky', top: 0, height: ROW, background: 'var(--color-code-bg)', zIndex: 2 }}>{headers(side, from, to)}</div>
-              {visible.map((row, index) => <div role="row" key={row.id} onClick={() => setSelected(row.id)} aria-selected={activeRow?.id === row.id} style={{ position: 'absolute', top: (start + index + 1) * ROW, height: ROW, width: '100%', borderBottom: '1px solid #8884', background: activeRow?.id === row.id ? '#3b82f622' : undefined }}><span style={{ position: 'sticky', left: 0, display: 'inline-block', width: GUTTER, zIndex: 1, background: 'var(--color-code-bg)', height: ROW }}>{row[side]?.oldLine ?? row[side]?.newLine ?? '—'}</span>{cellsView(row, side, from, to)}</div>)}
+            <div role="grid" style={{ position: 'relative', isolation: 'isolate', width: GUTTER + columns * COLUMN, height: (rows.length + 1) * ROW }}>
+              <div role="row" style={{ position: 'sticky', top: 0, height: ROW, background: 'var(--color-code-bg)', zIndex: 'var(--z-sticky)' }}>{headers(side, from, to)}</div>
+              {visible.map((row, index) => <div role="row" key={row.id} onClick={() => setSelected(row.id)} aria-selected={activeRow?.id === row.id} style={{ position: 'absolute', top: (start + index + 1) * ROW, height: ROW, width: '100%', borderBottom: '1px solid #8884', background: activeRow?.id === row.id ? '#3b82f622' : undefined }}><span style={{ position: 'sticky', left: 0, display: 'inline-block', width: GUTTER, zIndex: 'var(--z-raised)', background: 'var(--color-code-bg)', height: ROW }}>{row[side]?.oldLine ?? row[side]?.newLine ?? '—'}</span>{cellsView(row, side, from, to)}</div>)}
             </div>
           </div>
         </div>
