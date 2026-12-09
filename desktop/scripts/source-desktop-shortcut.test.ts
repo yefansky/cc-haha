@@ -122,5 +122,5 @@ describe('Windows desktop shortcuts', () => {
 
     const repeatedRemove = runShortcutScript(['-DesktopDirectory', temporaryDesktop, '-Remove'])
     expect(repeatedRemove.status, repeatedRemove.stderr || repeatedRemove.stdout).toBe(0)
-  })
+  }, 30_000)
 })

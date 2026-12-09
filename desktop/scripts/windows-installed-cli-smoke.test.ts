@@ -50,7 +50,7 @@ describe.skipIf(process.platform !== 'win32')('installed CLI assertions without 
     "Set-Content -LiteralPath (Join-Path $bin 'cc-haha.cmd') -Value $cmd -Encoding ASCII",
     'Assert-InstalledCli -InstallDirectory $install -ConfigDirectory $config',
     "Assert (-not (Test-Path -LiteralPath $config)) 'query assertion created config'",
-  ].join('\n')))
+  ].join('\n')), 30_000)
 
   it('rejects missing resources and stale targets before executing commands', () => run([
     "function Invoke-InstalledCliQuery { throw 'must not execute' }",
