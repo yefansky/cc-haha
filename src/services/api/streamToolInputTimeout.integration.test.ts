@@ -1,12 +1,14 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { getEmptyToolPermissionContext } from '../../Tool.js'
+import { z } from 'zod/v4'
+import { getEmptyToolPermissionContext, type Tool, type ToolUseContext } from '../../Tool.js'
 import { enableConfigs } from '../../utils/config.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { queryModelWithStreaming } from './claude.js'
+import { StreamingToolExecutor } from '../tools/StreamingToolExecutor.js'
 
 function event(type: string, data: object) { return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n` }
 const begin = [
@@ -16,7 +18,7 @@ const begin = [
 const delta = (index: number, json: string) => event('content_block_delta', { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: json } })
 const end = [event('content_block_stop', { type: 'content_block_stop', index: 0 }), event('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 2 } }), event('message_stop', { type: 'message_stop' })].join('')
 
-async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change') {
+async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change' | 'server') {
   const root = await mkdtemp(join(tmpdir(), 'tool-timeout-'))
   const keys = ['NODE_ENV','CLAUDE_CONFIG_DIR','ANTHROPIC_BASE_URL','ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','ANTHROPIC_MODEL','CLAUDE_ENABLE_STREAM_WATCHDOG','CLAUDE_STREAM_IDLE_TIMEOUT_MS','CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS','CLAUDE_STREAM_MAX_DURATION_MS','CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS','CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK','CLAUDE_STREAM_TRANSIENT_RETRY_MAX'] as const
   const old = Object.fromEntries(keys.map(k => [k, process.env[k]]))
@@ -24,6 +26,15 @@ async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change') {
   const oldMacro = globals.MACRO
   const abort = new AbortController()
   let requests = 0
+  let executions = 0
+  const target = join(root, 'tool-output')
+  const tool = {
+    name: 'Write', inputSchema: z.object({ value: z.string() }), maxResultSizeChars: 1000,
+    isReadOnly: () => false, isConcurrencySafe: () => false, userFacingName: () => 'Write',
+    async call(input: { value: string }) { executions++; await writeFile(target, input.value); return { data: input } },
+    mapToolResultToToolResultBlockParam(data: { value: string }, id: string) { return { type: 'tool_result', tool_use_id: id, content: data.value } },
+  } as unknown as Tool
+  const context = { abortController: abort, messages: [], options: { tools: [tool], mcpClients: [], isNonInteractiveSession: true }, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext(), sessionHooks: new Map(), tasks: {} }), setAppState: () => {}, setToolJSX: () => {}, setInProgressToolUseIDs: () => {} } as unknown as ToolUseContext
   const timers: ReturnType<typeof setTimeout>[] = []
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
     requests++
@@ -31,6 +42,7 @@ async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change') {
     return new Response(new ReadableStream({ start(controller) {
       const send = (data: string) => { try { controller.enqueue(encoder.encode(data)) } catch {} }
       send(begin + delta(0, '{"value":"'))
+      if (kind === 'server') send(event('content_block_start', { type: 'content_block_start', index: 2, content_block: { type: 'server_tool_use', id: 'server-tool', name: 'web_search', input: {} } }))
       if (kind === 'slow') {
         timers.push(setTimeout(() => send(delta(0, 'hello')), 40))
         timers.push(setTimeout(() => { send(delta(0, '"}') + end); try { controller.close() } catch {} }, 80))
@@ -53,8 +65,13 @@ async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change') {
     process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = '1'; process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = '0'
     enableConfigs()
     const seen = []
-    for await (const msg of queryModelWithStreaming({ messages: [createUserMessage({ content: 'fixture' })], systemPrompt: asSystemPrompt([]), thinkingConfig: { type: 'disabled' }, tools: [], signal: abort.signal, options: { model: 'deepseek-v4-flash', querySource: 'insights', agents: [], isNonInteractiveSession: true, hasAppendSystemPrompt: false, mcpTools: [], getToolPermissionContext: async () => getEmptyToolPermissionContext() } })) seen.push(msg)
-    return { seen, requests }
+    const executor = new StreamingToolExecutor([tool], async (_tool, input) => ({ behavior: 'allow', updatedInput: input }), context)
+    for await (const msg of queryModelWithStreaming({ messages: [createUserMessage({ content: 'fixture' })], systemPrompt: asSystemPrompt([]), thinkingConfig: { type: 'disabled' }, tools: [], signal: abort.signal, options: { model: 'deepseek-v4-flash', querySource: 'insights', agents: [], isNonInteractiveSession: true, hasAppendSystemPrompt: false, mcpTools: [], getToolPermissionContext: async () => getEmptyToolPermissionContext() } })) {
+      seen.push(msg)
+      if (msg.type === 'assistant') for (const block of msg.message.content) if (block.type === 'tool_use') executor.addTool(block, msg)
+    }
+    for await (const _ of executor.getRemainingResults()) { /* wait for actual execution */ }
+    return { seen, requests, executions, exists: await Bun.file(target).exists() }
   } finally {
     for (const timer of timers) clearTimeout(timer)
     for (const key of keys) { if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key] }
@@ -67,12 +84,23 @@ test('a progressing long tool input is not killed by the shorter idle budget', a
   const result = await runFixture('slow')
   expect(result.requests).toBe(1)
   expect(result.seen.some(m => m.type === 'assistant' && m.message.content.some(c => c.type === 'tool_use'))).toBe(true)
+  expect(result.executions).toBe(1)
 }, 15_000)
 
 test('other stream activity cannot hide a stalled tool input or trigger an automatic replay', async () => {
   const result = await runFixture('stall')
   expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(result.exists).toBe(false)
   expect(result.seen.some(m => m.type === 'assistant' && m.message.content.some(c => c.type === 'tool_use'))).toBe(false)
+  expect(JSON.stringify(result.seen)).toContain('Tool input generation exceeded')
+}, 15_000)
+
+test('a server-side tool start followed by a stalled local tool never replays or executes locally', async () => {
+  const result = await runFixture('server')
+  expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(result.exists).toBe(false)
   expect(JSON.stringify(result.seen)).toContain('Tool input generation exceeded')
 }, 15_000)
 
