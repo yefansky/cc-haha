@@ -1,4 +1,4 @@
-import { deferCleanupForOwnedClient, isOwnedClientRetired, ownSdkConnection, retireLeasedConnection } from './connectionOwnership.js'
+import { deferCleanupForOwnedClient, isOwnedClientRetired, isConnectionLeaseReleased, isConnectionLeaseView, ownSdkConnection, retireLeasedConnection } from './connectionOwnership.js'
 import { feature } from 'bun:bundle'
 import type {
   Base64ImageSource,
@@ -1685,6 +1685,7 @@ export async function clearServerCache(
 export async function ensureConnectedClient(
   client: ConnectedMCPServer,
 ): Promise<ConnectedMCPServer> {
+  if (isConnectionLeaseReleased(client)) throw new Error(`MCP connection "${client.name}" lease was released`)
   if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
   // SDK MCP servers run in-process and are handled separately via setupSdkMcpClients
   if (client.config.type === 'sdk') {
@@ -1692,6 +1693,7 @@ export async function ensureConnectedClient(
   }
 
   const connectedClient = await connectToServer(client.name, client.config)
+  if (isConnectionLeaseReleased(client)) throw new Error(`MCP connection "${client.name}" lease was released`)
   if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
   if (connectedClient.type !== 'connected') {
     throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
@@ -1996,13 +1998,33 @@ const fetchToolsForClientCached = memoizeWithLRU(
   MCP_FETCH_CACHE_SIZE,
 )
 
-export const fetchToolsForClient = Object.assign(
-  (client: MCPServerConnection) => {
+function guardLeaseDiscovery<T>(cached: ((client: MCPServerConnection) => Promise<T>) & {
+  cache: { clear: () => void; size: () => number; delete: (key: string) => boolean; get: (key: string) => Promise<T> | undefined; has: (key: string) => boolean }
+}) {
+  const generations = new Map<string, number>()
+  let globalGeneration = 0
+  const views = new WeakMap<object, { generation: number; global: number; value: Promise<T> }>()
+  return Object.assign((client: MCPServerConnection) => {
+    if (isConnectionLeaseReleased(client)) return Promise.reject(new Error(`MCP connection "${client.name}" lease was released`))
     if (client.type === 'connected' && isOwnedClientRetired(client.client)) return Promise.reject(new Error(`MCP connection "${client.name}" was retired`))
-    return fetchToolsForClientCached(client)
-  },
-  { cache: fetchToolsForClientCached.cache },
-)
+    if (!isConnectionLeaseView(client)) return cached(client)
+    const generation = generations.get(client.name) ?? 0
+    const existing = views.get(client)
+    if (existing && existing.generation === generation && existing.global === globalGeneration) return existing.value
+    // The shared cache uses a server-name key; a lease-bound closure must be
+    // built for this view, then cached independently of other subscribers.
+    cached.cache.delete(client.name)
+    const value = cached(client)
+    views.set(client, { generation, global: globalGeneration, value })
+    return value
+  }, { cache: {
+    ...cached.cache,
+    delete: (key: string) => { generations.set(key, (generations.get(key) ?? 0) + 1); return cached.cache.delete(key) },
+    clear: () => { globalGeneration++; cached.cache.clear() },
+  } })
+}
+
+export const fetchToolsForClient = guardLeaseDiscovery(fetchToolsForClientCached)
 
 const fetchResourcesForClientCached = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<ServerResource[]> => {
@@ -2038,13 +2060,7 @@ const fetchResourcesForClientCached = memoizeWithLRU(
   MCP_FETCH_CACHE_SIZE,
 )
 
-export const fetchResourcesForClient = Object.assign(
-  (client: MCPServerConnection) => {
-    if (client.type === 'connected' && isOwnedClientRetired(client.client)) return Promise.reject(new Error(`MCP connection "${client.name}" was retired`))
-    return fetchResourcesForClientCached(client)
-  },
-  { cache: fetchResourcesForClientCached.cache },
-)
+export const fetchResourcesForClient = guardLeaseDiscovery(fetchResourcesForClientCached)
 
 const fetchCommandsForClientCached = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<Command[]> => {
@@ -2123,13 +2139,7 @@ const fetchCommandsForClientCached = memoizeWithLRU(
   MCP_FETCH_CACHE_SIZE,
 )
 
-export const fetchCommandsForClient = Object.assign(
-  (client: MCPServerConnection) => {
-    if (client.type === 'connected' && isOwnedClientRetired(client.client)) return Promise.reject(new Error(`MCP connection "${client.name}" was retired`))
-    return fetchCommandsForClientCached(client)
-  },
-  { cache: fetchCommandsForClientCached.cache },
-)
+export const fetchCommandsForClient = guardLeaseDiscovery(fetchCommandsForClientCached)
 
 /**
  * Call an IDE tool directly as an RPC
@@ -3052,7 +3062,7 @@ export async function callMCPToolWithUrlElicitationRetry({
 }
 
 async function callMCPTool({
-  client: { client, name, config },
+  client: connection,
   tool,
   args,
   meta,
@@ -3070,6 +3080,8 @@ async function callMCPTool({
   _meta?: Record<string, unknown>
   structuredContent?: Record<string, unknown>
 }> {
+  const { client, name, config } = connection
+  if (isConnectionLeaseReleased(connection)) throw new Error(`MCP connection "${name}" lease was released`)
   if (isOwnedClientRetired(client)) throw new Error(`MCP connection "${name}" was retired`)
   const toolStartTime = Date.now()
   let progressInterval: NodeJS.Timeout | undefined

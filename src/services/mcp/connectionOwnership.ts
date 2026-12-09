@@ -5,6 +5,8 @@ type Record = { refs: number; retired: boolean; pending: Promise<MCPServerConnec
 const current = new Map<string, Record>()
 const byPromise = new WeakMap<Promise<MCPServerConnection>, Record>()
 const byClient = new WeakMap<object, Record>()
+const releasedViews = new WeakSet<object>()
+const leaseViews = new WeakSet<object>()
 
 export function acquireConnectionLease(name: string, config: ScopedMcpServerConfig) {
   const key = getServerCacheKey(name, config)
@@ -19,9 +21,18 @@ export function acquireConnectionLease(name: string, config: ScopedMcpServerConf
   const selected = record
   selected.refs++
   let released = false
-  return { value: selected.pending, release: async () => {
+  let view: MCPServerConnection | undefined
+  const value = selected.pending.then(client => {
+    view = { ...client }
+    leaseViews.add(view)
+    if (released) releasedViews.add(view)
+    return view
+  })
+  return { value, release: async () => {
     if (released) return
-    released = true; selected.refs--
+    released = true
+    if (view) releasedViews.add(view)
+    selected.refs--
     if (selected.refs === 0 && selected.retired) {
       try { await cleanup(selected) }
       finally { if (current.get(key) === selected) current.delete(key) }
@@ -74,9 +85,17 @@ export function acquireSdkConnectionLease(client: Extract<MCPServerConnection, {
   const owned = record
   owned.refs++
   let released = false
-  return { value: owned.pending, release: async () => {
+  let view: MCPServerConnection | undefined
+  const value = owned.pending.then(connection => {
+    view = { ...connection }
+    leaseViews.add(view)
+    if (released) releasedViews.add(view)
+    return view
+  })
+  return { value, release: async () => {
     if (released) return
     released = true
+    if (view) releasedViews.add(view)
     owned.refs--
     if (owned.refs === 0 && owned.retired) await cleanup(owned)
   } }
@@ -85,3 +104,7 @@ export function ownSdkConnection(client: Extract<MCPServerConnection, { type: 'c
   const lease = acquireSdkConnectionLease(client)
   return { ...client, cleanup: async () => { await client.cleanup(); await lease.release() } }
 }
+
+export function isConnectionLeaseReleased(view: object): boolean { return releasedViews.has(view) }
+
+export function isConnectionLeaseView(view: object): boolean { return leaseViews.has(view) }

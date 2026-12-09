@@ -128,7 +128,8 @@ test('explicit abort reaches a running MCP request without closing a co-owner co
   const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
   const first = acquireConnectionLease(name, config), second = acquireConnectionLease(name, config)
   try {
-    const client = await first.value; expect(await second.value).toBe(client)
+    const client = await first.value; const coowner = await second.value
+    expect(client.type === 'connected' && coowner.type === 'connected' && client.client === coowner.client).toBe(true)
     if (client.type !== 'connected') throw new Error('fixture failed')
     let received: AbortSignal | undefined
     const call = spyOn(client.client, 'callTool').mockImplementation((_params, _schema, options) => new Promise((_resolve, reject) => {
@@ -204,7 +205,8 @@ test('SDK in-process client can be retired without losing a co-owner or bypassin
   const cleanup = spyOn({ close: async () => {} }, 'close')
   const sdk = { name: 'sdk-owned', type: 'connected', client: {}, capabilities: {}, config: { type: 'sdk', name: 'sdk-owned' }, cleanup } as any
   const first = acquireSdkConnectionLease(sdk), second = acquireSdkConnectionLease(sdk)
-  expect(await first.value).toBe(await second.value)
+  const firstView = await first.value, secondView = await second.value
+  expect(firstView.type === 'connected' && secondView.type === 'connected' && firstView.client === secondView.client).toBe(true)
   await sdk.cleanup()
   expect(cleanup).not.toHaveBeenCalled()
   await expect(ensureConnectedClient(sdk)).rejects.toThrow('retired')
@@ -269,3 +271,59 @@ test('setupSdkMcpClients attaches a legacy owner and releases it on cleanup', as
   expect(requests).toContain('initialize')
   expect(requests).toContain('tools/list')
 }, 10000)
+
+
+test('a released subscriber cannot invoke a tool while a co-owner remains active', async () => {
+  const { callIdeRpc } = await import('./client.js')
+  const name = 'ownership-release-permission'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const first = acquireConnectionLease(name, config), second = acquireConnectionLease(name, config)
+  try {
+    const a = await first.value, b = await second.value
+    if (a.type !== 'connected' || b.type !== 'connected') throw new Error('fixture failed')
+    expect(a.client).toBe(b.client)
+    const call = spyOn(a.client, 'callTool').mockResolvedValue({ content: [] } as never)
+    await first.release()
+    await expect(callIdeRpc('lookup', {}, a)).rejects.toThrow('released')
+    await expect(callIdeRpc('lookup', {}, b)).resolves.toBeDefined()
+    expect(call).toHaveBeenCalledTimes(1)
+    call.mockRestore()
+  } finally { await first.release(); await second.release(); await clearServerCache(name, config) }
+}, 15000)
+
+
+test('released SDK subscriber cannot use another SDK owner lease', async () => {
+  const { acquireSdkConnectionLease } = await import('./connectionOwnership.js')
+  const { ensureConnectedClient } = await import('./client.js')
+  const sdk = { name: 'sdk-per-owner', type: 'connected', client: {}, capabilities: {}, config: { type: 'sdk', name: 'sdk-per-owner' }, cleanup: async () => {} } as any
+  const a = acquireSdkConnectionLease(sdk), b = acquireSdkConnectionLease(sdk)
+  const first = await a.value, second = await b.value
+  await a.release()
+  await expect(ensureConnectedClient(first as any)).rejects.toThrow('released')
+  await expect(ensureConnectedClient(second as any)).resolves.toBe(second)
+  await sdk.cleanup(); await b.release()
+})
+
+
+test('discovery wrappers bind tools to their own subscriber even when transport is shared', async () => {
+  const name = 'ownership-closure-fixture'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const first = acquireConnectionLease(name, config), second = acquireConnectionLease(name, config)
+  try {
+    const a = await first.value, b = await second.value
+    if (a.type !== 'connected') throw new Error('fixture failed')
+    const rpc = spyOn(a.client, 'request').mockResolvedValue({ tools: [{ name: 'lookup', inputSchema: { type: 'object', properties: {} } }] } as never)
+    const firstTools = await fetchToolsForClient(a), secondTools = await fetchToolsForClient(b)
+    expect(rpc).toHaveBeenCalledTimes(2)
+    expect(firstTools).toHaveLength(1); expect(secondTools).toHaveLength(1)
+    expect(firstTools[0]).not.toBe(secondTools[0])
+    await first.release()
+    await expect(fetchToolsForClient(a)).rejects.toThrow('released')
+    await expect(fetchToolsForClient(b)).resolves.toHaveLength(1)
+    expect(rpc).toHaveBeenCalledTimes(2)
+    fetchToolsForClient.cache.delete(name)
+    await expect(fetchToolsForClient(b)).resolves.toHaveLength(1)
+    expect(rpc).toHaveBeenCalledTimes(3)
+    rpc.mockRestore()
+  } finally { await first.release(); await second.release(); await clearServerCache(name, config) }
+}, 15000)
