@@ -27,6 +27,7 @@ import { BUSINESS_ERROR_CODES } from './constants/businessErrors.js'
 import { ImageSizeError } from './utils/imageValidation.js'
 import { ImageResizeError } from './utils/imageResizer.js'
 import { findToolByName, type ToolUseContext } from './Tool.js'
+import { isInvalidToolInput } from './utils/invalidToolInput.js'
 import { asSystemPrompt, type SystemPrompt } from './utils/systemPromptType.js'
 import type {
   AssistantMessage,
@@ -764,6 +765,7 @@ async function* queryLoop(
                 const block = message.message.content[i]!
                 if (
                   block.type === 'tool_use' &&
+                  !isInvalidToolInput(block.input) &&
                   typeof block.input === 'object' &&
                   block.input !== null
                 ) {

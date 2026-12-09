@@ -10,6 +10,7 @@ import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { createChildAbortController } from '../../utils/abortController.js'
 import { runToolUse } from './toolExecution.js'
+import { isInvalidToolInput } from '../../utils/invalidToolInput.js'
 
 type MessageUpdate = {
   message?: Message
@@ -101,7 +102,7 @@ export class StreamingToolExecutor {
       return
     }
 
-    const parsedInput = toolDefinition.inputSchema.safeParse(block.input)
+    const parsedInput = isInvalidToolInput(block.input) ? undefined : toolDefinition.inputSchema.safeParse(block.input)
     const isConcurrencySafe = parsedInput?.success
       ? (() => {
           try {
