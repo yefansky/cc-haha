@@ -12,7 +12,7 @@ test('legacy cache invalidation retires the connection without closing a live le
     const first = await old.value
     expect(first.type).toBe('connected')
     await clearServerCache(name, config)
-    expect((await fetchToolsForClient(first)).length).toBeGreaterThan(0)
+    await expect(first.type === 'connected' ? first.client.ping() : Promise.reject(new Error('fixture failed'))).resolves.toBeDefined()
     const next = acquireConnectionLease(name, config)
     try { const second = await next.value; expect(second.type).toBe('connected'); expect(second).not.toBe(first) }
     finally { await next.release() }
@@ -42,7 +42,7 @@ test('legacy direct cleanup cannot close a connection held by a subscriber', asy
     const first = await old.value
     if (first.type !== 'connected') throw new Error('fixture failed')
     await first.cleanup()
-    expect((await fetchToolsForClient(first)).length).toBeGreaterThan(0)
+    await expect(first.type === 'connected' ? first.client.ping() : Promise.reject(new Error('fixture failed'))).resolves.toBeDefined()
     const next = acquireConnectionLease(name, config)
     try { expect(await next.value).not.toBe(first) } finally { await next.release() }
   } finally { await old.release(); await clearServerCache(name, config) }
@@ -146,3 +146,68 @@ test('explicit abort reaches a running MCP request without closing a co-owner co
     call.mockRestore()
   } finally { await first.release(); await second.release(); await clearServerCache(name, config) }
 }, 15000)
+
+
+test('retired MCP client cannot issue tools, resources or prompts discovery RPCs', async () => {
+  const { fetchResourcesForClient, fetchCommandsForClient } = await import('./client.js')
+  const name = 'ownership-discovery-fixture'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const lease = acquireConnectionLease(name, config)
+  try {
+    const client = await lease.value
+    if (client.type !== 'connected') throw new Error('fixture failed')
+    client.capabilities = { tools: {}, resources: {}, prompts: {} }
+    const rpc = spyOn(client.client, 'request').mockResolvedValue({ tools: [], resources: [], prompts: [] } as never)
+    await clearServerCache(name, config)
+    await expect(fetchToolsForClient(client)).rejects.toThrow('retired')
+    await expect(fetchResourcesForClient(client)).rejects.toThrow('retired')
+    await expect(fetchCommandsForClient(client)).rejects.toThrow('retired')
+    expect(rpc).not.toHaveBeenCalled()
+    rpc.mockRestore()
+  } finally { await lease.release(); await clearServerCache(name, config) }
+}, 15000)
+
+
+test('retired client cannot reuse another generation discovery cache', async () => {
+  const name = 'ownership-cache-permission'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const old = acquireConnectionLease(name, config)
+  try {
+    const first = await old.value
+    await clearServerCache(name, config)
+    const next = acquireConnectionLease(name, config)
+    try {
+      const second = await next.value
+      if (second.type !== 'connected') throw new Error('fixture failed')
+      const { fetchResourcesForClient, fetchCommandsForClient } = await import('./client.js')
+      second.capabilities = { tools: {}, resources: {}, prompts: {} }
+      const rpc = spyOn(second.client, 'request').mockResolvedValue({ tools: [], resources: [], prompts: [] } as never)
+      for (const fetch of [fetchToolsForClient, fetchResourcesForClient, fetchCommandsForClient]) {
+        fetch.cache.delete(name)
+        const cached = fetch(second)
+        await cached
+        expect(fetch.cache.has(name)).toBe(true)
+        expect(fetch(second)).toBe(cached)
+        await expect(fetch(first)).rejects.toThrow('retired')
+        expect(fetch.cache.get(name)).toBe(cached)
+      }
+      expect(rpc).toHaveBeenCalledTimes(3)
+      rpc.mockRestore()
+    } finally { await next.release() }
+  } finally { await old.release(); await clearServerCache(name, config) }
+}, 15000)
+
+
+test('SDK in-process client can be retired without losing a co-owner or bypassing tool checks', async () => {
+  const { acquireSdkConnectionLease } = await import('./connectionOwnership.js')
+  const { ensureConnectedClient } = await import('./client.js')
+  const cleanup = spyOn({ close: async () => {} }, 'close')
+  const sdk = { name: 'sdk-owned', type: 'connected', client: {}, capabilities: {}, config: { type: 'sdk', name: 'sdk-owned' }, cleanup } as any
+  const first = acquireSdkConnectionLease(sdk), second = acquireSdkConnectionLease(sdk)
+  expect(await first.value).toBe(await second.value)
+  await sdk.cleanup()
+  expect(cleanup).not.toHaveBeenCalled()
+  await expect(ensureConnectedClient(sdk)).rejects.toThrow('retired')
+  await first.release(); expect(cleanup).not.toHaveBeenCalled()
+  await second.release(); expect(cleanup).toHaveBeenCalledTimes(1)
+})

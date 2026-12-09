@@ -1739,9 +1739,10 @@ export function mcpToolInputToAutoClassifierInput(
     : toolName
 }
 
-export const fetchToolsForClient = memoizeWithLRU(
+const fetchToolsForClientCached = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<Tool[]> => {
     if (client.type !== 'connected') return []
+    if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
 
     try {
       if (!client.capabilities?.tools) {
@@ -1995,9 +1996,18 @@ export const fetchToolsForClient = memoizeWithLRU(
   MCP_FETCH_CACHE_SIZE,
 )
 
-export const fetchResourcesForClient = memoizeWithLRU(
+export const fetchToolsForClient = Object.assign(
+  (client: MCPServerConnection) => {
+    if (client.type === 'connected' && isOwnedClientRetired(client.client)) return Promise.reject(new Error(`MCP connection "${client.name}" was retired`))
+    return fetchToolsForClientCached(client)
+  },
+  { cache: fetchToolsForClientCached.cache },
+)
+
+const fetchResourcesForClientCached = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<ServerResource[]> => {
     if (client.type !== 'connected') return []
+    if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
 
     try {
       if (!client.capabilities?.resources) {
@@ -2028,9 +2038,18 @@ export const fetchResourcesForClient = memoizeWithLRU(
   MCP_FETCH_CACHE_SIZE,
 )
 
-export const fetchCommandsForClient = memoizeWithLRU(
+export const fetchResourcesForClient = Object.assign(
+  (client: MCPServerConnection) => {
+    if (client.type === 'connected' && isOwnedClientRetired(client.client)) return Promise.reject(new Error(`MCP connection "${client.name}" was retired`))
+    return fetchResourcesForClientCached(client)
+  },
+  { cache: fetchResourcesForClientCached.cache },
+)
+
+const fetchCommandsForClientCached = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<Command[]> => {
     if (client.type !== 'connected') return []
+    if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
 
     try {
       if (!client.capabilities?.prompts) {
@@ -2102,6 +2121,14 @@ export const fetchCommandsForClient = memoizeWithLRU(
   },
   (client: MCPServerConnection) => client.name,
   MCP_FETCH_CACHE_SIZE,
+)
+
+export const fetchCommandsForClient = Object.assign(
+  (client: MCPServerConnection) => {
+    if (client.type === 'connected' && isOwnedClientRetired(client.client)) return Promise.reject(new Error(`MCP connection "${client.name}" was retired`))
+    return fetchCommandsForClientCached(client)
+  },
+  { cache: fetchCommandsForClientCached.cache },
 )
 
 /**
