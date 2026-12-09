@@ -158,6 +158,7 @@ export type CompactProgressEvent =
 export type SDKStatusDetail = { compactProgress?: { outputChars: number } }
 
 export type ToolUseContext = {
+  compactAttemptBudget?: import('./services/api/compactAttemptBudget.js').CompactAttemptBudget
   options: {
     commands: Command[]
     debug: boolean

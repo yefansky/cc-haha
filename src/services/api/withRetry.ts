@@ -1,3 +1,4 @@
+import { takeCompactAttempt, CompactBudgetExhausted } from './compactAttemptBudget.js'
 import { feature } from 'bun:bundle'
 import type Anthropic from '@anthropic-ai/sdk'
 import {
@@ -131,6 +132,7 @@ export interface RetryContext {
 }
 
 interface RetryOptions {
+  compactAttemptBudget?: import('./compactAttemptBudget.js').CompactAttemptBudget
   maxRetries?: number
   model: string
   fallbackModel?: string
@@ -376,8 +378,11 @@ export async function* withRetry<T>(
         client = await getClient()
       }
 
+      if (!takeCompactAttempt(options.compactAttemptBudget)) throw new CompactBudgetExhausted(lastError ?? options.compactAttemptBudget?.lastError)
       return await operation(client, attempt, retryContext)
     } catch (error) {
+      if (error instanceof CompactBudgetExhausted) throw new CannotRetryError(error, retryContext)
+      if (options.compactAttemptBudget) options.compactAttemptBudget.lastError = error
       lastError = error
       logForDebugging(
         `API error (attempt ${attempt}/${maxRetries + 1}): ${error instanceof APIError ? `${error.status} ${error.message}` : errorMessage(error)}`,

@@ -274,6 +274,7 @@ export function extractResultText(
  * - Explicitly opt-in to sharing specific callbacks (for interactive subagents)
  */
 export type SubagentContextOverrides = {
+  compactAttemptBudget?: ToolUseContext['compactAttemptBudget']
   /** Override the options object (e.g., custom tools, model) */
   options?: ToolUseContext['options']
   /** Override the agentId (for subagents with their own ID) */
@@ -463,6 +464,7 @@ export function createSubagentContext(
     // Generate new agentId for subagents (each subagent should have its own ID)
     agentId: overrides?.agentId ?? createAgentId(),
     agentType: overrides?.agentType,
+    compactAttemptBudget: overrides?.compactAttemptBudget,
 
     // Create new query tracking chain for subagent with incremented depth
     queryTracking: {
