@@ -3,6 +3,7 @@ import type { TranslationKey } from './en'
 import { contextAuditJp } from '../contextAuditTranslations'
 
 export const jp: Record<TranslationKey, string> = {
+  'sidebar.gatewayHome': 'ゲートウェイ管理に戻る',
   'tool.agentRoute.actual': '実際のルート',
   'tool.agentRoute.requested': '要求ルート',
   'tool.agentRoute.method': '呼び出し方式',

@@ -3,6 +3,7 @@ import type { TranslationKey } from './en'
 import { contextAuditKr } from '../contextAuditTranslations'
 
 export const kr: Record<TranslationKey, string> = {
+  'sidebar.gatewayHome': '게이트웨이 관리로 돌아가기',
   'tool.agentRoute.actual': '실제 경로',
   'tool.agentRoute.requested': '요청 경로',
   'tool.agentRoute.method': '호출 방식',

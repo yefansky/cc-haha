@@ -1,3 +1,4 @@
+import { getGatewayDevicePrefix } from '../lib/desktopRuntime'
 import { create } from 'zustand'
 import { sessionsApi } from '../api/sessions'
 import { dropSession as dropVirtualHeightSession } from '../components/chat/virtualHeightCache'
@@ -5,6 +6,12 @@ import { destroyTerminalRuntime } from '../lib/terminalRuntime'
 import { useSessionRuntimeStore } from './sessionRuntimeStore'
 
 const TAB_STORAGE_KEY = 'cc-haha-open-tabs'
+
+function deviceScopedKey(key: string) {
+  const prefix = getGatewayDevicePrefix()
+  return prefix ? `${key}:${prefix}` : key
+}
+
 
 export const SETTINGS_TAB_ID = '__settings__'
 export const SCHEDULED_TAB_ID = '__scheduled__'
@@ -340,20 +347,20 @@ export const useTabStore = create<TabStore>((set, get) => ({
       activeTabId: persistedActiveTabId,
     }
     try {
-      localStorage.setItem(TAB_STORAGE_KEY, JSON.stringify(data))
+      localStorage.setItem(deviceScopedKey(TAB_STORAGE_KEY), JSON.stringify(data))
     } catch { /* noop */ }
   },
 
   restoreTabs: async () => {
     try {
       const restoreStartedWith = get()
-      const raw = localStorage.getItem(TAB_STORAGE_KEY)
+      const raw = localStorage.getItem(deviceScopedKey(TAB_STORAGE_KEY))
       if (!raw) return
 
       const data = JSON.parse(raw) as TabPersistence
       if (!data.openTabs || data.openTabs.length === 0) {
         set({ tabs: [], activeTabId: null })
-        localStorage.removeItem(TAB_STORAGE_KEY)
+        localStorage.removeItem(deviceScopedKey(TAB_STORAGE_KEY))
         return
       }
 
@@ -404,7 +411,7 @@ export const useTabStore = create<TabStore>((set, get) => ({
 
       if (validTabs.length === 0) {
         set({ tabs: [], activeTabId: null })
-        localStorage.removeItem(TAB_STORAGE_KEY)
+        localStorage.removeItem(deviceScopedKey(TAB_STORAGE_KEY))
         return
       }
 

@@ -63,6 +63,20 @@ describe('desktopRuntime browser H5 bootstrap', () => {
     globalThis.fetch = originalFetch
   })
 
+  it('routes a gateway device page through its own URL prefix', async () => {
+    const prefix = '/device/cgk_abcdefghijklmnop'
+    window.history.pushState({}, '', `${prefix}/`)
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/gateway/client-config')) return gatewaySessionResponse()
+      if (url.endsWith('/health')) return healthOkResponse()
+      return Response.json({ ok: true })
+    }) as typeof fetch
+    expect(await initializeDesktopServerUrl()).toBe(`${window.location.origin}${prefix}`)
+    expect(globalThis.fetch).toHaveBeenCalledWith(`${window.location.origin}${prefix}/gateway/client-config`, { cache: 'no-store' })
+    expect(clientMocks.setBaseUrl).toHaveBeenCalledWith(`${window.location.origin}${prefix}`)
+  })
+
   it('treats IPv6 loopback as local', () => {
     expect(isLoopbackHostname('[::1]')).toBe(true)
     expect(isLoopbackHostname('::1')).toBe(true)

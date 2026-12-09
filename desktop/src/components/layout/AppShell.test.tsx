@@ -34,6 +34,7 @@ vi.mock('../../api/desktopUiPreferences', () => ({
 }))
 
 vi.mock('../../lib/desktopRuntime', () => ({
+  getGatewayDevicePrefix: () => window.location.pathname.match(/^\/device\/cgk_[A-Za-z0-9_-]{16,64}(?=\/|$)/)?.[0] ?? null,
   initializeDesktopServerUrl: mocks.initializeDesktopServerUrl,
   isTauriRuntime: () => mocks.isTauriRuntime,
   isDesktopRuntime: () => mocks.isTauriRuntime,
@@ -562,6 +563,15 @@ describe('AppShell boot flow', () => {
 
     expect(await screen.findByText('app.serverFailed')).toBeInTheDocument()
     expect(screen.queryByText('h5 connection view')).not.toBeInTheDocument()
+  })
+
+  it('offers gateway home in the mobile header without opening the drawer', async () => {
+    mocks.isMobile = true
+    window.history.pushState({}, '', '/device/cgk_abcdefghijklmnop/')
+    render(<AppShell />)
+    await screen.findByText('content loaded')
+    expect(screen.getByRole('link', { name: 'sidebar.gatewayHome' })).toHaveAttribute('href', '/')
+    window.history.pushState({}, '', '/')
   })
 
   it('renders a mobile drawer toggle and backdrop in browser H5 mode', async () => {

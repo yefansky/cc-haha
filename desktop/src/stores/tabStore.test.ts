@@ -17,6 +17,19 @@ describe('tabStore', () => {
     vi.mocked(sessionsApi.list).mockResolvedValue({ sessions: [] } as never)
   })
 
+  it('keeps saved tabs separate for two gateway devices', () => {
+    const a = '/device/cgk_abcdefghijklmnop'
+    const b = '/device/cgk_ponmlkjihgfedcba'
+    window.history.pushState({}, '', `${a}/`)
+    useTabStore.getState().openTab('first', 'First')
+    window.history.pushState({}, '', `${b}/`)
+    useTabStore.setState({ tabs: [], activeTabId: null })
+    useTabStore.getState().openTab('second', 'Second')
+    expect(JSON.parse(localStorage.getItem(`cc-haha-open-tabs:${a}`)!).activeTabId).toBe('first')
+    expect(JSON.parse(localStorage.getItem(`cc-haha-open-tabs:${b}`)!).activeTabId).toBe('second')
+    window.history.pushState({}, '', '/')
+  })
+
   it('refreshes an existing tab title when opening the same session again', () => {
     useTabStore.getState().openTab('session-1', '```json {"title":')
     useTabStore.getState().openTab('session-1', '使用bash写一个shell，随便写点什么东西')
