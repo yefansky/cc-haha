@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { normalizeProjectFolderKey, useProjectFoldersStore } from '@/stores/projectFoldersStore'
+import { api } from '@/api/client'
 
 vi.mock('@/components/composite/DirectoryPicker', () => ({
   DirectoryPicker: ({ onChange }: { onChange: (path: string) => void }) => <button onClick={() => onChange('/fixtures/attached')}>Choose fixture folder</button>,
@@ -288,23 +289,33 @@ describe('Sidebar', () => {
     window.localStorage.removeItem(PROJECT_SORT_STORAGE_KEY)
   })
 
-  it('manages attached folders through the project row context menu using the actual project root', () => {
-    const projectPath = '/fixtures/context-project'
-    useSessionStore.setState({ sessions: [{
-      ...makeSession('folders-session', 'Folders session', projectPath, '2026-09-09T00:00:00.000Z'),
-      projectPath: '-fixtures-context-project',
-      workDir: '/fixtures/context-project/.claude/worktrees/branch',
-    }] })
-    render(<Sidebar />)
-    fireEvent.contextMenu(screen.getByRole('button', { name: 'Collapse context-project' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'workspace.manageAttachedFolders' }))
-    const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByText(projectPath)).toBeInTheDocument()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Choose fixture folder' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: 'workspace.addAttachedFolder' }))
-    expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([{ path: '/fixtures/attached', label: 'attached' }])
-    fireEvent.click(within(dialog).getByRole('button', { name: 'workspace.removeAttachedFolder' }))
-    expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([])
+  it('manages attached folders through the project row context menu using the actual project root', async () => {
+    const originalPost = api.post.bind(api)
+    const postSpy = vi.spyOn(api, 'post').mockImplementation((path, ...args) =>
+      path === '/api/desktop-ui/preferences/project-folders'
+        ? Promise.reject(new Error('offline'))
+        : originalPost(path, ...args),
+    )
+    try {
+      const projectPath = '/fixtures/context-project'
+      useSessionStore.setState({ sessions: [{
+        ...makeSession('folders-session', 'Folders session', projectPath, '2026-09-09T00:00:00.000Z'),
+        projectPath: '-fixtures-context-project',
+        workDir: '/fixtures/context-project/.claude/worktrees/branch',
+      }] })
+      render(<Sidebar />)
+      fireEvent.contextMenu(screen.getByRole('button', { name: 'Collapse context-project' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'workspace.manageAttachedFolders' }))
+      const dialog = screen.getByRole('dialog')
+      expect(within(dialog).getByText(projectPath)).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Choose fixture folder' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'workspace.addAttachedFolder' }))
+      await waitFor(() => expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([{ path: '/fixtures/attached', label: 'attached' }]))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'workspace.removeAttachedFolder' }))
+      await waitFor(() => expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([]))
+    } finally {
+      postSpy.mockRestore()
+    }
   })
 
   it('shows the gateway home link only on a device page', () => {
