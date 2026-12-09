@@ -325,6 +325,12 @@ export async function* withRetry<T>(
       throw new APIUserAbortError()
     }
 
+    // Do not initialize clients or refresh credentials once the operation is spent.
+    // The actual debit remains immediately before operation dispatch below.
+    if (options.compactAttemptBudget && options.compactAttemptBudget.remaining <= 0) {
+      throw new CannotRetryError(new CompactBudgetExhausted(lastError ?? options.compactAttemptBudget.lastError), retryContext)
+    }
+
     // Capture whether fast mode is active before this attempt
     // (fallback may change the state mid-loop)
     const wasFastModeActive = isFastModeEnabled()
@@ -378,6 +384,7 @@ export async function* withRetry<T>(
         client = await getClient()
       }
 
+      if (options.compactAttemptBudget && options.signal?.aborted) throw new APIUserAbortError()
       if (!takeCompactAttempt(options.compactAttemptBudget)) throw new CompactBudgetExhausted(lastError ?? options.compactAttemptBudget?.lastError)
       return await operation(client, attempt, retryContext)
     } catch (error) {

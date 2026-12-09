@@ -27,3 +27,8 @@
 - 计数单位是压缩相关 `withRetry` 中的 `operation` 发起次数以及 Azure 独立 fetch 前的调用次数；SDK client 初始化、认证刷新及代理服务内部请求不计入。Anthropic 主流和非流构造客户端均显式 `maxRetries: 0`，Azure 使用一次直接 fetch；Bedrock/Vertex/Foundry 底层及下游网关内部重试未用真实链证实，不保证服务端实际总请求上限。
 - 所测断流在预算耗尽时 CLI 事件包含原始中断文案；PTL 情况最终显示“Conversation too long”，不是所有异常的原始消息。`CompactBudgetExhausted` 包装可能改变错误类型/栈，故不能宣称所有服务商错误完全透传。
 - 抽样证据：预算 5 的联合请求消息数 9/9/9/7/5，末次后无完成边界，失败续聊仍含原用户消息；默认关闭压缩重试多于 3 次并能续聊。Azure 与 Anthropic 运行中取消各 1 次、未重放；两次 fake provider 限额与并发隔离通过。整个 CLI 文件非单次全量运行，联合及默认关闭用例各自运行通过。
+
+## 审查红灯修复（2026-12-10）
+- 空预算此前仍先调用 getClient，可能触发认证刷新；测试先红（客户端调用 1 次），现改为循环开头先检查耗尽，实际预算扣减仍在 operation 前。新增初始化等待时取消测试，取消后不派发、不扣预算；默认无预算行为不改。
+- 先断流、随后 PTL 截头且预算 4 耗尽时，先前错误地显示旧断流错误；实测红灯复现。全文和部分压缩在遇 PTL 时将最后原因更新为上下文过长；同一真实 CLI mock 红灯用例转绿，无伪 boundary。预算 5 曾恰好因 PTL 次数上限结束，未触发此问题，不能代替预算 4 反例。
+- 本次专项真实 CLI mock 用例 1/1、预检及相关 API/TokenHub mock 回归 81/81；不覆盖真实 TokenHub 和全部 provider。隔离测试数据留在 G:/tmp/cc-haha-tracking-tests，按此前记录清理被工具策略拒绝，未绕过。

@@ -307,4 +307,19 @@ describe('isolated compact budget', () => {
     expect(requests.at(-1)).toMatchObject({ hasSeed: true })
   }, 90000)
 
+  test('reports the final prompt-too-long cause rather than an earlier interruption on budget exhaustion', async () => {
+    const { events, requests } = await compactSeededSession(
+      index => index === 0 ? cutOffReply('first_interruption') : textReply(`ptl_${index}`, ['Prompt is too long']),
+      { CLAUDE_CODE_MAX_RETRIES: '3', CLAUDE_STREAM_TRANSIENT_RETRY_MAX: '0', CC_HAHA_EXPERIMENTAL_COMPACT_BUDGET: '1' },
+      8,
+    )
+    const attempts = requests.filter(r => r.compaction)
+    expect(attempts).toHaveLength(4)
+    expect(attempts.at(-1)!.messageCount).toBeLessThan(attempts[1]!.messageCount)
+    const encoded = JSON.stringify(events)
+    expect(encoded).toContain('Conversation too long')
+    expect(encoded).not.toContain('CompactBudgetExhausted: Provider stream ended before the response completed')
+    expect(events.some(event => event.type === 'system' && event.subtype === 'compact_boundary')).toBe(false)
+  }, 120000)
+
 })

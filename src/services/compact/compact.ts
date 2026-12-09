@@ -495,6 +495,8 @@ export async function compactConversation(
       })
       summary = getAssistantMessageText(summaryResponse)
       if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
+      // The latest outcome supersedes any earlier transport failure.
+      if (compactAttemptBudget) compactAttemptBudget.lastError = new Error(ERROR_MESSAGE_PROMPT_TOO_LONG)
 
       // CC-1180: compact request itself hit prompt-too-long. Truncate the
       // oldest API-round groups and retry rather than leaving the user stuck.
@@ -910,6 +912,8 @@ export async function partialCompactConversation(
       })
       summary = getAssistantMessageText(summaryResponse)
       if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
+      // The latest outcome supersedes any earlier transport failure.
+      if (compactAttemptBudget) compactAttemptBudget.lastError = new Error(ERROR_MESSAGE_PROMPT_TOO_LONG)
 
       ptlAttempts++
       const truncated =
