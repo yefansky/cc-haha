@@ -98,6 +98,33 @@ test('mock network counts shared budget across independent requests', async () =
     } catch { /* cancellation may be surfaced as a rejected query */ }
     expect(requests).toHaveLength(3)
     expect(cancelBudget.remaining).toBe(1)
+    const runningAbort = new AbortController()
+    const runningBudget = createCompactAttemptBudget(3)
+    let runningRequests = 0
+    let sawRequest!: () => void
+    const requestSeen = new Promise<void>(resolve => { sawRequest = resolve })
+    const hanging = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
+      runningRequests++
+      sawRequest()
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('event: message_start\ndata: {"type":"message_start","message":{"id":"mock","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}\n\n'))
+      } }), { headers: { 'content-type': 'text/event-stream' } })
+    } })
+    try {
+      process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${hanging.port}`
+      const inFlight = queryModelWithoutStreaming({
+        messages: [createUserMessage({ content: 'synthetic' })], systemPrompt: asSystemPrompt([]),
+        thinkingConfig: { type: 'disabled' }, tools: [], signal: runningAbort.signal,
+        options: { model: 'claude-sonnet-4-5', querySource: 'compact', agents: [], mcpTools: [], isNonInteractiveSession: true,
+          hasAppendSystemPrompt: false, getToolPermissionContext: async () => getEmptyToolPermissionContext(), compactAttemptBudget: runningBudget },
+      }).catch(error => error)
+      await requestSeen
+      runningAbort.abort()
+      await inFlight
+      expect(runningRequests).toBe(1)
+      expect(runningBudget.remaining).toBe(2)
+    } finally { hanging.stop(true) }
+
 
 
 

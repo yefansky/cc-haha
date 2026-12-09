@@ -11,3 +11,8 @@
 ## 整链补充（2026-12-09）
 - Windows 实际 CLI、空私有配置和 loopback 模拟服务：截断流压缩设最大重试 2，服务实收压缩请求 3 次、没有 compact boundary；失败后同一会话发下一问成功，捕获的请求包含原始用户消息。模拟 prompt-too-long 返回时实收压缩请求 3 次且无 boundary，但未证明进入截头 PTL 的内部路径。两项均通过。客户端使用受控 PATH 系统变量与假配置；非 OS 级网络隔离。压缩测试会把虚拟数据保留在 `G:/tmp/cc-haha-tracking-tests/cc-haha-print-compaction-*`，此前清理工具被策略拒绝，未绕过。
 - Anthropic 和 Azure 模拟接口中，发送前取消后网络请求次数不增加、预算不消耗；修复 Azure 实验路径发送前取消仍扣预算。运行中取消、工具调用中断、PTL 截头、原始错误向界面的完整语义和 TokenHub 实际网关仍待系统验证，不能宣称完整验收或默认启用。
+
+## 压缩整链补充验证（2026-12-10）
+- 合成多轮真实 CLI 会话，loopback 返回文本 `Prompt is too long`：三次压缩请求中末次消息数小于首个，证明进入截头路径；预算耗尽后没有 compact boundary。服务端只计客户端请求，未模拟下游重试。
+- 模拟 Anthropic 流已开始后取消：服务收到一次请求，取消后无重放，预算仅扣一次；发送前 Anthropic/Azure 均不发请求、不扣预算。真实 TokenHub、进程异常终止和 Azure 运行中途取消仍未测。
+- 断流压缩失败的 CLI 事件包含原始 `Provider stream ended before the response completed`；同会话后续新请求包含初始用户消息且成功。测试仅验证该错误与合成历史，不代表所有 provider 的原始错误都能展示或全部历史均恢复。

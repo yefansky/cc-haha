@@ -7,7 +7,7 @@ import { join } from 'path'
 // Anthropic upstream: the prompt that goes out, the live progress the desktop
 // renders, and how many full-context requests one failing compaction may send.
 
-type RecordedRequest = { compaction: boolean; prompt: string; hasSeed: boolean }
+type RecordedRequest = { compaction: boolean; prompt: string; hasSeed: boolean; messageCount: number }
 
 const COMPACTION_MARKER = 'CRITICAL: Respond with TEXT ONLY'
 const SESSION_ID = '5f0c2d0e-6a51-4b7e-9d0c-3c7b8b1f2a10'
@@ -134,7 +134,7 @@ function startUpstream(compactionReply: (index: number) => Response) {
       }
       const prompt = lastUserText(body)
       const compaction = prompt.includes(COMPACTION_MARKER)
-      requests.push({ compaction, prompt, hasSeed: JSON.stringify(body.messages).includes('Look at the build script.') })
+      requests.push({ compaction, prompt, hasSeed: JSON.stringify(body.messages).includes('Look at the build script.'), messageCount: body.messages?.length ?? 0 })
       return compaction
         ? compactionReply(compactions++)
         : textReply(`msg_turn_${requests.length}`, ['Working on it.'])
@@ -197,6 +197,7 @@ function jsonLines(stdout: string): Array<Record<string, unknown>> {
 async function compactSeededSession(
   compactionReply: (index: number) => Response,
   env: Record<string, string> = {},
+  extraTurns = 0,
 ) {
   sandbox = await mkdtemp(join(tmpdir(), 'cc-haha-print-compaction-'))
   await mkdir(join(sandbox, 'project'))
@@ -208,6 +209,10 @@ async function compactSeededSession(
       env,
     )
     expect({ code: seed.exitCode, output: seed.stdout + seed.stderr }).toMatchObject({ code: 0 })
+    for (let i = 0; i < extraTurns; i++) {
+      const extra = await runCli(server.port, ['-p', `Additional turn ${i}`, '--resume', SESSION_ID], env)
+      expect(extra.exitCode).toBe(0)
+    }
     const compact = await runCli(
       server.port,
       [
@@ -241,6 +246,7 @@ describe('isolated compact budget', () => {
       // then the streaming fallback re-sends the full context 1 + 2 more.
       expect(requests.filter(r => r.compaction)).toHaveLength(3)
       expect(followup.exitCode).toBe(0)
+      expect(JSON.stringify(events)).toContain('Provider stream ended before the response completed')
       expect(requests.at(-1)).toMatchObject({ compaction: false, hasSeed: true })
       expect(
         events.some(
@@ -262,5 +268,17 @@ describe('isolated compact budget', () => {
     expect(count).toBeLessThanOrEqual(3)
     expect(events.some(event => event.type === 'system' && event.subtype === 'compact_boundary')).toBe(false)
   }, 60000)
+
+  test('truncates earlier rounds for prompt-too-long while sharing the same budget', async () => {
+    const { requests, events } = await compactSeededSession(
+      index => textReply(`ptl_${index}`, ['Prompt is too long']),
+      { CLAUDE_CODE_MAX_RETRIES: '2', CC_HAHA_EXPERIMENTAL_COMPACT_BUDGET: '1' },
+      3,
+    )
+    const attempts = requests.filter(r => r.compaction)
+    expect(attempts).toHaveLength(3)
+    expect(attempts.at(-1)!.messageCount).toBeLessThan(attempts[0]!.messageCount)
+    expect(events.some(event => event.type === 'system' && event.subtype === 'compact_boundary')).toBe(false)
+  }, 90000)
 
 })
