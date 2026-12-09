@@ -1,4 +1,4 @@
-import { deferCleanupForOwnedClient, isOwnedClientRetired, retireLeasedConnection } from './connectionOwnership.js'
+import { deferCleanupForOwnedClient, isOwnedClientRetired, ownSdkConnection, retireLeasedConnection } from './connectionOwnership.js'
 import { feature } from 'bun:bundle'
 import type {
   Base64ImageSource,
@@ -3343,7 +3343,7 @@ export async function setupSdkMcpClients(
         }
 
         return {
-          client: connectedClient,
+          client: ownSdkConnection(connectedClient),
           tools: serverTools,
         }
       } catch (error) {

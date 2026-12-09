@@ -81,3 +81,7 @@ export function acquireSdkConnectionLease(client: Extract<MCPServerConnection, {
     if (owned.refs === 0 && owned.retired) await cleanup(owned)
   } }
 }
+export function ownSdkConnection(client: Extract<MCPServerConnection, { type: 'connected' }>) {
+  const lease = acquireSdkConnectionLease(client)
+  return { ...client, cleanup: async () => { await client.cleanup(); await lease.release() } }
+}

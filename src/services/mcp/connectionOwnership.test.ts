@@ -211,3 +211,61 @@ test('SDK in-process client can be retired without losing a co-owner or bypassin
   await first.release(); expect(cleanup).not.toHaveBeenCalled()
   await second.release(); expect(cleanup).toHaveBeenCalledTimes(1)
 })
+
+
+test('real in-memory SDK MCP transport remains shared until the final lease releases', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const { acquireSdkConnectionLease } = await import('./connectionOwnership.js')
+  const { ensureConnectedClient } = await import('./client.js')
+  const server = new McpServer({ name: 'fixture', version: '1' })
+  server.registerTool('lookup', { description: 'fixture', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: 'ok' }] }))
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: 'test', version: '1' })
+  await client.connect(clientTransport)
+  let closes = 0
+  const connection = { name: 'sdk-real', type: 'connected', client, capabilities: client.getServerCapabilities() ?? {}, config: { type: 'sdk', name: 'sdk-real' }, cleanup: async () => { closes++; await client.close() } } as any
+  const a = acquireSdkConnectionLease(connection), b = acquireSdkConnectionLease(connection)
+  try {
+    expect((await client.listTools()).tools).toHaveLength(1)
+    await connection.cleanup()
+    expect(closes).toBe(0)
+    await expect(ensureConnectedClient(connection)).rejects.toThrow('retired')
+    await a.release(); expect(closes).toBe(0)
+    await b.release(); expect(closes).toBe(1)
+  } finally { await a.release(); await b.release(); await server.close() }
+}, 10000)
+
+
+test('SDK compatibility owner releases its own lease on legacy cleanup', async () => {
+  const { ownSdkConnection } = await import('./connectionOwnership.js')
+  const close = spyOn({ fn: async () => {} }, 'fn')
+  const raw = { name: 'sdk-owner', type: 'connected', client: {}, capabilities: {}, config: { type: 'sdk', name: 'sdk-owner' }, cleanup: close } as any
+  const owned = ownSdkConnection(raw)
+  await owned.cleanup()
+  expect(close).toHaveBeenCalledTimes(1)
+  await owned.cleanup()
+  expect(close).toHaveBeenCalledTimes(1)
+})
+
+
+test('setupSdkMcpClients attaches a legacy owner and releases it on cleanup', async () => {
+  const { setupSdkMcpClients, ensureConnectedClient } = await import('./client.js')
+  const requests: string[] = []
+  const setup = await setupSdkMcpClients({ 'sdk-setup': { type: 'sdk', name: 'sdk-setup' } } as any, async (_name, message: any) => {
+    requests.push(message.method ?? 'notification')
+    if (message.method === 'initialize') return { jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } } } as any
+    if (message.method === 'tools/list') return { jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'lookup', description: 'fixture', inputSchema: { type: 'object', properties: {} } }] } } as any
+    return { jsonrpc: '2.0', id: message.id ?? 0, result: {} } as any
+  })
+  const client = setup.clients[0]
+  expect(client?.type).toBe('connected')
+  if (!client || client.type !== 'connected') throw new Error('fixture failed')
+  expect(setup.tools.some(t => t.name.includes('lookup'))).toBe(true)
+  await client.cleanup()
+  await expect(ensureConnectedClient(client)).rejects.toThrow('retired')
+  expect(requests).toContain('initialize')
+  expect(requests).toContain('tools/list')
+}, 10000)
