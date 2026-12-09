@@ -92,6 +92,90 @@ class ProductMultiuserSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(200, status)
         return key_id, secret, tunnel, upstream
 
+    async def test_device_urls_isolate_two_tunnels_and_require_ownership(self) -> None:
+        first, _, _, first_up = await self.online("alice")
+        second, _, _, second_up = await self.online("alice")
+        alice = self.clients["alice"]
+        for device in (first, second, first):
+            status, _, _ = await self.request(alice, f"/device/{device}/api/counter/increment", payload={})
+            self.assertEqual(200, status)
+        self.assertEqual((2, 1), (first_up.counter, second_up.counter))
+        for device in (first, second):
+            async with alice.ws_connect(self.base + f"/device/{device}/ws/echo", origin=self.base) as socket:
+                await socket.send_str(device)
+                self.assertEqual(device, (await socket.receive(timeout=3)).data)
+        self.assertEqual(404, (await self.request(self.clients["bob"], f"/device/{first}/health"))[0])
+        self.assertEqual(404, (await self.request(alice, f"/device/{first}/_gateway/healthz"))[0])
+        anonymous = await self.browser()
+        async with anonymous.get(self.base + f"/device/{first}/", headers={"Accept": "text/html", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"}, allow_redirects=False) as response:
+            self.assertEqual(303, response.status)
+            self.assertIn("next=", response.headers["Location"])
+        self.assertEqual(204, (await self.request(alice, f"/gateway/keys/{first}/revoke", payload={}))[0])
+        self.assertEqual(404, (await self.request(alice, f"/device/{first}/health"))[0])
+        self.assertEqual(200, (await self.request(alice, f"/device/{second}/api/counter/increment", payload={}))[0])
+
+    async def test_secure_device_cookie_keeps_security_attributes(self) -> None:
+        from types import SimpleNamespace
+        from aiohttp import web
+        response = web.Response()
+        GatewayApp._set_device_session_cookie(SimpleNamespace(secure=True), response,
+                                              "cgk_abcdefghijklmnop", "fixture-token", remembered=True)
+        cookie = response.cookies["__Secure-cc_haha_device_cgk_abcdefghijklmnop"]
+        self.assertTrue(cookie["secure"])
+        self.assertTrue(cookie["httponly"])
+        self.assertEqual("Lax", cookie["samesite"])
+        self.assertEqual("/", cookie["path"])
+
+    async def test_device_cookie_survives_signing_in_as_another_account(self) -> None:
+        alice_id, _, _, _ = await self.online("alice")
+        bob_id, _, _, _ = await self.online("bob")
+        browser = self.clients["alice"]
+        async with browser.get(self.base + f"/device/{alice_id}/", allow_redirects=False) as response:
+            self.assertEqual(303, response.status)
+        self.assertEqual(303, await self.login(browser, "bob", self.password))
+        self.assertEqual(200, (await self.request(browser, f"/device/{alice_id}/api/counter/increment", payload={}))[0])
+        self.assertEqual(200, (await self.request(browser, f"/device/{bob_id}/api/counter/increment", payload={}))[0])
+        self.assertEqual(200, (await self.request(browser, f"/device/{alice_id}/gateway/client-config"))[0])
+        other_browser = await self.browser()
+        self.assertEqual(303, await self.login(other_browser, "bob", self.password))
+        self.assertEqual(204, (await self.request(browser, "/gateway/logout", payload={}))[0])
+        self.assertEqual(200, (await self.request(other_browser, "/gateway/account"))[0])
+        self.assertEqual(401, (await self.request(browser, f"/device/{bob_id}/health"))[0])
+        self.assertEqual(200, (await self.request(browser, f"/device/{alice_id}/gateway/client-config"))[0])
+        self.assertEqual(404, (await self.request(browser, f"/device/{bob_id}/_gateway/healthz"))[0])
+
+    async def test_html_select_has_stable_url_and_root_opens_management(self) -> None:
+        device, _, _, _ = await self.online("alice")
+        browser = self.clients["alice"]
+        for _ in range(2):
+            async with browser.post(self.base + f"/gateway/devices/{device}/select",
+                    data={"csrf_token": self.csrf(browser)},
+                    headers={"Origin": self.base, "Accept": "text/html"}, allow_redirects=False) as response:
+                self.assertEqual(303, response.status)
+                self.assertEqual(f"/device/{device}/", response.headers["Location"])
+                self.assertTrue(any("HttpOnly" in value and f"cc_haha_device_http_{device}=" in value and "Path=/" in value
+                                    for value in response.headers.getall("Set-Cookie", [])))
+        async with browser.get(self.base + "/", headers={"Accept": "text/html"}, allow_redirects=False) as response:
+            self.assertEqual(303, response.status)
+            self.assertEqual("/gateway/devices", response.headers["Location"])
+
+    async def test_device_url_login_returns_to_device_and_rejects_open_redirect(self) -> None:
+        device, _, _, _ = await self.online("alice")
+        browser = await self.browser()
+        url = self.base + f"/gateway/login?next=/device/{device}/"
+        async with browser.get(url) as response:
+            match = re.search(r'name="csrf_token"[^>]*value="([^"]+)"', await response.text())
+            self.assertIsNotNone(match)
+        async with browser.post(self.base + "/gateway/login", data={"username": "alice", "password": self.password, "csrf_token": match.group(1), "next": f"/device/{device}/"}, headers={"Origin": self.base}, allow_redirects=False) as response:
+            self.assertEqual(303, response.status)
+            self.assertEqual(f"/device/{device}/", response.headers["Location"])
+        self.assertEqual(200, (await self.request(browser, f"/device/{device}/gateway/client-config"))[0])
+        async with browser.get(self.base + f"/device/{device}/gateway/client-config", headers={"Sec-Fetch-Site": "cross-site"}) as response:
+            self.assertEqual(403, response.status)
+        async with browser.get(self.base + "/gateway/login?next=//evil.example/") as response:
+            body = await response.text()
+            self.assertIn('name="next" value=""', body)
+
     async def test_three_sessions_cannot_escalate_or_cross_select_revoke(self) -> None:
         a_id, _, _, a_up = await self.online("alice")
         b_id, _, _, b_up = await self.online("bob")

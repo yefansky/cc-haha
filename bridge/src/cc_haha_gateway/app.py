@@ -20,6 +20,7 @@ import ipaddress
 import logging
 import math
 import os
+import re
 from pathlib import Path
 import secrets
 import ssl
@@ -93,7 +94,7 @@ _RESPONSE_BLOCKED_HEADERS = _HOP_BY_HOP_HEADERS | {
     "content-length",
     "set-cookie",
 }
-_FORBIDDEN_PROXY_PREFIXES = ("/gateway", "/_local", "/api/h5-access", "/sdk")
+_FORBIDDEN_PROXY_PREFIXES = ("/gateway", "/_gateway", "/_local", "/api/h5-access", "/sdk")
 _LOGIN_IP_BURST = 10
 _LOGIN_IP_REFILL_SECONDS = 6.0
 _LOGIN_IP_BUCKET_LIMIT = 4096
@@ -1084,10 +1085,15 @@ class GatewayApp:
     async def _login_get(self, request: web.Request) -> web.Response:
         issued_token = self._issue_login_csrf()
         token = html.escape(issued_token, quote=True)
+        next_path = request.query.get("next", "")
+        if not re.fullmatch(r"/device/cgk_[A-Za-z0-9_-]{16,64}/", next_path):
+            next_path = ""
+        safe_next = html.escape(next_path, quote=True)
         response = self._html_document("登录", f'''<p class="eyebrow">账号</p>
 <h2 class="hero">进入你的远程电脑</h2><p class="lede">登录后选择一台在线电脑，直接进入 cc-haha。</p>
 <form method="post" action="/gateway/login">
 <input type="hidden" name="csrf_token" value="{token}">
+<input type="hidden" name="next" value="{safe_next}">
 <div class="card">
 <label>用户名<input name="username" autocomplete="username" required></label>
 <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
@@ -1149,7 +1155,8 @@ class GatewayApp:
         if result.user.must_change_password:
             destination = "/gateway/change-password"
         else:
-            destination = "/gateway/devices"
+            next_path = form.get("next", "")
+            destination = next_path if isinstance(next_path, str) and re.fullmatch(r"/device/cgk_[A-Za-z0-9_-]{16,64}/", next_path) else "/gateway/devices"
         response = web.Response(
             status=303, headers={"Location": destination}
         )
@@ -1157,6 +1164,10 @@ class GatewayApp:
             request, response, created.token, created.csrf_token,
             max_age=604800 if form.get("remember_me") == "1" else None
         )
+        if destination.startswith("/device/"):
+            device_session = await asyncio.to_thread(self._create_device_session, created.token)
+            self._set_device_session_cookie(request, response, destination.split("/")[2], device_session.token,
+                                            remembered=form.get("remember_me") == "1")
         self._clear_login_csrf_cookie(request, response)
         await self._record_audit(
             actor_user_id=result.user.id,
@@ -1317,11 +1328,38 @@ class GatewayApp:
             samesite="Lax",
         )
 
+    def _create_device_session(self, token: str) -> object:
+        # Derive a separately revocable browser session without extending its
+        # parent's absolute or idle lifetime. Password resets still revoke it.
+        with self.store._lock:
+            parent = self.store.verify_session(token)
+            if parent is None:
+                raise AuthenticationError("session is not active")
+            deadline = min(parent.expires_at, parent.idle_expires_at or parent.expires_at)
+            ttl = max(1, int(deadline - self.store._clock()))
+            return self.store.create_session(parent.user_id, ttl_seconds=ttl,
+                                             expected_password_version=parent.password_version,
+                                             remembered=True)
+
+    @staticmethod
+    def _set_device_session_cookie(request: web.Request, response: web.StreamResponse,
+                                   device_id: str, token: str, *, remembered: bool) -> None:
+        response.set_cookie(GatewayApp._device_cookie_name(request, device_id), token, path="/",
+                            secure=request.secure, httponly=True, samesite="Lax",
+                            max_age=604800 if remembered else None)
+
+    @staticmethod
+    def _device_cookie_name(request: web.Request, device_id: str) -> str:
+        prefix = "__Secure-cc_haha_device_" if request.secure else "cc_haha_device_http_"
+        return prefix + device_id
+
     async def _authenticated_session(
         self, request: web.Request
     ) -> tuple[str, Session] | None:
         session_name, _ = self._cookie_names(request)
-        token = request.cookies.get(session_name)
+        device_path = re.match(r"^/device/(cgk_[A-Za-z0-9_-]{16,64})/", request.path)
+        device_cookie = self._device_cookie_name(request, device_path.group(1)) if device_path else None
+        token = request.cookies.get(device_cookie) if device_cookie and device_cookie in request.cookies else request.cookies.get(session_name)
         if not token:
             return None
         session = await asyncio.to_thread(self.store.verify_session, token)
@@ -2210,6 +2248,15 @@ class GatewayApp:
         assert authenticated is not None
         session_token, _, user = authenticated
         await asyncio.to_thread(self.store.revoke_session, session_token)
+        device_cookies = []
+        prefix = self._device_cookie_name(request, "")
+        for name, token in request.cookies.items():
+            if not name.startswith(prefix) or not re.fullmatch(r"cgk_[A-Za-z0-9_-]{16,64}", name[len(prefix):]):
+                continue
+            child = await asyncio.to_thread(self.store.verify_session_read_only, token)
+            if child is not None and child.user_id == user.id:
+                await asyncio.to_thread(self.store.revoke_session, token)
+                device_cookies.append(name)
         await self._record_audit(
             actor_user_id=user.id,
             action="session.logout",
@@ -2223,6 +2270,9 @@ class GatewayApp:
         else:
             response = web.Response(status=204)
         self._clear_auth_cookies(request, response)
+        for name in device_cookies:
+            response.set_cookie(name, "", path="/", max_age=0, secure=request.secure,
+                                httponly=True, samesite="Lax")
         return response
 
     async def _devices(self, request: web.Request) -> web.Response:
@@ -2331,7 +2381,10 @@ class GatewayApp:
         except AuthenticationError:
             return self._error("UNAUTHENTICATED", 401)
         if self._wants_html(request):
-            return web.Response(status=303, headers={"Location": "/"})
+            response = web.Response(status=303, headers={"Location": f"/device/{selected.selected_key_id}/"})
+            device_session = await asyncio.to_thread(self._create_device_session, session_token)
+            self._set_device_session_cookie(request, response, selected.selected_key_id, device_session.token, remembered=True)
+            return response
         return web.json_response({"selected_key_id": selected.selected_key_id})
 
     async def _request_csrf(self, request: web.Request) -> str | None:
@@ -2481,10 +2534,21 @@ class GatewayApp:
         return websocket
 
     async def _proxy(self, request: web.Request) -> web.StreamResponse:
-        if self._is_forbidden_proxy_path(request.path):
+        if request.path == "/" and request.method in {"GET", "HEAD"} and self._wants_html(request):
+            return await self._gateway_entry(request)
+        match = re.match(r"^/device/(cgk_[A-Za-z0-9_-]{16,64})(/.*)?$", request.path)
+        device_id = match.group(1) if match else None
+        prefix = f"/device/{device_id}" if device_id else ""
+        proxy_path = request.path[len(prefix):] or "/"
+        if device_id and request.path == prefix:
+            return web.Response(status=308, headers={"Location": prefix + "/"})
+        device_config = device_id is not None and proxy_path == "/gateway/client-config" and request.method == "GET"
+        if self._is_forbidden_proxy_path(proxy_path) and not device_config:
             return self._error("NOT_FOUND", 404)
         if request.method == "CONNECT" or self._is_absolute_target(request.raw_path):
             return self._error("UPSTREAM_REJECTED", 400)
+        if request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+            return self._error("REQUEST_REJECTED", 403)
         authenticated = await self._authenticated_user(request)
         if authenticated is None:
             # Redirect only top-level HTML document navigation. API requests and
@@ -2498,10 +2562,21 @@ class GatewayApp:
                 and not request.headers.get("Upgrade") and not api_path
             )
             if document_navigation:
-                return web.Response(status=303, headers={"Location": "/gateway/login"})
+                return web.Response(status=303, headers={"Location": "/gateway/login" + ("?next=" + quote(prefix + "/", safe="") if device_id else "")})
             return self._error("UNAUTHENTICATED", 401)
         session_token, session, user = authenticated
-        if session.selected_key_id is None:
+        if device_id:
+            key = await asyncio.to_thread(self.store.get_access_key, device_id, user_id=user.id)
+            if key is None or key.revoked_at is not None or user.must_change_password:
+                return self._error("DEVICE_NOT_FOUND", 404)
+            if device_config:
+                return await self._client_config(request)
+            if request.path == prefix + "/" and request.method == "GET" and self._device_cookie_name(request, device_id) not in request.cookies:
+                response = web.Response(status=303, headers={"Location": prefix + "/"})
+                device_session = await asyncio.to_thread(self._create_device_session, session_token)
+                self._set_device_session_cookie(request, response, device_id, device_session.token, remembered=True)
+                return response
+        if not device_id and session.selected_key_id is None:
             # 已登录但还没选设备：浏览器(文档导航)访问时引导回设备列表，避免报 DEVICE_OFFLINE
             api_path = request.path.lower().startswith(("/api", "/ws", "/socket.io", "/assets"))
             document_navigation = (
@@ -2522,10 +2597,11 @@ class GatewayApp:
         if request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
             return self._error("REQUEST_REJECTED", 403)
         try:
-            tunnel = await self.tunnels.require(session.selected_key_id)
+            tunnel = await self.tunnels.require(device_id or session.selected_key_id)
         except TunnelError:
             return self._error("DEVICE_OFFLINE", 503)
 
+        request["gateway_proxy_path"] = (request.raw_path[len(prefix):] or "/") if device_id else request.raw_path
         websocket_ready = web.WebSocketResponse().can_prepare(request)
         if websocket_ready.ok:
             if not self._same_origin(request):
@@ -2573,7 +2649,7 @@ class GatewayApp:
         try:
             response = await tunnel.stream_request(
                 request.method,
-                request.raw_path,
+                request.get("gateway_proxy_path", request.raw_path),
                 headers=self._forward_request_headers(request),
                 body=request.content.iter_chunked(tunnel.limits.max_chunk_bytes),
             )
@@ -2646,7 +2722,7 @@ class GatewayApp:
         )
         try:
             upstream = await tunnel.ws_connect(
-                request.raw_path,
+                request.get("gateway_proxy_path", request.raw_path),
                 headers=self._forward_request_headers(request),
                 protocols=protocols,
             )
