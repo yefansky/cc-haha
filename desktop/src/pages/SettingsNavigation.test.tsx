@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -18,6 +18,7 @@ vi.mock('../api/traces', () => ({
 }))
 
 import { Settings } from './Settings'
+import { handleMobileBack } from '../hooks/useMobileBack'
 import { SETTINGS_TAB_ID, useTabStore } from '../stores/tabStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useUIStore } from '../stores/uiStore'
@@ -122,6 +123,12 @@ describe('Settings mobile back', () => {
 
   afterEach(() => {
     cleanup()
+  })
+
+  it('uses Android back to return to the previous tab', () => {
+    render(<Settings />)
+    act(() => { expect(handleMobileBack()).toBe(true) })
+    expect(useTabStore.getState().activeTabId).toBe('session-1')
   })
 
   it('returns to the previous tab with the in-page back control', () => {

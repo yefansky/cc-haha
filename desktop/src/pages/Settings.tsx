@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { useMobileBack } from '../hooks/useMobileBack'
 import { useMobileViewport } from '../hooks/useMobileViewport'
 import { useTranslation } from '../i18n'
 import { SettingsPageHeader } from '@/components/settings/SettingsSection'
@@ -32,6 +33,7 @@ export function Settings() {
   const pendingSettingsTab = useUIStore((s) => s.pendingSettingsTab)
   const isMobile = useMobileViewport()
   const t = useTranslation()
+  useMobileBack(isMobile, () => useTabStore.getState().closeTab(SETTINGS_TAB_ID), () => document.querySelector<HTMLElement>('[data-testid="settings-mobile-back"]'), 10)
 
   useEffect(() => {
     if (!pendingSettingsTab) return

@@ -1,3 +1,4 @@
+import { useMobileBack } from '../../hooks/useMobileBack'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -151,8 +152,10 @@ export function AgentManager() {
     if (returnTab === 'plugins') useUIStore.getState().setPendingSettingsTab('plugins')
   }
 
+  useMobileBack(Boolean(selectedAgent), handleAgentBack, () => document.querySelector<HTMLElement>('[data-agent-detail]'), 20)
+
   return (
-    <div className="w-full min-w-0">
+    <div data-agent-detail className="w-full min-w-0">
       {mutationWarning && (
         <div
           className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-xl)] border border-[var(--color-warning)] bg-[var(--color-warning-container)] px-4 py-3"
