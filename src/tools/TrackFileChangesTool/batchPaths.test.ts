@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { resolveTrackingPaths } from './batchPaths.js'
 const roots: string[] = []
 async function fixture() { const root = await mkdtemp(join(tmpdir(), 'track-batch-')); roots.push(root); return root }
@@ -28,12 +28,42 @@ test('checks base permission before traversal and refuses denied descendants', a
   const blocked = await resolveTrackingPaths({ patterns: [{ base_dir: join(root,'missing'), include:['**'] }] }, { checkPath: async () => ({allowed:false,reason:'blocked before IO'}) })
   expect(blocked.failed[0]?.reason).toBe('blocked before IO')
 })
-test('reports overflow rather than claiming a complete batch', async () => {
-  const root = await fixture()
-  const paths = Array.from({length:501},(_,i)=>join(root,`${i}.txt`))
-  const result=await resolveTrackingPaths({file_paths:paths},allowed)
-  expect(result.filePaths.length).toBe(500)
+test('enforces the 500-path limit independently of the temporary directory length', async () => {
+  // Explicit candidate paths do not require filesystem existence. Keep the
+  // fixture short so the byte limit cannot be reached before the count limit.
+  const root = join(parse(tmpdir()).root, 't')
+  const paths = Array.from({ length: 501 }, (_, i) => join(root, `${i}.txt`))
+  expect(paths.slice(0, 500).reduce((n, path) => n + Buffer.byteLength(JSON.stringify(path), 'utf8'), 0)).toBeLessThan(48_000)
+
+  const exact = await resolveTrackingPaths({ file_paths: paths.slice(0, 500) }, allowed)
+  expect(exact.filePaths).toEqual(paths.slice(0, 500))
+  expect(exact.failed).toEqual([])
+  expect(exact.truncated).toBe(false)
+
+  const overflow = await resolveTrackingPaths({ file_paths: paths }, allowed)
+  expect(overflow.filePaths).toEqual(paths.slice(0, 500))
+  expect(overflow.failed).toEqual([])
+  expect(overflow.truncated).toBe(true)
+})
+
+test('reports byte-budget truncation even when fewer than 500 paths fit', async () => {
+  const root = join(parse(tmpdir()).root, 't')
+  const paths = Array.from({ length: 250 }, (_, i) => join(root, `${'中文'.repeat(50)}-${i}.txt`))
+  const result = await resolveTrackingPaths({ file_paths: paths }, allowed)
+  const total = (items: string[]) => items.reduce((n, path) => n + Buffer.byteLength(JSON.stringify(path), 'utf8'), 0)
+
+  expect(result.filePaths.length).toBeGreaterThan(0)
+  expect(result.filePaths.length).toBeLessThan(500)
+  expect(result.filePaths).toEqual(paths.slice(0, result.filePaths.length))
+  expect(total(result.filePaths)).toBeLessThanOrEqual(48_000)
+  expect(total(paths.slice(0, result.filePaths.length + 1))).toBeGreaterThan(48_000)
+  expect(result.failed).toEqual([])
   expect(result.truncated).toBe(true)
+
+  const exact = await resolveTrackingPaths({ file_paths: result.filePaths }, allowed)
+  expect(exact.filePaths).toEqual(result.filePaths)
+  expect(exact.failed).toEqual([])
+  expect(exact.truncated).toBe(false)
 })
 
 test('a narrow include never enumerates or asks permission for unrelated subtrees', async () => {
