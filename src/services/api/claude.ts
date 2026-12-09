@@ -21,6 +21,8 @@ import type { TextBlockParam } from "@anthropic-ai/sdk/resources/index.mjs";
 import type { Stream } from "@anthropic-ai/sdk/streaming.mjs";
 import { takeCompactAttempt, CompactBudgetExhausted } from './compactAttemptBudget.js';
 import { prepareHistoryForModel } from "./crossModelHistory.js";
+import { deduplicateTrackingInstructions } from './trackingInstructionDedup.js';
+import { getDenyRuleForTool } from '../../utils/permissions/permissions.js';
 import { randomUUID } from "crypto";
 import {
   getAPIProvider,
@@ -1383,7 +1385,7 @@ async function* queryModel(
   // Note: We pass the full `tools` list (not filteredTools) to toolToAPISchema so that
   // ToolSearchTool's prompt can list ALL available MCP tools. The filtering only affects
   // which tools are actually sent to the API, not what the model sees in tool descriptions.
-  const toolSchemas = await Promise.all(
+  let toolSchemas = await Promise.all(
     filteredTools.map((tool) =>
       toolToAPISchema(tool, {
         getToolPermissionContext: options.getToolPermissionContext,
@@ -1395,6 +1397,21 @@ async function* queryModel(
       }),
     ),
   );
+
+  // Experimental, request-local only. Failure to resolve permissions must keep
+  // the full original schema; the standard path does not perform this lookup.
+  if (isEnvTruthy(process.env.CC_HAHA_EXPERIMENTAL_TRACKING_DEDUP) && !options.extraToolSchemas?.length && !advisorModel) {
+    try {
+      const permissionContext = await options.getToolPermissionContext();
+      toolSchemas = deduplicateTrackingInstructions(toolSchemas, filteredTools, {
+        enabled: true,
+        deferred: new Set(filteredTools.filter(willDefer).map((tool) => tool.name)),
+        denied: new Set(filteredTools.filter((tool) => getDenyRuleForTool(permissionContext, tool)).map((tool) => tool.name)),
+      });
+    } catch (error) {
+      logForDebugging(`Tracking instruction dedup skipped: ${errorMessage(error)}`);
+    }
+  }
 
   if (useToolSearch) {
     const includedDeferredTools = count(filteredTools, (t) =>
