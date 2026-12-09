@@ -281,4 +281,30 @@ describe('isolated compact budget', () => {
     expect(events.some(event => event.type === 'system' && event.subtype === 'compact_boundary')).toBe(false)
   }, 90000)
 
+  test('shares a budget across fork interruption, fallback and subsequent truncation', async () => {
+    const { requests, events, followup } = await compactSeededSession(
+      index => index === 0 ? cutOffReply('interrupted') : textReply(`ptl_${index}`, ['Prompt is too long']),
+      { CLAUDE_CODE_MAX_RETRIES: '4', CLAUDE_STREAM_TRANSIENT_RETRY_MAX: '0', CC_HAHA_EXPERIMENTAL_COMPACT_BUDGET: '1' },
+      3,
+    )
+    const attempts = requests.filter(r => r.compaction)
+    expect(attempts).toHaveLength(5)
+    expect(attempts.at(-1)!.messageCount).toBeLessThan(attempts[1]!.messageCount)
+    expect(events.some(event => event.type === 'system' && event.subtype === 'compact_boundary')).toBe(false)
+    expect(JSON.stringify(events)).toContain('Conversation too long')
+    expect(followup.exitCode).toBe(0)
+    expect(requests.at(-1)).toMatchObject({ hasSeed: true })
+  }, 90000)
+
+  test('default disabled retains existing retries and preserves prior history on failure', async () => {
+    const { requests, events, followup } = await compactSeededSession(
+      index => cutOffReply(`disabled_${index}`),
+      { CLAUDE_CODE_MAX_RETRIES: '2', CC_HAHA_EXPERIMENTAL_COMPACT_BUDGET: '0' },
+    )
+    expect(requests.filter(r => r.compaction).length).toBeGreaterThan(3)
+    expect(events.some(event => event.type === 'system' && event.subtype === 'compact_boundary')).toBe(false)
+    expect(followup.exitCode).toBe(0)
+    expect(requests.at(-1)).toMatchObject({ hasSeed: true })
+  }, 90000)
+
 })

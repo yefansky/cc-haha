@@ -69,6 +69,31 @@ test('mock network counts shared budget across independent requests', async () =
     } catch { /* cancellation may reject */ }
     expect(requests).toHaveLength(1)
     expect(untouched.remaining).toBe(1)
+    const azureInFlightAbort = new AbortController()
+    const azureInFlightBudget = createCompactAttemptBudget(3)
+    let azureSeen!: () => void
+    let azureRequests = 0
+    const azureStarted = new Promise<void>(resolve => { azureSeen = resolve })
+    const azureHanging = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch() {
+      azureRequests++
+      azureSeen()
+      return await new Promise<Response>(() => {})
+    } })
+    try {
+      process.env.AZURE_OPENAI_BASE_URL = `http://127.0.0.1:${azureHanging.port}`
+      const pending = queryModelWithoutStreaming({
+        messages: [createUserMessage({ content: 'synthetic' })], systemPrompt: asSystemPrompt([]),
+        thinkingConfig: { type: 'disabled' }, tools: [], signal: azureInFlightAbort.signal,
+        options: { model: 'test-model', querySource: 'compact', agents: [], mcpTools: [], isNonInteractiveSession: true,
+          hasAppendSystemPrompt: false, getToolPermissionContext: async () => getEmptyToolPermissionContext(), compactAttemptBudget: azureInFlightBudget },
+      }).catch(error => error)
+      await azureStarted
+      azureInFlightAbort.abort()
+      await pending
+      expect(azureRequests).toBe(1)
+      expect(azureInFlightBudget.remaining).toBe(2)
+    } finally { azureHanging.stop(true) }
+
 
     delete process.env.CLAUDE_CODE_USE_AZURE_OPENAI
     requests.length = 0

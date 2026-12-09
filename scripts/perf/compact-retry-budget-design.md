@@ -16,3 +16,8 @@
 - 合成多轮真实 CLI 会话，loopback 返回文本 `Prompt is too long`：三次压缩请求中末次消息数小于首个，证明进入截头路径；预算耗尽后没有 compact boundary。服务端只计客户端请求，未模拟下游重试。
 - 模拟 Anthropic 流已开始后取消：服务收到一次请求，取消后无重放，预算仅扣一次；发送前 Anthropic/Azure 均不发请求、不扣预算。真实 TokenHub、进程异常终止和 Azure 运行中途取消仍未测。
 - 断流压缩失败的 CLI 事件包含原始 `Provider stream ended before the response completed`；同会话后续新请求包含初始用户消息且成功。测试仅验证该错误与合成历史，不代表所有 provider 的原始错误都能展示或全部历史均恢复。
+
+## 跨路径回归补充（2026-12-10）
+- 假 Azure 请求运行中取消：loopback 实收 1 次，取消后无重放，预算仅减 1。Anthropic 运行中取消同类测试此前已通过。
+- 单个真实 CLI 合成多轮会话，先断流后返回 PTL，预算 5，服务实收消息数 9、9、9、7、5：前期请求后确实进入截头，预算用尽无 compact boundary，错误为 Conversation too long，续会话仍含初始用户消息。此前预算 3 红灯消息数 9、9、9，预算在截头之前耗尽，故改成可覆盖全部分支的 5（没有放宽业务断言）。
+- 默认关闭的相同断流场景，服务收到多于 3 次压缩请求，无伪 boundary，续会话保留初始消息；不代表已与旧版逐字节比较。真实 TokenHub 和现场未测，预算仍为实验性质。
