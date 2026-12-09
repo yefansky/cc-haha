@@ -10,6 +10,10 @@ const ENCODED_ROOT_HREF = '/reports/session/%E8%88%AA%E8%A1%8C%E7%BA%AA%E8%A6%81
 const testDoubles = vi.hoisted(() => ({
   openPreviewLink: vi.fn(() => true),
   buildMenu: vi.fn().mockResolvedValue([]),
+  resolveFileReference: vi.fn(async (_id: string, request: { reference: string; candidates?: string[] }) => ({
+    state: 'resolved', path: request.candidates?.[0] ?? request.reference,
+    complete: true, scope: { workDir: 'G:/workspace', permissionGeneration: 1 },
+  })),
   workspaceState: {
     statusBySession: {
       'session-orbit': { workDir: 'G:/workspace' },
@@ -22,6 +26,8 @@ vi.mock('../../lib/openWithMenuItems', () => ({ buildOpenWithMenuItemsForHref: t
 vi.mock('../../lib/openPreviewLink', () => ({
   openPreviewLink: testDoubles.openPreviewLink,
 }))
+
+vi.mock('../../api/sessions', () => ({ sessionsApi: { resolveFileReference: testDoubles.resolveFileReference } }))
 
 vi.mock('../../stores/workspacePanelStore', () => ({
   useWorkspacePanelStore: Object.assign(
@@ -107,7 +113,7 @@ describe('root-relative assistant file links use verified evidence conservativel
 })
 
 describe('AssistantMessage root-relative link click boundary', () => {
-  it('passes the evidence-resolved path to the shared preview opener', () => {
+  it('keeps an explicit root path for authorization instead of silently relocating it', async () => {
     render(
       <AssistantMessage
         sessionId="session-orbit"
@@ -118,19 +124,20 @@ describe('AssistantMessage root-relative link click boundary', () => {
 
     fireEvent.click(screen.getByRole('link', { name: '打开航行纪要' }))
 
-    expect(testDoubles.openPreviewLink)
-      .toHaveBeenCalledWith('星河项目/reports/session/航行纪要.md', 'session-orbit')
+    await waitFor(() => expect(testDoubles.openPreviewLink)
+      .toHaveBeenCalledWith('/reports/session/航行纪要.md', 'session-orbit'))
+    expect(testDoubles.resolveFileReference).toHaveBeenCalledWith('session-orbit', expect.objectContaining({ reference: '/reports/session/航行纪要.md' }), expect.anything())
   })
 })
 
 
 describe('AssistantMessage file path hover', () => {
-  it.each(['send.py', '`send.py`', '[send.py](send.py)'])('shares the nested source target for %s', (reference) => {
+  it.each(['send.py', '`send.py`', '[send.py](send.py)'])('shares the nested source target for %s', async (reference) => {
     render(<AssistantMessage sessionId="session-orbit" content={`| 文件 |\n| --- |\n| ${reference} |`} turnReferencedFiles={['G:/workspace/项目/scripts/send.py']} />)
     const link = screen.getByRole('link', { name: 'send.py' })
     expect(link).toHaveAttribute('title', 'G:/workspace/项目/scripts/send.py')
     fireEvent.click(link)
-    expect(testDoubles.openPreviewLink).toHaveBeenCalledWith('G:/workspace/项目/scripts/send.py', 'session-orbit')
+    await waitFor(() => expect(testDoubles.openPreviewLink).toHaveBeenCalledWith('G:/workspace/项目/scripts/send.py', 'session-orbit'))
   })
 
   it('refreshes titles when evidence changes without changing Markdown', () => {
