@@ -106,6 +106,7 @@
     "check:electron": "node ./node_modules/typescript/bin/tsc -p electron/tsconfig.json && bun test ./electron && bun run build:electron",
     "preview": "vite preview",
     "test": "vitest",
+    "test:installer-diagnostics": "bun test scripts/windows-installer-diagnostics.test.ts",
     "test:ui": "vitest --ui",
     "lint": "node ./node_modules/eslint/bin/eslint.js src electron && node ./node_modules/typescript/bin/tsc --noEmit"
   },

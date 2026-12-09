@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
@@ -14,6 +14,8 @@ export default defineConfig({
     globals: true,
     css: true,
     setupFiles: [],
+    // This Windows-only suite uses bun:test and is run separately by check:desktop.
+    exclude: [...configDefaults.exclude, 'scripts/windows-installer-diagnostics.test.ts'],
     coverage: {
       include: ['src/**/*.{ts,tsx}'],
       exclude: [
