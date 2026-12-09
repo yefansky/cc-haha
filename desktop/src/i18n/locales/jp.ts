@@ -34,7 +34,6 @@ export const jp: Record<TranslationKey, string> = {
   'settings.gateway.bound': "バインド済み",
   'settings.gateway.copyUrl': "URLをコピー",
   'settings.gateway.openBrowser': "ブラウザーで開く",
-  'settings.gateway.opened': "既定のブラウザーでゲートウェイのログインページを開くよう要求しました。",
   'settings.gateway.qrAlt': "ゲートウェイアドレスのQRコード",
   'settings.gateway.qrHint': "スマートフォンで読み取ると同じゲートウェイを開きます。QRコードにアクセスキーは含まれません。",
   'settings.gateway.saveBookmark': "スマートフォンのブラウザーに保存してください。後からここで確認できます。",

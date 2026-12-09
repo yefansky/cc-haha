@@ -34,7 +34,6 @@ export const zh: Record<TranslationKey, string> = {
   'settings.gateway.bound': "已綁定",
   'settings.gateway.copyUrl': "複製網址",
   'settings.gateway.openBrowser': "用瀏覽器開啟",
-  'settings.gateway.opened': "已要求在預設瀏覽器開啟閘道登入頁。",
   'settings.gateway.qrAlt': "閘道位址 QR Code",
   'settings.gateway.qrHint': "用手機掃描即可開啟相同閘道。QR Code 不含接入 Key。",
   'settings.gateway.saveBookmark': "建議在手機瀏覽器收藏此位址，之後也能從這裡找回。",

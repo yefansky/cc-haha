@@ -48,6 +48,7 @@ export function CurrentTurnChangeCard({
   const t = useTranslation()
   const [openWith, setOpenWith] = useState<{ items: OpenWithItem[]; anchor: DOMRect; triggerEl: HTMLElement } | null>(null)
   const [showAllFiles, setShowAllFiles] = useState(false)
+  const [isExpanded, setIsExpanded] = useState(true)
 
   const files = useMemo<ChangedFileEntry[]>(
     () => {
@@ -169,6 +170,7 @@ export function CurrentTurnChangeCard({
   const cardLabel = isLatest
     ? t('chat.turnChangesLatestCardLabel')
     : t('chat.turnChangesHistoricalCardLabel')
+  const contentId = `turn-changes-content-${encodeURIComponent(checkpoint.target.targetUserMessageId)}`
   const subtitle = !restoreAvailable
     ? t('chat.turnChangesConversationOnlySubtitle')
     : hasUnverifiedChanges
@@ -191,28 +193,42 @@ export function CurrentTurnChangeCard({
       aria-label={cardLabel}
     >
       <div className="flex items-center justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-4 py-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-baseline gap-2">
-            <span className="text-sm font-semibold text-[var(--color-text-primary)]">
-              {t('chat.turnChangesTitle', { count: files.length })}
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          aria-controls={contentId}
+          onClick={() => {
+            setOpenWith(null)
+            setIsExpanded((current) => !current)
+          }}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-md)] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
+        >
+          {isExpanded
+            ? <ChevronDown size={16} strokeWidth={1.9} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
+            : <ChevronRight size={16} strokeWidth={1.9} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />}
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-baseline gap-2">
+              <span className="text-sm font-semibold text-[var(--color-text-primary)]">
+                {t('chat.turnChangesTitle', { count: files.length })}
+              </span>
+              <span className="rounded-[var(--radius-sm)] bg-[var(--color-diff-added-gutter)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--color-diff-added-text)]">
+                +{checkpoint.code.insertions}
+              </span>
+              <span className="rounded-[var(--radius-sm)] bg-[var(--color-diff-removed-gutter)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--color-diff-removed-text)]">
+                -{checkpoint.code.deletions}
+              </span>
             </span>
-            <span className="rounded-[var(--radius-sm)] bg-[var(--color-diff-added-gutter)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--color-diff-added-text)]">
-              +{checkpoint.code.insertions}
+            <span
+              className={`mt-0.5 block text-xs ${
+                hasUnverifiedChanges
+                  ? 'text-[var(--color-warning)]'
+                  : 'text-[var(--color-text-tertiary)]'
+              }`}
+            >
+              {subtitle}
             </span>
-            <span className="rounded-[var(--radius-sm)] bg-[var(--color-diff-removed-gutter)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--color-diff-removed-text)]">
-              -{checkpoint.code.deletions}
-            </span>
-          </div>
-          <div
-            className={`mt-0.5 text-xs ${
-              hasUnverifiedChanges
-                ? 'text-[var(--color-warning)]'
-                : 'text-[var(--color-text-tertiary)]'
-            }`}
-          >
-            {subtitle}
-          </div>
-        </div>
+          </span>
+        </button>
 
         {/* Never disabled: rolling the conversation back is always possible, even
             when the files are not restorable. The dialog picks what to touch. */}
@@ -229,46 +245,47 @@ export function CurrentTurnChangeCard({
         </Button>
       </div>
 
-      <div className="divide-y divide-[var(--color-border)]">
-        {visibleFiles.map((fileEntry) => {
-          const fileName = fileEntry.displayPath.split('/').pop() || fileEntry.displayPath
-          const typeInfo = describeFileType(fileEntry.displayPath)
-          const previewable = isPreviewableChangedFile(fileEntry.displayPath)
-          return (
-            <div key={fileEntry.apiPath} className="flex items-center gap-2" onContextMenu={(event) => handleFileContextMenu(event, fileEntry)}>
-              <button
-                type="button"
-                id={`turn-change-opener-${checkpoint.target.targetUserMessageId}-${encodeURIComponent(fileEntry.apiPath)}`}
-                data-source-turn-key={checkpoint.target.targetUserMessageId}
-                onClick={(event) => openChangedFile(event, fileEntry)}
-                aria-label={t('chat.turnChangesOpenInWorkspaceAria', { path: fileEntry.displayPath })}
-                title={fileEntry.displayPath}
-                className="flex min-h-[52px] min-w-0 flex-1 items-center gap-3 rounded-[var(--radius-md)] px-4 text-left transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
-              >
-                <span className="material-symbols-outlined shrink-0 text-[22px] text-[var(--color-text-tertiary)]">{typeInfo.icon}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium text-[var(--color-text-primary)]">{fileName}</span>
-                  <span className="block truncate text-xs text-[var(--color-text-tertiary)]">{`${t(typeInfo.categoryKey as Parameters<typeof t>[0])} · ${typeInfo.ext}`}</span>
-                </span>
-                <ChevronRight size={17} strokeWidth={1.9} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
-              </button>
-              {previewable && (
-                <Button
-                  variant="secondary"
-                  size="base"
-                  aria-label={t('openWith.title')}
-                  onClick={(event) => handleOpenWith(event, fileEntry)}
-                  className="mr-2 shrink-0"
-                  icon={<ChevronDown size={14} strokeWidth={1.9} aria-hidden="true" />}
-                  iconPosition="end"
+      <div id={contentId} hidden={!isExpanded}>
+        <div className="divide-y divide-[var(--color-border)]">
+          {visibleFiles.map((fileEntry) => {
+            const fileName = fileEntry.displayPath.split('/').pop() || fileEntry.displayPath
+            const typeInfo = describeFileType(fileEntry.displayPath)
+            const previewable = isPreviewableChangedFile(fileEntry.displayPath)
+            return (
+              <div key={fileEntry.apiPath} className="flex items-center gap-2" onContextMenu={(event) => handleFileContextMenu(event, fileEntry)}>
+                <button
+                  type="button"
+                  id={`turn-change-opener-${checkpoint.target.targetUserMessageId}-${encodeURIComponent(fileEntry.apiPath)}`}
+                  data-source-turn-key={checkpoint.target.targetUserMessageId}
+                  onClick={(event) => openChangedFile(event, fileEntry)}
+                  aria-label={t('chat.turnChangesOpenInWorkspaceAria', { path: fileEntry.displayPath })}
+                  title={fileEntry.displayPath}
+                  className="flex min-h-[52px] min-w-0 flex-1 items-center gap-3 rounded-[var(--radius-md)] px-4 text-left transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
                 >
-                  {t('openWith.title')}
-                </Button>
-              )}
-            </div>
-          )
-        })}
-      </div>
+                  <span className="material-symbols-outlined shrink-0 text-[22px] text-[var(--color-text-tertiary)]">{typeInfo.icon}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-[var(--color-text-primary)]">{fileName}</span>
+                    <span className="block truncate text-xs text-[var(--color-text-tertiary)]">{`${t(typeInfo.categoryKey as Parameters<typeof t>[0])} · ${typeInfo.ext}`}</span>
+                  </span>
+                  <ChevronRight size={17} strokeWidth={1.9} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
+                </button>
+                {previewable && (
+                  <Button
+                    variant="secondary"
+                    size="base"
+                    aria-label={t('openWith.title')}
+                    onClick={(event) => handleOpenWith(event, fileEntry)}
+                    className="mr-2 shrink-0"
+                    icon={<ChevronDown size={14} strokeWidth={1.9} aria-hidden="true" />}
+                    iconPosition="end"
+                  >
+                    {t('openWith.title')}
+                  </Button>
+                )}
+              </div>
+            )
+          })}
+        </div>
 
       {canCollapse && (
         <button
@@ -295,6 +312,7 @@ export function CurrentTurnChangeCard({
           {error}
         </div>
       )}
+      </div>
 
       {openWith && <OpenWithMenu items={openWith.items} anchor={openWith.anchor} triggerEl={openWith.triggerEl} onClose={() => setOpenWith(null)} />}
     </section>
