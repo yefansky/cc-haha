@@ -65,7 +65,7 @@ describe('GatewayAccessSettings', () => {
     return userEvent.setup()
   }
 
-  it('binds from one code and shows only the saved gateway origin after success', async () => {
+  it('binds from one code and shows the gateway login URL after success', async () => {
     config = { gatewayUrl: '', hasKey: false, credentialStorage: 'none', autoStart: false }
     render(<GatewayAccessSettings />)
     await screen.findByLabelText('Binding code')
@@ -74,7 +74,7 @@ describe('GatewayAccessSettings', () => {
     expect(screen.queryByLabelText('Access key')).not.toBeInTheDocument()
     await user.type(screen.getByLabelText('Binding code'), 'cgb1.example.signature')
     await user.click(screen.getByRole('button', { name: 'Bind gateway' }))
-    await waitFor(() => expect(screen.getByLabelText('Gateway URL')).toHaveValue('https://gateway.example'))
+    await waitFor(() => expect(screen.getByLabelText('Gateway login URL')).toHaveValue('https://gateway.example/gateway/login'))
     expect(gateway.bindCode).toHaveBeenCalledWith('cgb1.example.signature', false)
     expect(screen.queryByLabelText('Binding code')).not.toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'QR code for the gateway address' })).toBeInTheDocument()
@@ -97,7 +97,7 @@ describe('GatewayAccessSettings', () => {
     config = { ...config, hasKey: false, credentialStorage: 'none' }
     act(() => listener({ generation: 1, state: 'error', code: 'KEY_REVOKED' }))
     expect(await screen.findByLabelText('Binding code')).toBeInTheDocument()
-    expect(screen.queryByLabelText('Gateway URL')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Gateway login URL')).not.toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent(en['settings.gateway.error.KEY_REVOKED'])
     expect(gateway.getConfig).toHaveBeenCalledTimes(2)
   })
@@ -110,7 +110,7 @@ describe('GatewayAccessSettings', () => {
       expect(screen.getByRole('button', { name })).toBeDisabled()
     }
     expect(screen.getByRole('button', { name: 'Unbind / bind another gateway' })).toBeEnabled()
-    expect(screen.getByLabelText('Gateway URL')).toBeDisabled()
+    expect(screen.getByLabelText('Gateway login URL')).toBeDisabled()
     act(() => listener({ generation: 0, state: 'error', code: 'KEY_INVALID' }))
     expect(screen.getByRole('status')).toHaveTextContent('Online')
     await user.click(screen.getByRole('button', { name: 'Stop connection' }))
@@ -243,7 +243,7 @@ describe('GatewayAccessSettings', () => {
     // The real host returns a usable storage state after explicit recovery.
     config = { ...config, credentialStorage: 'encrypted' }
     await user.click(screen.getByRole('button', { name: 'Bind gateway' }))
-    await waitFor(() => expect(screen.getByLabelText('Gateway URL')).toHaveValue('https://gateway.example'))
+    await waitFor(() => expect(screen.getByLabelText('Gateway login URL')).toHaveValue('https://gateway.example/gateway/login'))
     expect(screen.queryByLabelText('Binding code')).not.toBeInTheDocument()
     expect(gateway.bindCode).toHaveBeenCalledWith('cgb1.replacement.signature', true)
   })
@@ -251,11 +251,11 @@ describe('GatewayAccessSettings', () => {
   it('retains a successful public snapshot if runtime status fails and keeps actions locked until retry', async () => {
     vi.mocked(gateway.getStatus).mockRejectedValueOnce(new Error('STORAGE_ERROR'))
     render(<GatewayAccessSettings />)
-    await screen.findByDisplayValue(config.gatewayUrl)
+    await screen.findByDisplayValue(`${config.gatewayUrl}/gateway/login`)
     await screen.findByRole('alert')
-    expect(screen.getByLabelText('Gateway URL')).toBeDisabled()
+    expect(screen.getByLabelText('Gateway login URL')).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'Retry loading' }))
-    await waitFor(() => expect(screen.getByLabelText('Gateway URL')).toBeEnabled())
+    await waitFor(() => expect(screen.getByLabelText('Gateway login URL')).toBeEnabled())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -271,7 +271,7 @@ describe('GatewayAccessSettings', () => {
     const subscription = deferred<() => void>()
     vi.mocked(gateway.onStatus).mockImplementation(handler => { listener = handler; return subscription.promise })
     const view = render(<GatewayAccessSettings />)
-    await screen.findByDisplayValue(config.gatewayUrl)
+    await screen.findByDisplayValue(`${config.gatewayUrl}/gateway/login`)
     view.unmount()
     await act(async () => subscription.resolve(unsubscribe))
     expect(unsubscribe).toHaveBeenCalledTimes(1)
@@ -295,9 +295,9 @@ describe('GatewayAccessSettings', () => {
     const stale = deferred<GatewayConfig>()
     vi.mocked(gateway.getConfig).mockReturnValueOnce(stale.promise)
     render(<StrictMode><GatewayAccessSettings /></StrictMode>)
-    await screen.findByDisplayValue(config.gatewayUrl)
+    await screen.findByDisplayValue(`${config.gatewayUrl}/gateway/login`)
     await act(async () => stale.resolve({ ...config, gatewayUrl: 'https://stale.example' }))
-    expect(screen.getByLabelText('Gateway URL')).toHaveValue(config.gatewayUrl)
+    expect(screen.getByLabelText('Gateway login URL')).toHaveValue(`${config.gatewayUrl}/gateway/login`)
   })
 
   it('keeps all gateway translation keys present in all five locales', () => {
