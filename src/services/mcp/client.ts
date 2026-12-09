@@ -1,4 +1,4 @@
-import { deferCleanupForOwnedClient, isOwnedClientRetired, isConnectionLeaseReleased, isConnectionLeaseView, ownSdkConnection, retireLeasedConnection } from './connectionOwnership.js'
+import { acquireConnectionLease, acquireSdkConnectionLease, deferCleanupForOwnedClient, isOwnedClientRetired, isConnectionLeaseReleased, isConnectionLeaseView, ownSdkConnection, retireLeasedConnection } from './connectionOwnership.js'
 import { feature } from 'bun:bundle'
 import type {
   Base64ImageSource,
@@ -1859,8 +1859,14 @@ const fetchToolsForClientCached = memoizeWithLRU(
 
               const startTime = Date.now()
               {
+                let lease: ReturnType<typeof acquireConnectionLease> | undefined
                 try {
-                  const connectedClient = await ensureConnectedClient(client)
+                  const connected = await ensureConnectedClient(client)
+                  lease = connected.config.type === 'sdk'
+                    ? acquireSdkConnectionLease(connected)
+                    : acquireConnectionLease(connected.name, connected.config)
+                  const connectedClient = await lease.value
+                  if (connectedClient.type !== 'connected') throw new Error(`MCP server "${client.name}" is not connected`)
                   const mcpResult = await callMCPToolWithUrlElicitationRetry({
                     client: connectedClient,
                     clientConnection: client,
@@ -1954,6 +1960,8 @@ const fetchToolsForClientCached = memoizeWithLRU(
                     }
                   }
                   throw error
+                } finally {
+                  await lease?.release()
                 }
               }
             },

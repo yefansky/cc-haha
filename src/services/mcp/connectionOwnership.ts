@@ -11,6 +11,11 @@ const leaseViews = new WeakSet<object>()
 export function acquireConnectionLease(name: string, config: ScopedMcpServerConfig) {
   const key = getServerCacheKey(name, config)
   let record = current.get(key)
+  const cached = connectToServer.cache.get(key)
+  if (record && !record.retired && cached !== record.pending) {
+    record.retired = true
+    if (record.refs === 0) void cleanup(record)
+  }
   if (!record || record.retired) {
     const pending = connectToServer(name, config)
     record = { refs: 0, retired: false, pending }
