@@ -120,3 +120,29 @@ test('shutdown closes owned transport and prevents later tool calls', async () =
     call.mockRestore()
   } finally { await lease.release(); await clearServerCache(name, config) }
 }, 15000)
+
+
+test('explicit abort reaches a running MCP request without closing a co-owner connection', async () => {
+  const { callMCPToolWithUrlElicitationRetry } = await import('./client.js')
+  const name = 'ownership-cancel-fixture'
+  const config = { type: 'stdio' as const, command: process.execPath, args: [resolve('src/cli/fixtures/mcp-stdio-fixture.mjs')] }
+  const first = acquireConnectionLease(name, config), second = acquireConnectionLease(name, config)
+  try {
+    const client = await first.value; expect(await second.value).toBe(client)
+    if (client.type !== 'connected') throw new Error('fixture failed')
+    let received: AbortSignal | undefined
+    const call = spyOn(client.client, 'callTool').mockImplementation((_params, _schema, options) => new Promise((_resolve, reject) => {
+      received = options?.signal
+      received?.addEventListener('abort', () => reject(new Error('fixture aborted')), { once: true })
+    }) as never)
+    const controller = new AbortController()
+    const pending = callMCPToolWithUrlElicitationRetry({ client, clientConnection: client, tool: 'lookup', args: {}, signal: controller.signal, setAppState: () => {} })
+    for (let i = 0; !received && i < 100; i++) await Bun.sleep(5)
+    expect(received).toBe(controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toThrow('fixture aborted')
+    expect(call).toHaveBeenCalledTimes(1)
+    expect((await fetchToolsForClient(client)).length).toBeGreaterThan(0)
+    call.mockRestore()
+  } finally { await first.release(); await second.release(); await clearServerCache(name, config) }
+}, 15000)
