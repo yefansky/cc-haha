@@ -172,6 +172,7 @@ class OfflineTests(unittest.TestCase):
             for name in ("PYTHONPATH", "PYTHONHOME", "CC_HAHA_GATEWAY_SOURCE", "CC_HAHA_TUNNEL_ACCESS_KEY", "PIP_INDEX_URL"):
                 self.assertNotIn(name, env)
             self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
+            self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
 
     def test_bootstrap_approved_hash_executes_only_local_wheel(self):
         self._bootstrap_case("valid")
@@ -205,7 +206,7 @@ class OfflineTests(unittest.TestCase):
                     build.bootstrap_pip(root / "venv-python", root, {})
                     args = run.call_args.args[0]
                     self.assertEqual(args[0], str(root / "venv-python"))
-                    self.assertEqual(args[1:3], ["-I", "-c"])
+                    self.assertEqual(args[1:4], ["-B", "-I", "-c"])
                     self.assertTrue({"--isolated", "--no-index", "--no-deps"} <= set(args))
                     self.assertEqual(Path(args[-1]).read_bytes(), payload)
 
@@ -251,7 +252,10 @@ class OfflineTests(unittest.TestCase):
                 bootstrap.assert_called_once()
                 self.assertIn("--require-hashes", calls[0])
                 self.assertIn("--only-binary=:all:", calls[0])
-                self.assertEqual(calls[1][1:], ["-m", "pip", "check"])
+                self.assertEqual(calls[1][1:], ["-B", "-m", "pip", "check"])
+                self.assertIn("-B", calls[0])
+                self.assertIn("-B", calls[2])
+                self.assertIn("-B", calls[-1])
                 self.assertEqual(Path(calls[2][-1]), inputs / "entry.py")
                 self.assertEqual(calls[2][calls[2].index("--exclude-module") + 1], "cc_haha_gateway")
 

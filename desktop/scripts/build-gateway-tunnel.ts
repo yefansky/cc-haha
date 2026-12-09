@@ -18,7 +18,7 @@ if (!expectedTriple[target] || (triple && triple !== expectedTriple[target])) {
 const work = await mkdtemp(path.join(tmpdir(), 'cc-haha-client-stage-'))
 try {
   const python = process.env.CC_HAHA_BUILD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
-  const result = Bun.spawn([python, path.join(clientRoot, 'build.py'), '--target', target, '--output-dir', work], {
+  const result = Bun.spawn([python, '-B', path.join(clientRoot, 'build.py'), '--target', target, '--output-dir', work], {
     cwd: clientRoot, stdout: 'inherit', stderr: 'inherit', windowsHide: true,
   })
   if (await result.exited !== 0) throw new Error('Gateway client native build failed')

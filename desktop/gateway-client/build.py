@@ -52,7 +52,7 @@ def build_environment(work: Path) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     env.update(PYINSTALLER_CONFIG_DIR=str(work / "cache"), PIP_CONFIG_FILE=os.devnull,
                PIP_DISABLE_PIP_VERSION_CHECK="1", PYTHONHASHSEED="0", PYTHONUTF8="1",
-               PYTHONNOUSERSITE="1", SOURCE_DATE_EPOCH="315532800")
+               PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", SOURCE_DATE_EPOCH="315532800")
     return env
 
 
@@ -89,7 +89,7 @@ def bootstrap_pip(python: Path, work: Path, env: dict[str, str]) -> None:
         raise RuntimeError("Cannot obtain the approved bootstrap pip wheel; nothing was executed") from None
     wheel = work / filename
     wheel.write_bytes(content)
-    subprocess.run([str(python), "-I", "-c",
+    subprocess.run([str(python), "-B", "-I", "-c",
                     "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('pip',run_name='__main__')",
                     str(wheel), "--isolated", "install", "--no-index", "--no-deps",
                     "--disable-pip-version-check", str(wheel)], check=True, env=env, cwd=work)
@@ -140,10 +140,10 @@ def build(target: str, output_dir: Path) -> Path:
         venv.EnvBuilder(with_pip=False).create(environment)
         python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         bootstrap_pip(python, work, env)
-        subprocess.run([str(python), "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
+        subprocess.run([str(python), "-B", "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
                         "--no-cache-dir", "--disable-pip-version-check", "--require-hashes", "--only-binary=:all:", "-r", str(ROOT / "requirements-build.txt")], check=True, env=env, cwd=work)
-        subprocess.run([str(python), "-m", "pip", "check"], check=True, env=env, cwd=work)
-        subprocess.run([str(python), "-I", "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+        subprocess.run([str(python), "-B", "-m", "pip", "check"], check=True, env=env, cwd=work)
+        subprocess.run([str(python), "-B", "-I", "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
                         "--name", "cc-haha-tunnel", "--paths", str(ROOT / "src"),
                         "--exclude-module", "cc_haha_gateway", "--distpath", str(work / "dist"),
                         "--workpath", str(work / "work"), "--specpath", str(work), str(ROOT / "entry.py")],
@@ -162,7 +162,7 @@ def build(target: str, output_dir: Path) -> Path:
         payload = work / "dist/cc-haha-tunnel"
         executable = payload / ("cc-haha-tunnel.exe" if os.name == "nt" else "cc-haha-tunnel")
         subprocess.run([str(executable), "--help"], check=True, env=env, timeout=30, cwd=work)
-        subprocess.run([str(python), str(ROOT / "build.py"), "--collect-notices", str(payload)], check=True, env=env)
+        subprocess.run([str(python), "-B", str(ROOT / "build.py"), "--collect-notices", str(payload)], check=True, env=env)
         for name in ("SOURCE.json", "LICENSE.txt"):
             shutil.copyfile(ROOT / name, payload / name)
         manifest = {"format": "pyinstaller-onedir", "target": target, "component": "tunnel", "files": []}
