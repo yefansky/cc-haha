@@ -243,6 +243,12 @@ describe('Content-only pages render without errors', () => {
   it('ActiveSession renders with chat components', () => {
     const SESSION_ID = 'test-active-session'
     useTabStore.setState({ tabs: [{ sessionId: SESSION_ID, title: 'Test', type: 'session' as const, status: 'idle' }], activeTabId: SESSION_ID })
+    useSessionStore.setState({
+      sessions: [{ id: SESSION_ID, title: 'Test', createdAt: '2026-04-10T00:00:00.000Z', modifiedAt: '2026-04-10T00:00:00.000Z', messageCount: 0, projectPath: '', workDir: null, workDirExists: true }],
+      activeSessionId: SESSION_ID,
+      isLoading: false,
+      error: null,
+    })
     useChatStore.setState({
       sessions: {
         [SESSION_ID]: {
@@ -770,7 +776,7 @@ describe('Content-only pages render without errors', () => {
     fireEvent.click(indicator)
     // Desktop non-compact: details live in a body portal, not the chat column.
     const popover = await screen.findByTestId('context-usage-popover')
-    expect(popover).toHaveTextContent('120,000')
+    expect(popover).toHaveTextContent('120K')
     expect(vi.mocked(sessionsApi.getInspection)).toHaveBeenCalledWith(SESSION_ID, {
       includeContext: true,
       contextOnly: true,
@@ -1070,7 +1076,7 @@ describe('Content-only pages render without errors', () => {
     fireEvent.click(indicator)
     const popover = await screen.findByTestId('context-usage-popover')
     expect(popover).toHaveTextContent('deepseek-v4-pro')
-    expect(popover).toHaveTextContent('1,000,000')
+    expect(popover).toHaveTextContent('1000K')
     expect(popover).toHaveTextContent('Estimate')
     expect(popover).not.toHaveTextContent('Autocompact buffer')
 
