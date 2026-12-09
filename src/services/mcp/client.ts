@@ -164,7 +164,7 @@ export class McpAuthError extends Error {
  */
 class McpSessionExpiredError extends Error {
   constructor(serverName: string) {
-    super(`MCP server "${serverName}" session expired`)
+    super(`MCP server "${serverName}" session expired during a tool call; the outcome is unknown and the call was not retried. Inspect external state before retrying.`)
     this.name = 'McpSessionExpiredError'
   }
 }
@@ -1844,8 +1844,7 @@ export const fetchToolsForClient = memoizeWithLRU(
               }
 
               const startTime = Date.now()
-              const MAX_SESSION_RETRIES = 1
-              for (let attempt = 0; ; attempt++) {
+              {
                 try {
                   const connectedClient = await ensureConnectedClient(client)
                   const mcpResult = await callMCPToolWithUrlElicitationRetry({
@@ -1896,19 +1895,6 @@ export const fetchToolsForClient = memoizeWithLRU(
                     }),
                   }
                 } catch (error) {
-                  // Session expired — the connection cache has been
-                  // cleared, so retry with a fresh client.
-                  if (
-                    error instanceof McpSessionExpiredError &&
-                    attempt < MAX_SESSION_RETRIES
-                  ) {
-                    logMCPDebug(
-                      client.name,
-                      `Retrying tool '${tool.name}' after session recovery`,
-                    )
-                    continue
-                  }
-
                   // Emit progress when tool fails
                   if (onProgress && toolUseId) {
                     onProgress({
