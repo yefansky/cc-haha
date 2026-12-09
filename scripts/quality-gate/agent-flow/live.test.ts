@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describeLiveTarget, resolveLiveTarget } from './live.ts'
+import { describeLiveTarget, resolveLiveTarget, stopLiveServer } from './live.ts'
 import { LIVE_AGENT_FLOW_SCENARIOS, LIVE_FLOW_COVERAGE, LIVE_FLOW_EXCLUSIONS } from './liveScenarios.ts'
 
 /**
@@ -21,6 +21,19 @@ function configDirWith(providers: Array<{ id: string; name: string; models?: Rec
   )
   return dir
 }
+
+test('stops the actual Bun child and waits for it to exit', async () => {
+  const child = Bun.spawn([process.execPath, '-e', 'console.log("ready"); setInterval(() => {}, 1000)'], {
+    stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
+  })
+  try {
+    const chunk = await child.stdout.getReader().read()
+    expect(new TextDecoder().decode(chunk.value)).toContain('ready')
+  } finally {
+    await stopLiveServer(child)
+  }
+  expect(child.exitCode !== null || child.signalCode !== null).toBe(true)
+})
 
 describe('live target resolution', () => {
   const configDir = configDirWith([

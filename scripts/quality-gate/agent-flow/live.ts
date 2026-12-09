@@ -27,6 +27,11 @@ const FIXTURE = 'scripts/quality-gate/agent-flow/fixtures/workspace'
 /** Live turns wait on a real model, so every step gets far longer than the mock lane. */
 const LIVE_STEP_TIMEOUT_MS = 180_000
 
+export async function stopLiveServer(server: { kill(): void; exited: Promise<number> }): Promise<void> {
+  server.kill()
+  await server.exited
+}
+
 export type LiveAgentFlowResult = {
   id: string
   title: string
@@ -306,7 +311,7 @@ export async function executeLiveAgentFlow(options: {
     envOverrides: { CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1' },
   })
 
-  const server = Bun.spawn(['bun', 'run', 'src/server/index.ts', '--host', '127.0.0.1', '--port', String(port)], {
+  const server = Bun.spawn([process.execPath, 'run', 'src/server/index.ts', '--host', '127.0.0.1', '--port', String(port)], {
     cwd: rootDir,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -362,7 +367,7 @@ export async function executeLiveAgentFlow(options: {
       }
     }
   } finally {
-    server.kill()
+    await stopLiveServer(server)
     await Promise.allSettled(pumps)
     // Checked before teardown: a run that wrote to the real config dir has to be loud,
     // not quietly cleaned up. This lane seeds from the user's live provider state, so
