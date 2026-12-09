@@ -2525,6 +2525,85 @@ describe('Settings > Providers tab', () => {
     return openProviderForm()
   }
 
+  it('keeps a fetched window above an untouched preset when saving the actual provider form', async () => {
+    providerStoreState.createProvider.mockClear()
+    setCustomPreset()
+    providerStoreState.presets[0]!.modelContextWindows = { 'custom-main': 1_000_000 }
+    providerStoreState.fetchModels = vi.fn().mockResolvedValue({
+      ok: true, endpoint: 'https://api.example.com/v1/models',
+      models: [{ id: 'custom-main', contextWindow: 128_000 }],
+    })
+    render(<Settings />)
+    fireEvent.click(screen.getByRole('button', { name: /Add Provider|添加服务商/i }))
+    const dialog = screen.getByRole('dialog')
+    await waitFor(() => expect(dialog.querySelector('textarea')?.value).toContain('ANTHROPIC_MODEL'))
+    fireEvent.change(within(dialog).getByPlaceholderText('sk-...'), { target: { value: 'sk-test' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: /Fetch models|获取模型/i }))
+    await within(dialog).findByText(/Model list loaded \(1\)/i)
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save|Add|保存|添加/i }))
+    await waitFor(() => expect(providerStoreState.createProvider).toHaveBeenCalled())
+    const input = providerStoreState.createProvider.mock.calls[0]![0]
+    expect(input.modelCatalog).toEqual([{ id: 'custom-main', capabilities: [], contextWindow: 128_000 }])
+    expect(input.modelContextWindows?.['custom-main']).toBeUndefined()
+  })
+
+  it.each([500_000, 1_000_000])('preserves a user-entered %i window over fetched metadata', async (window) => {
+    providerStoreState.createProvider.mockClear()
+    setCustomPreset()
+    providerStoreState.presets[0]!.modelContextWindows = { 'custom-main': 1_000_000 }
+    providerStoreState.fetchModels = vi.fn().mockResolvedValue({
+      ok: true, endpoint: 'https://api.example.com/v1/models',
+      models: [{ id: 'custom-main', contextWindow: 128_000 }],
+    })
+    render(<Settings />)
+    fireEvent.click(screen.getByRole('button', { name: /Add Provider|添加服务商/i }))
+    const dialog = screen.getByRole('dialog')
+    await waitFor(() => expect(dialog.querySelector('textarea')?.value).toContain('ANTHROPIC_MODEL'))
+    fireEvent.change(within(dialog).getByPlaceholderText('sk-...'), { target: { value: 'sk-test' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: /Context and auto-compact/i }))
+    const contextInput = within(dialog).getAllByPlaceholderText('e.g. 200000')[0]!
+    // Force a real change even when the intended value equals the preset.
+    fireEvent.change(contextInput, { target: { value: '500001' } })
+    fireEvent.change(contextInput, { target: { value: String(window) } })
+    fireEvent.click(within(dialog).getByRole('button', { name: /Fetch models|获取模型/i }))
+    await within(dialog).findByText(/Model list loaded \(1\)/i)
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save|Add|保存|添加/i }))
+    await waitFor(() => expect(providerStoreState.createProvider).toHaveBeenCalled())
+    expect(providerStoreState.createProvider.mock.calls[0]![0].modelContextWindows).toEqual({ 'custom-main': window })
+  })
+
+  it('preserves saved model overrides and unrelated settings when refreshing an existing provider', async () => {
+    providerStoreState.updateProvider.mockClear()
+    MOCK_UPDATE_SETTINGS.mockClear()
+    setCustomPreset()
+    providerStoreState.presets[0]!.modelContextWindows = { 'custom-main': 1_000_000 }
+    providerStoreState.providers = [{
+      id: 'saved-provider', presetId: 'custom', name: 'Saved', apiKey: 'fake',
+      baseUrl: 'https://api.example.com/anthropic', apiFormat: 'anthropic',
+      models: { main: 'custom-main', haiku: '', sonnet: '', opus: '' },
+      modelContextWindows: { 'custom-main': 256_000, 'other-model': 300_000 },
+    }]
+    providerStoreState.providerOrder = ['saved-provider']
+    MOCK_GET_SETTINGS.mockResolvedValue({ unrelated: 'keep', env: { UNRELATED_ENV: 'keep' } })
+    providerStoreState.fetchModels = vi.fn().mockResolvedValue({
+      ok: true, endpoint: 'https://api.example.com/v1/models',
+      models: [{ id: 'custom-main', contextWindow: 128_000 }],
+    })
+    render(<Settings />)
+    fireEvent.click(within(screen.getByTestId('provider-saved-provider')).getByRole('button', { name: /Edit/i }))
+    const dialog = screen.getByRole('dialog')
+    await waitFor(() => expect(dialog.querySelector('textarea')?.value).toContain('ANTHROPIC_MODEL'))
+    fireEvent.click(within(dialog).getByRole('button', { name: /Fetch models|获取模型/i }))
+    await within(dialog).findByText(/Model list loaded \(1\)/i)
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save|保存/i }))
+    await waitFor(() => expect(providerStoreState.updateProvider).toHaveBeenCalled())
+    expect(providerStoreState.updateProvider.mock.calls[0]![1].modelContextWindows)
+      .toEqual({ 'custom-main': 256_000, 'other-model': 300_000 })
+    expect(MOCK_UPDATE_SETTINGS).toHaveBeenCalledWith(expect.objectContaining({
+      unrelated: 'keep', env: expect.objectContaining({ UNRELATED_ENV: 'keep' }),
+    }))
+  })
+
   it('opens the cc-switch import dialog from the providers header', async () => {
     providerStoreState.scanCcSwitch = vi.fn().mockResolvedValue({
       available: false,

@@ -1,7 +1,22 @@
 // desktop/src/lib/providerModels.ts
 
 import type { TranslationKey } from '../i18n'
-import type { ProviderModelInfo, ProviderModelsErrorCode } from '../types/provider'
+import type { ProviderModelInfo, ProviderModelsErrorCode, ProviderModelCatalogEntry, SavedProvider } from '../types/provider'
+
+export function buildFetchedModelCatalog(
+  fetchedModels: ProviderModelInfo[] | null,
+  provider: SavedProvider | undefined,
+  baseUrl: string,
+): ProviderModelCatalogEntry[] | null | undefined {
+  if (provider?.modelCatalog?.some(entry => entry.transport)) return undefined
+  const connectionChanged = !!provider && provider.baseUrl.trim() !== baseUrl.trim()
+  if (!fetchedModels) return connectionChanged ? null : undefined
+  return fetchedModels.map(({ id, contextWindow }) => {
+    const existing = !connectionChanged ? provider?.modelCatalog?.find(entry => entry.id === id) : undefined
+    const { contextWindow: _oldWindow, ...otherFields } = existing ?? { id, capabilities: [] }
+    return { ...otherFields, ...(contextWindow !== undefined ? { contextWindow } : {}) }
+  })
+}
 
 export type ProviderModelGroup = {
   /** `ownedBy` when the provider reports one, otherwise the caller's fallback. */

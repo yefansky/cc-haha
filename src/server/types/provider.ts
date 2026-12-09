@@ -80,6 +80,7 @@ export const ProviderModelTransportSchema = z.object({
 export type ProviderModelTransport = z.infer<typeof ProviderModelTransportSchema>
 export const ProviderModelCatalogEntrySchema = z.object({
   id: z.string().min(1),
+  contextWindow: AutoCompactWindowSchema.optional(),
   name: z.string().min(1).optional(),
   description: z.string().optional(),
   capabilities: z.array(ProviderModelCapabilitySchema).default([]),

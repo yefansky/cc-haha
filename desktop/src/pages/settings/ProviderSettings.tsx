@@ -18,7 +18,7 @@ import { SettingsPageHeader, SettingsPill } from '@/components/settings/Settings
 import { Dropdown } from '@/components/ui/Dropdown'
 import { Tooltip } from '@/components/ui/Tooltip'
 import type { SavedProvider, UpdateProviderInput, ProviderTestResult, ModelMapping, Model1mSupport, ApiFormat, ProviderAuthStrategy, ProviderModelInfo, ProviderModelsErrorCode } from '../../types/provider'
-import { groupProviderModels, providerModelsErrorKey } from '../../lib/providerModels'
+import { buildFetchedModelCatalog, groupProviderModels, providerModelsErrorKey } from '../../lib/providerModels'
 import { apply1mSupportToContextInput, apply1mSupportToContextInputs, getAutoCompactWindowErrorKey, getModelContextWindowErrorKey, MODEL_SLOTS, parseAutoCompactWindowInput, parseModelContextWindowsInput, type ModelContextInputs, type ModelSlot } from '../../lib/providerModelContext'
 import type { ProviderPreset } from '../../types/providerPreset'
 import { normalizeProviderBaseUrl, presetMatchesBaseUrl, selectableProviderPresets } from '../../config/providerPresets'
@@ -647,13 +647,16 @@ function getModelContextInputs(
 function buildModelContextWindows(
   models: ModelMapping,
   inputs: ModelContextInputs,
+  saved: Record<string, number> = {},
 ): Record<string, number> {
-  const windows: Record<string, number> = {}
+  const windows: Record<string, number> = { ...saved }
   for (const slot of MODEL_SLOTS) {
     const model = models[slot]?.trim()
     const parsed = parseModelContextWindowsInput(inputs[slot])
     if (model && parsed !== undefined) {
       windows[model] = parsed
+    } else if (model) {
+      delete windows[model]
     }
   }
   return windows
@@ -1009,6 +1012,12 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
   const [models, setModels] = useState<ModelMapping>(initialModels)
   const [model1mSupport, setModel1mSupport] = useState<Model1mSupport>(initialModel1mSupport)
   const [modelContextInputs, setModelContextInputs] = useState<ModelContextInputs>(initialModelContextInputs)
+  // Preserve saved and user-entered values, but do not promote an untouched
+  // preset default into an override when a fetched model declares its window.
+  const explicitContextModels = useRef(new Set([
+    ...Object.keys(provider?.modelContextWindows ?? {}),
+    ...MODEL_SLOTS.filter(slot => provider?.model1mSupport?.[slot]).map(slot => initialModels[slot].trim()),
+  ]))
   const [autoCompactWindow, setAutoCompactWindow] = useState(
     provider?.autoCompactWindow !== undefined
       ? String(provider.autoCompactWindow)
@@ -1079,7 +1088,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
         } = providerSettingsRef.current
         const needsProxy = apiFormat !== 'anthropic'
         const autoCompactWindowEnv = autoCompactWindow.trim()
-        const modelContextWindows = buildModelContextWindows(models, modelContextInputs)
+        const modelContextWindows = buildModelContextWindows(models, modelContextInputs, provider?.modelContextWindows)
         const normalizedModels = normalizeModelMapping(models)
         const runtimeModels = applyModel1mSupportMapping(normalizedModels, model1mSupport)
         const existingEnv = (settings.env as Record<string, string>) || {}
@@ -1245,7 +1254,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
   const toolSearchDescription = toolSearchUnsupported
     ? t('settings.providers.toolSearchUnsupported')
     : t('settings.providers.toolSearchDesc')
-  const configuredContextWindows = buildModelContextWindows(models, modelContextInputs)
+  const configuredContextWindows = buildModelContextWindows(models, modelContextInputs, provider?.modelContextWindows)
   const configuredContextSummary = Object.entries(configuredContextWindows)
     .filter(([model], index, entries) => entries.findIndex(([candidate]) => candidate === model) === index)
     .map(([model, value]) => `${model}: ${formatContextWindow(value)}`)
@@ -1311,10 +1320,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
     setModelContextInputs(nextInputsWith1mSupport)
     setSettingsJson((current) => updateSettingsJsonModelContextWindows(
       updateSettingsJsonModels(current, normalizeModelMapping(nextModels), nextModel1mSupport),
-      buildModelContextWindows(nextModels, nextInputsWith1mSupport),
+      buildModelContextWindows(nextModels, nextInputsWith1mSupport, provider?.modelContextWindows),
     ))
   }
   const handleModel1mSupportChange = (slot: ModelSlot, enabled: boolean) => {
+    if (enabled) explicitContextModels.current.add(models[slot].trim())
     const nextModel1mSupport = { ...model1mSupport, [slot]: enabled }
     // Rolls back to the preset window rather than the saved provider one: a
     // provider saved while the box was ticked already holds the 1,000,000 the
@@ -1329,15 +1339,16 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
     setModelContextInputs(nextInputs)
     setSettingsJson((current) => updateSettingsJsonModelContextWindows(
       updateSettingsJsonModels(current, normalizeModelMapping(models), nextModel1mSupport),
-      buildModelContextWindows(models, nextInputs),
+      buildModelContextWindows(models, nextInputs, provider?.modelContextWindows),
     ))
   }
   const handleModelContextWindowChange = (slot: ModelSlot, value: string) => {
+    explicitContextModels.current.add(models[slot].trim())
     const nextInputs = { ...modelContextInputs, [slot]: value }
     setModelContextInputs(nextInputs)
     setSettingsJson((current) => updateSettingsJsonModelContextWindows(
       current,
-      buildModelContextWindows(models, nextInputs),
+      buildModelContextWindows(models, nextInputs, provider?.modelContextWindows),
     ))
   }
   const hasModelsBaseUrl = Boolean(baseUrl.trim())
@@ -1413,7 +1424,15 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
     if (!canSubmit || isSubmitting) return
     const normalizedModels = normalizeModelMapping(models)
     const parsedAutoCompactWindow = parseAutoCompactWindowInput(autoCompactWindow)
-    const parsedModelContextWindows = buildModelContextWindows(models, modelContextInputs)
+    const parsedModelContextWindows = buildModelContextWindows(models, modelContextInputs, provider?.modelContextWindows)
+    const removedPresetModels: string[] = []
+    for (const model of fetchedModels ?? []) {
+      if (model.contextWindow !== undefined && !explicitContextModels.current.has(model.id) && model.id in parsedModelContextWindows) {
+        delete parsedModelContextWindows[model.id]
+        removedPresetModels.push(model.id)
+      }
+    }
+    const fetchedModelCatalog = buildFetchedModelCatalog(fetchedModels, provider, baseUrl)
     const storedModel1mSupport = hasAnyModel1mSupport(model1mSupport)
       ? model1mSupport
       : undefined
@@ -1431,6 +1450,16 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
       if (settingsJson.trim()) {
         try {
           const parsed = restoreSettingsJsonSecrets(JSON.parse(settingsJson), settingsJson, apiKey)
+          if (removedPresetModels.length > 0 && typeof parsed.env?.[MODEL_CONTEXT_WINDOWS_ENV_KEY] === 'string') {
+            try {
+              const windows = JSON.parse(parsed.env[MODEL_CONTEXT_WINDOWS_ENV_KEY]) as Record<string, unknown>
+              if (windows && typeof windows === 'object' && !Array.isArray(windows)) {
+                for (const model of removedPresetModels) delete windows[model]
+                if (Object.keys(windows).length > 0) parsed.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = JSON.stringify(windows)
+                else delete parsed.env[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+              }
+            } catch { /* Preserve an unrecognized user setting as-is. */ }
+          }
           const { providersApi } = await import('../../api/providers')
           await providersApi.updateSettings(parsed)
         } catch {
@@ -1447,6 +1476,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
           baseUrl: baseUrl.trim(),
           apiFormat,
           models: normalizedModels,
+          ...(fetchedModelCatalog && { modelCatalog: fetchedModelCatalog }),
           ...(storedModel1mSupport !== undefined && { model1mSupport: storedModel1mSupport }),
           ...(parsedAutoCompactWindow !== undefined && { autoCompactWindow: parsedAutoCompactWindow }),
           ...(Object.keys(parsedModelContextWindows).length > 0 && { modelContextWindows: parsedModelContextWindows }),
@@ -1462,6 +1492,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
           authStrategy,
           apiFormat,
           models: normalizedModels,
+          ...(fetchedModelCatalog !== undefined && { modelCatalog: fetchedModelCatalog }),
           model1mSupport: storedModel1mSupport ?? null,
           autoCompactWindow: parsedAutoCompactWindow ?? null,
           modelContextWindows: Object.keys(parsedModelContextWindows).length > 0
@@ -2007,6 +2038,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
                       parsedContextWindows = {}
                     }
                   }
+                  for (const model of Object.keys(parsedContextWindows)) explicitContextModels.current.add(model)
                   const newModels = readModelMappingFromSettingsEnv(env)
                   if (Object.keys(newModels).length > 0) {
                     setModels((prev) => {

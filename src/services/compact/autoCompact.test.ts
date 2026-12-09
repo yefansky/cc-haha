@@ -3,15 +3,20 @@ import { describe, expect, test, beforeEach, afterEach } from 'bun:test'
 import { getAutoCompactThreshold, getEffectiveContextWindowSize } from './autoCompact.js'
 import { getContextWindowForModel } from '../../utils/context.js'
 import { MODEL_CONTEXT_WINDOWS_ENV_KEY } from '../../utils/model/modelContextWindows.js'
+import { buildProviderManagedEnv } from '../../server/services/providerRuntimeEnv.js'
+import type { SavedProvider } from '../../server/types/provider.js'
 
 let originalAutoCompactWindow: string | undefined
 let originalContextWindows: string | undefined
+let originalMaxInputTokens: string | undefined
 
 beforeEach(() => {
   originalAutoCompactWindow = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
   originalContextWindows = process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+  originalMaxInputTokens = process.env.CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS
   delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
   delete process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+  delete process.env.CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS
 })
 
 afterEach(() => {
@@ -25,9 +30,45 @@ afterEach(() => {
   } else {
     process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = originalContextWindows
   }
+  if (originalMaxInputTokens === undefined) {
+    delete process.env.CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS
+  } else {
+    process.env.CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS = originalMaxInputTokens
+  }
 })
 
 describe('model context window resolution', () => {
+  test('Seasun uses official windows on both routes while explicit provider values win', () => {
+    const model = 'deepseek-v4.1-flash-1017'
+    const provider: SavedProvider = {
+      id: 'p', presetId: 'seasun', name: 'fake', apiKey: 'fake',
+      baseUrl: 'https://aihub.seasungame.com/aidirect', apiFormat: 'anthropic', runtimeKind: 'anthropic_compatible',
+      models: { main: model, haiku: model, sonnet: model, opus: model },
+    }
+    process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = buildProviderManagedEnv(provider)[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+    expect(getContextWindowForModel(model)).toBe(1_048_576)
+    expect(getAutoCompactThreshold(model)).toBe(1_015_576)
+    process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = buildProviderManagedEnv({ ...provider, modelContextWindows: { [model]: 256_000 } })[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+    expect(getContextWindowForModel(model)).toBe(256_000)
+    expect(getAutoCompactThreshold(model)).toBe(223_000)
+    process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = buildProviderManagedEnv({ ...provider, modelCatalog: [{ id: model, capabilities: [], contextWindow: 500_000 }] })[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+    expect(getContextWindowForModel(model)).toBe(500_000)
+    const airoute = buildProviderManagedEnv({ ...provider, baseUrl: 'https://aihub.seasungame.com/airoute' })
+    process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = airoute[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+    expect(getContextWindowForModel(model)).toBe(1_048_576)
+    expect(getContextWindowForModel('gpt-6.2-astra')).toBe(1_050_000)
+    process.env.CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS = airoute.CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS
+    expect(getAutoCompactThreshold('gpt-6.2-astra')).toBe(909_000)
+    expect(getContextWindowForModel('grok-4.7')).toBe(500_000)
+    expect(getContextWindowForModel('kimi-k3.1-pro')).toBe(1_000_000)
+    for (const other of [
+      { ...provider, presetId: 'custom' },
+      { ...provider, baseUrl: 'https://evil.example/aidirect' },
+    ]) {
+      process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = buildProviderManagedEnv(other)[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+      expect(getContextWindowForModel(model)).toBe(200_000)
+    }
+  })
   test('uses built-in windows for current third-party coding models', () => {
     expect(getContextWindowForModel('deepseek-v4-pro')).toBe(1_000_000)
     expect(getContextWindowForModel('MiniMax-M2.7')).toBe(204_800)
