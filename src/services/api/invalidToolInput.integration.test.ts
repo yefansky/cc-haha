@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { z } from 'zod/v4'
 import { getEmptyToolPermissionContext, type Tool, type ToolUseContext } from '../../Tool.js'
 import { enableConfigs } from '../../utils/config.js'
@@ -31,7 +33,7 @@ function response(reason: string, json: string) {
   ].join('')
 }
 
-test.each([
+if (process.env.CC_HAHA_INVALID_INPUT_CHILD === '1') test.each([
   ['tool_use', '{"value":"secret-DO-NOT-ECHO', 0],
   ['tool_use', 'null', 0],
   ['tool_use', '[]', 0],
@@ -107,3 +109,21 @@ test.each([
     server.stop(true); await rm(root, { recursive: true, force: true })
   }
 }, 20_000)
+
+if (process.env.CC_HAHA_INVALID_INPUT_CHILD !== '1') test('invalid input executor scenarios in an isolated runtime', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'invalid-input-child-'))
+  const child = Bun.spawn([process.execPath, '--no-env-file', 'test', fileURLToPath(import.meta.url)], {
+    cwd: root,
+    env: createSandboxedTestEnvironment(root, { CC_HAHA_INVALID_INPUT_CHILD: '1', NODE_ENV: 'production', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_MAX_RETRIES: '0' }),
+    stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+  })
+  const timer = setTimeout(() => child.kill(), 30000)
+  try {
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+    expect(exit, stdout + stderr).toBe(0)
+    expect(stdout + stderr).toContain('6 pass')
+  } finally {
+    clearTimeout(timer); child.kill(); await child.exited
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+}, 40000)
