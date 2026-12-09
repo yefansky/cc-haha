@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react'
-import { Check, ChevronDown, Clock, Folder, FolderOpen, FolderPlus, GitBranch, MoreHorizontal, Pin, PinOff, RefreshCw, RotateCcw, SquarePen, X } from 'lucide-react'
+import { Check, ChevronDown, Clock, Folder, FolderOpen, FolderPlus, GitBranch, Home, MoreHorizontal, Pin, PinOff, RefreshCw, RotateCcw, SquarePen, X } from 'lucide-react'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useUIStore } from '../../stores/uiStore'
 import { useTranslation, type TranslationKey } from '../../i18n'
@@ -20,6 +20,7 @@ import { useChatStore } from '../../stores/chatStore'
 import { useOpenTargetStore } from '../../stores/openTargetStore'
 import { desktopUiPreferencesApi, type SidebarProjectPreferences } from '../../api/desktopUiPreferences'
 import { getDesktopHost } from '../../lib/desktopHost'
+import { getGatewayDevicePrefix } from '../../lib/desktopRuntime'
 import { getSessionWorkspaceState } from '../../lib/sessionWorkspace'
 import { ProjectRenameDialog } from './ProjectRenameDialog'
 import { cacheProjectNames, normalizeProjectNames, readProjectNames } from '../../lib/sidebarProjectNames'
@@ -767,6 +768,12 @@ export function Sidebar({ isMobile = false, onRequestClose }: SidebarProps) {
         data-desktop-drag-region
         className={`px-3 pb-2 ${isDesktopRuntime && !isWindows ? 'pt-[44px]' : 'pt-3'}`}
       >
+        {!isMobile && !isDesktopRuntime && getGatewayDevicePrefix() && (
+          <a href="/" aria-label={t('sidebar.gatewayHome')} title={t('sidebar.gatewayHome')}
+            className="mb-2 inline-flex h-9 w-9 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-text-primary)] hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+            <Home size={18} aria-hidden="true" />
+          </a>
+        )}
         <div className={`flex ${expanded ? 'items-center justify-between gap-3' : 'flex-col items-center gap-2'}`}>
           {/* The mark only stands in for the wordmark on the rail. Expanded,
               the name says it better and the icon beside it is just clutter;

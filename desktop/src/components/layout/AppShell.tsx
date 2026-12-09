@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from 'react'
+import { Home } from 'lucide-react'
 import { Sidebar } from './Sidebar'
 import { ContentRouter } from './ContentRouter'
 import { ToastContainer } from '@/components/layout/Toast'
@@ -13,6 +14,7 @@ import { useElectronWindowDragRegions } from '../../hooks/useElectronWindowDragR
 import { useSidebarResize } from '../../hooks/useSidebarResize'
 import {
   H5ConnectionRequiredError,
+  getGatewayDevicePrefix,
   initializeDesktopServerUrl,
   isDesktopRuntime,
   isH5ConnectionRequiredError,
@@ -367,6 +369,12 @@ export function AppShell() {
             data-testid="mobile-session-header"
             className="flex shrink-0 items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
           >
+            {getGatewayDevicePrefix() && (
+              <a href="/" aria-label={t('sidebar.gatewayHome')} title={t('sidebar.gatewayHome')}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-text-primary)] hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+                <Home size={20} aria-hidden="true" />
+              </a>
+            )}
             <IconButton
               data-testid="mobile-sidebar-toggle"
               icon={effectiveSidebarOpen ? 'close' : 'menu'}

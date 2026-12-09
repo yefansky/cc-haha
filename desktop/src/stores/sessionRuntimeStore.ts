@@ -1,3 +1,4 @@
+import { getGatewayDevicePrefix } from '../lib/desktopRuntime'
 import { create } from 'zustand'
 import type { RuntimeSelection } from '../types/runtime'
 import type { SessionListItem } from '../types/session'
@@ -9,6 +10,12 @@ import {
 import { normalizeRuntimeSelection } from '../lib/runtimeSelection'
 
 const STORAGE_KEY = 'cc-haha-session-runtime'
+
+function deviceScopedKey(key: string) {
+  const prefix = getGatewayDevicePrefix()
+  return prefix ? `${key}:${prefix}` : key
+}
+
 const RETIRED_GROK_MODEL_IDS = new Set([
   'grok-build',
   'grok-build-0.1',
@@ -69,7 +76,7 @@ function normalizeSelections(
 function loadSelections(): Record<string, RuntimeSelection> {
   if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(deviceScopedKey(STORAGE_KEY))
     if (!raw) return {}
     const parsed = JSON.parse(raw) as Record<string, RuntimeSelection>
     if (!parsed || typeof parsed !== 'object') return {}
@@ -84,7 +91,7 @@ function loadSelections(): Record<string, RuntimeSelection> {
 function persistSelections(selections: Record<string, RuntimeSelection>) {
   if (typeof localStorage === 'undefined') return
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(selections))
+    localStorage.setItem(deviceScopedKey(STORAGE_KEY), JSON.stringify(selections))
   } catch {
     // noop
   }

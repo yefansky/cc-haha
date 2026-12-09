@@ -11,6 +11,16 @@ import { getDesktopHost } from './desktopHost'
 export const H5_SERVER_URL_STORAGE_KEY = 'cc-haha-h5-server-url'
 export const H5_TOKEN_STORAGE_KEY = 'cc-haha-h5-token'
 
+export function getGatewayDevicePrefix(): string | null {
+  if (typeof window === 'undefined') return null
+  return window.location.pathname.match(/^\/device\/cgk_[A-Za-z0-9_-]{16,64}(?=\/|$)/)?.[0] ?? null
+}
+
+function scopedH5Key(key: string): string {
+  const prefix = getGatewayDevicePrefix()
+  return prefix ? `${key}:${prefix}` : key
+}
+
 type H5ConnectionFailureReason =
   | 'missing-token'
   | 'invalid-token'
@@ -94,8 +104,8 @@ export function readStoredH5Connection(): StoredH5Connection {
 
   try {
     return {
-      serverUrl: normalizeServerUrl(window.localStorage.getItem(H5_SERVER_URL_STORAGE_KEY)),
-      token: normalizeToken(window.localStorage.getItem(H5_TOKEN_STORAGE_KEY)),
+      serverUrl: normalizeServerUrl(window.localStorage.getItem(scopedH5Key(H5_SERVER_URL_STORAGE_KEY))),
+      token: normalizeToken(window.localStorage.getItem(scopedH5Key(H5_TOKEN_STORAGE_KEY))),
     }
   } catch {
     return { serverUrl: null, token: null }
@@ -105,8 +115,8 @@ export function readStoredH5Connection(): StoredH5Connection {
 export function clearStoredH5Connection() {
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.removeItem(H5_SERVER_URL_STORAGE_KEY)
-      window.localStorage.removeItem(H5_TOKEN_STORAGE_KEY)
+      window.localStorage.removeItem(scopedH5Key(H5_SERVER_URL_STORAGE_KEY))
+      window.localStorage.removeItem(scopedH5Key(H5_TOKEN_STORAGE_KEY))
     } catch {
       // Ignore storage failures
     }
@@ -141,7 +151,7 @@ export async function saveAndVerifyH5Connection(serverUrl: string, token: string
 
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(H5_TOKEN_STORAGE_KEY, normalizedToken)
+      window.localStorage.setItem(scopedH5Key(H5_TOKEN_STORAGE_KEY), normalizedToken)
     } catch {
       // Ignore storage failures after a successful verification.
     }
@@ -274,7 +284,7 @@ async function initializeBrowserServerUrl(fallbackUrl: string) {
 
   if (queryToken && typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(H5_TOKEN_STORAGE_KEY, queryToken)
+      window.localStorage.setItem(scopedH5Key(H5_TOKEN_STORAGE_KEY), queryToken)
     } catch {
       // Ignore storage failures after successful verification.
     }
@@ -289,7 +299,7 @@ async function detectGatewaySession() {
   if (!sameOriginUrl) return null
 
   try {
-    const response = await fetch(`${sameOriginUrl}/gateway/client-config`, {
+    const response = await fetch(`${sameOriginUrl}${getGatewayDevicePrefix() ?? ''}/gateway/client-config`, {
       cache: 'no-store',
     })
     if (response.status !== 200) return null
@@ -306,7 +316,7 @@ async function detectGatewaySession() {
       return null
     }
 
-    return sameOriginUrl
+    return sameOriginUrl + (getGatewayDevicePrefix() ?? '')
   } catch {
     return null
   }
@@ -498,7 +508,7 @@ function rememberStoredH5ServerUrl(serverUrl: string) {
   if (typeof window === 'undefined') return
 
   try {
-    window.localStorage.setItem(H5_SERVER_URL_STORAGE_KEY, serverUrl)
+    window.localStorage.setItem(scopedH5Key(H5_SERVER_URL_STORAGE_KEY), serverUrl)
   } catch {
     // Ignore storage failures.
   }
@@ -507,7 +517,7 @@ function rememberStoredH5ServerUrl(serverUrl: string) {
 function clearStoredH5Token() {
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.removeItem(H5_TOKEN_STORAGE_KEY)
+      window.localStorage.removeItem(scopedH5Key(H5_TOKEN_STORAGE_KEY))
     } catch {
       // Ignore storage failures.
     }

@@ -2,6 +2,7 @@ import { contextBreakdownEn } from '../contextBreakdownTranslations'
 import { contextAuditEn } from '../contextAuditTranslations'
 
 export const en = {
+  'sidebar.gatewayHome': 'Gateway home',
   'tool.agentRoute.actual': 'Actual route',
   'tool.agentRoute.requested': 'Requested route',
   'tool.agentRoute.method': 'Method',

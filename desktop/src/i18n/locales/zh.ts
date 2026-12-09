@@ -3,6 +3,7 @@ import type { TranslationKey } from './en'
 import { contextAuditZh } from '../contextAuditTranslations'
 
 export const zh: Record<TranslationKey, string> = {
+  'sidebar.gatewayHome': '返回网桥管理页',
   'tool.agentRoute.actual': '实际路由',
   'tool.agentRoute.requested': '请求路由',
   'tool.agentRoute.method': '调用方式',

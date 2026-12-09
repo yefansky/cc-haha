@@ -307,6 +307,16 @@ describe('Sidebar', () => {
     expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([])
   })
 
+  it('shows the gateway home link only on a device page', () => {
+    window.history.pushState({}, '', '/')
+    const view = render(<Sidebar />)
+    expect(screen.queryByRole('link', { name: 'sidebar.gatewayHome' })).not.toBeInTheDocument()
+    window.history.pushState({}, '', '/device/cgk_abcdefghijklmnop/')
+    view.rerender(<Sidebar />)
+    expect(screen.getByRole('link', { name: 'sidebar.gatewayHome' })).toHaveAttribute('href', '/')
+    window.history.pushState({}, '', '/')
+  })
+
   it('opens a new tab when creating a session from the sidebar', async () => {
     createSession.mockResolvedValue('session-new-1')
 
