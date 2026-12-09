@@ -1,3 +1,4 @@
+import { IS_SDK_FIXTURE_CHILD, registerIsolatedSdkFixture } from './isolatedSdkFixture.js'
 import { expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -162,7 +163,7 @@ async function captureQueryRequest({
   }
 }
 
-test('keeps required-thinking models enabled when the caller requests disabled thinking', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('keeps required-thinking models enabled when the caller requests disabled thinking', async () => {
   const { content, requests } = await captureQueryRequest({
     model: 'k3',
     capabilities: 'thinking,required_thinking,effort,max_effort',
@@ -174,7 +175,7 @@ test('keeps required-thinking models enabled when the caller requests disabled t
   expect(requests[0]?.thinking).toMatchObject({ type: 'enabled' })
 }, 10_000)
 
-test('keeps request effort when thinking is explicitly disabled', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('keeps request effort when thinking is explicitly disabled', async () => {
   const { requests } = await captureQueryRequest({
     model: 'effort-model',
     capabilities: 'thinking,effort,max_effort',
@@ -186,7 +187,7 @@ test('keeps request effort when thinking is explicitly disabled', async () => {
   expect(requests[0]?.output_config).toEqual({ effort: 'low' })
 }, 10_000)
 
-test('sends effort through the final request when a pinned model adds a 1M marker', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('sends effort through the final request when a pinned model adds a 1M marker', async () => {
   const { requests, requestHeaders } = await captureQueryRequest({
     model: 'deepseek-v4-flash',
     pinnedModel: 'deepseek-v4-flash[1m]',
@@ -201,7 +202,7 @@ test('sends effort through the final request when a pinned model adds a 1M marke
   expect(requestHeaders[0]?.get('anthropic-beta')).toContain('effort-2025-11-24')
 }, 10_000)
 
-test('normalizes a disabled parent thinking mode to adaptive for Fable', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('normalizes a disabled parent thinking mode to adaptive for Fable', async () => {
   const { requests } = await captureQueryRequest({
     model: 'claude-fable-5',
     configureCapabilityOverrides: false,
@@ -217,3 +218,5 @@ function clearCapabilityCache() {
     cache?: { clear?: () => void }
   }).cache?.clear?.()
 }
+
+registerIsolatedSdkFixture(import.meta.url, 4)

@@ -85,6 +85,12 @@ if (process.env.CC_HAHA_INVALID_INPUT_CHILD === '1') test.each([
       seen.push(msg)
       if (msg.type === 'assistant') for (const block of msg.message.content) if (block.type === 'tool_use') executor.addTool(block, msg)
     }
+    if (input.includes('secret-DO-NOT-ECHO')) {
+      // Existing SDK progress events expose raw partial input to the current
+      // session. The new terminal error must not repeat that raw content.
+      expect(JSON.stringify(seen.filter(m => m.type === 'stream_event'))).toContain('secret-DO-NOT-ECHO')
+      expect(JSON.stringify(seen.filter(m => m.type === 'assistant'))).not.toContain('secret-DO-NOT-ECHO')
+    }
     const results = []; for await (const update of executor.getRemainingResults()) results.push(update.message); if (!expected) { expect(JSON.stringify(results)).toContain('tool_result'); expect(JSON.stringify(results)).toContain('fixture-tool'); expect(JSON.stringify(results)).toContain('is_error'); expect(JSON.stringify(results)).not.toContain('secret-DO-NOT-ECHO') }
     expect(calls).toBe(expected)
     if (!expected) { expect(schemaChecks).toBe(0); expect(permissions).toBe(0) }

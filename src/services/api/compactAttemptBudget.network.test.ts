@@ -1,3 +1,4 @@
+import { IS_SDK_FIXTURE_CHILD, registerIsolatedSdkFixture } from './isolatedSdkFixture.js'
 import { expect, test } from 'bun:test'
 import { createCompactAttemptBudget } from './compactAttemptBudget.js'
 import { queryModelWithoutStreaming } from './claude.js'
@@ -6,7 +7,7 @@ import { createUserMessage } from '../../utils/messages.js'
 import { getEmptyToolPermissionContext } from '../../Tool.js'
 import { enableConfigs } from '../../utils/config.js'
 
-test('mock network counts shared budget across independent requests', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('mock network counts shared budget across independent requests', async () => {
   const requests: string[] = []
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(req) {
     requests.push(new URL(req.url).pathname)
@@ -160,3 +161,5 @@ test('mock network counts shared budget across independent requests', async () =
     if (previousMacro === undefined) delete globals.MACRO; else globals.MACRO = previousMacro
   }
 }, 30000)
+
+registerIsolatedSdkFixture(import.meta.url, 1)

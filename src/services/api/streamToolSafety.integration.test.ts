@@ -1,3 +1,4 @@
+import { IS_SDK_FIXTURE_CHILD, registerIsolatedSdkFixture } from './isolatedSdkFixture.js'
 import { expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -59,51 +60,53 @@ async function probe(body: string) {
   }
 }
 
-test('SSE error after a completed local tool never releases it', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('SSE error after a completed local tool never releases it', async () => {
   const result = await probe(start() + tool() + event('error', { type: 'error', error: { type: 'api_error', message: 'upstream failed' } }))
   expect(result.localExecutions).toBe(0)
   expect(result.requests).toBe(1)
 }, 15_000)
 
-test('server side effect followed by incomplete local call is not retried or executed', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('server side effect followed by incomplete local call is not retried or executed', async () => {
   const result = await probe(start() + tool() + serverTool())
   expect(result.localExecutions).toBe(0)
   expect(result.requests).toBe(1)
   expect(result.blocks).toContain('server_tool_use')
 }, 15_000)
 
-test('a normal tool-use stop releases exactly one call', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('a normal tool-use stop releases exactly one call', async () => {
   const result = await probe(start() + tool() + end('tool_use'))
   expect(result.localExecutions).toBe(1)
   expect(result.requests).toBe(1)
 }, 15_000)
 
-test('message_stop without a reason does not release a local tool', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('message_stop without a reason does not release a local tool', async () => {
   const result = await probe(start() + tool() + event('message_stop', { type: 'message_stop' }))
   expect(result.localExecutions).toBe(0)
   expect(result.requests).toBe(1)
 }, 15_000)
 
-test('end_turn with a local tool does not release it', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('end_turn with a local tool does not release it', async () => {
   const result = await probe(start() + tool() + end('end_turn'))
   expect(result.localExecutions).toBe(0)
   expect(result.requests).toBe(1)
 }, 15_000)
 
-test('a completed local tool followed by bare EOF is not retried or executed', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('a completed local tool followed by bare EOF is not retried or executed', async () => {
   const result = await probe(start() + tool())
   expect(result.localExecutions).toBe(0)
   expect(result.requests).toBe(1)
 }, 15_000)
 
-test('a refusal never releases a pending local tool', async () => {
+if (IS_SDK_FIXTURE_CHILD) test('a refusal never releases a pending local tool', async () => {
   const result = await probe(start() + tool() + end('refusal'))
   expect(result.localExecutions).toBe(0)
   expect(result.requests).toBe(1)
 }, 15_000)
 
-test.each(['max_tokens', 'model_context_window_exceeded'])('output limit %s does not release a local tool', async reason => {
+if (IS_SDK_FIXTURE_CHILD) test.each(['max_tokens', 'model_context_window_exceeded'])('output limit %s does not release a local tool', async reason => {
   const result = await probe(start() + tool() + end(reason))
   expect(result.localExecutions).toBe(0)
   expect(result.requests).toBe(1)
 }, 15_000)
+
+registerIsolatedSdkFixture(import.meta.url, 9)

@@ -1,3 +1,4 @@
+import { IS_SDK_FIXTURE_CHILD, registerIsolatedSdkFixture } from './isolatedSdkFixture.js'
 import { expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -30,7 +31,7 @@ function response(reason: string, json: string) {
   ].join('')
 }
 
-test.each([
+if (IS_SDK_FIXTURE_CHILD) test.each([
   ['max_tokens', '{"value":"truncated', 0],
   ['max_tokens', '{"value":"complete"}', 0],
   ['model_context_window_exceeded', '{"value":"complete"}', 0],
@@ -93,3 +94,5 @@ test.each([
     server.stop(true); await rm(root, { recursive: true, force: true })
   }
 }, 20_000)
+
+registerIsolatedSdkFixture(import.meta.url, 9)
