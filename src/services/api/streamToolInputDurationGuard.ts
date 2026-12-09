@@ -11,7 +11,7 @@ export class StreamToolInputDurationGuard {
 
   start(index: number): void {
     this.stop(index)
-    if (!this.options.enabled || this.options.timeoutMs <= 0) return
+    if (!this.options.enabled || !Number.isFinite(this.options.timeoutMs) || this.options.timeoutMs <= 0) return
     this.timers.set(index, setTimeout(() => {
       this.timers.delete(index)
       this.options.onTimeout(index)

@@ -92,4 +92,10 @@ describe('StreamToolInputDurationGuard', () => {
     expect(timedOut).toEqual([])
     expect(guard.hasActiveInput()).toBe(false)
   })
+
+  test.each([0, -1, Number.NaN])('zero or invalid budget %s does not suppress the idle watchdog', async timeoutMs => {
+    const guard = new StreamToolInputDurationGuard({ enabled: true, timeoutMs, onTimeout: () => { throw new Error('unexpected') } })
+    guard.start(0)
+    expect(guard.hasActiveInput()).toBe(false)
+  })
 })

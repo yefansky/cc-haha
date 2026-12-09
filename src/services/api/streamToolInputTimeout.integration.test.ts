@@ -18,7 +18,7 @@ const begin = [
 const delta = (index: number, json: string) => event('content_block_delta', { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: json } })
 const end = [event('content_block_stop', { type: 'content_block_stop', index: 0 }), event('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 2 } }), event('message_stop', { type: 'message_stop' })].join('')
 
-async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change' | 'server') {
+async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change' | 'server' | 'zero' | 'invalid') {
   const root = await mkdtemp(join(tmpdir(), 'tool-timeout-'))
   const keys = ['NODE_ENV','CLAUDE_CONFIG_DIR','ANTHROPIC_BASE_URL','ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','ANTHROPIC_MODEL','CLAUDE_ENABLE_STREAM_WATCHDOG','CLAUDE_STREAM_IDLE_TIMEOUT_MS','CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS','CLAUDE_STREAM_MAX_DURATION_MS','CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS','CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK','CLAUDE_STREAM_TRANSIENT_RETRY_MAX'] as const
   const old = Object.fromEntries(keys.map(k => [k, process.env[k]]))
@@ -44,15 +44,15 @@ async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change' | 'server
       send(begin + delta(0, '{"value":"'))
       if (kind === 'server') send(event('content_block_start', { type: 'content_block_start', index: 2, content_block: { type: 'server_tool_use', id: 'server-tool', name: 'web_search', input: {} } }))
       if (kind === 'slow') {
-        timers.push(setTimeout(() => send(delta(0, 'hello')), 40))
-        timers.push(setTimeout(() => { send(delta(0, '"}') + end); try { controller.close() } catch {} }, 80))
+        timers.push(setTimeout(() => send(delta(0, 'hello')), 120))
+        timers.push(setTimeout(() => { send(delta(0, '"}') + end); try { controller.close() } catch {} }, 240))
       } else {
         // Text on another block is received frequently, but never advances tool 0.
         send(event('content_block_start', { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }))
-        for (const ms of [20, 40, 60, 80, 100, 120, 140, 160]) timers.push(setTimeout(() => send(event('content_block_delta', { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '.' } })), ms))
-        if (kind === 'cancel') timers.push(setTimeout(() => abort.abort(), 35))
-        if (kind === 'change') timers.push(setTimeout(() => { process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '500' }, 35))
-        timers.push(setTimeout(() => { try { controller.close() } catch {} }, 250))
+        for (const ms of [50, 100, 150, 200, 250, 300, 350, 400, 450, 500]) timers.push(setTimeout(() => send(event('content_block_delta', { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '.' } })), ms))
+        if (kind === 'cancel') timers.push(setTimeout(() => abort.abort(), 100))
+        if (kind === 'change') timers.push(setTimeout(() => { process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '1000' }, 100))
+        timers.push(setTimeout(() => { try { controller.close() } catch {} }, 800))
       }
     } }), { headers: { 'content-type': 'text/event-stream' } })
   } })
@@ -60,8 +60,10 @@ async function runFixture(kind: 'slow' | 'stall' | 'cancel' | 'change' | 'server
     globals.MACRO = { BUILD_TIME: '' }; process.env.NODE_ENV = 'production'; process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
     process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${server.port}`; process.env.ANTHROPIC_API_KEY = 'fixture-key'; delete process.env.ANTHROPIC_AUTH_TOKEN
     process.env.ANTHROPIC_MODEL = 'deepseek-v4-flash'; process.env.CLAUDE_ENABLE_STREAM_WATCHDOG = '1'
-    process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '25'; process.env.CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS = '200'
-    process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '70'; process.env.CLAUDE_STREAM_MAX_DURATION_MS = '1000'
+    process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '60'; process.env.CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS = '1000'
+    process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '350'; process.env.CLAUDE_STREAM_MAX_DURATION_MS = '3000'
+    if (kind === 'zero') process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '0'
+    if (kind === 'invalid') process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = 'invalid'
     process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = '1'; process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = '0'
     enableConfigs()
     const seen = []
@@ -113,4 +115,11 @@ test('changing the environment mid-stream does not alter the active timer', asyn
   const result = await runFixture('change')
   expect(result.requests).toBe(1)
   expect(JSON.stringify(result.seen)).toContain('Tool input generation exceeded')
+}, 15_000)
+
+test.each(['zero', 'invalid'] as const)('%s tool budget leaves the ordinary idle watchdog active', async kind => {
+  const result = await runFixture(kind)
+  expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(JSON.stringify(result.seen)).toMatch(/idle timeout|stream stalled/i)
 }, 15_000)

@@ -330,6 +330,24 @@ describe('ConversationService', () => {
     }
   })
 
+  test('provider-owned timeout overrides keep final precedence and are not replaced on later turns', async () => {
+    const service = new ConversationService() as any
+    service.providerService.getProvider = async () => ({ id: 'fixture', modelCatalog: [] })
+    service.providerService.getProviderRuntimeEnv = async () => ({
+      CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS: '0',
+      CLAUDE_STREAM_MAX_DURATION_MS: '900000',
+      CLAUDE_STREAM_IDLE_TIMEOUT_MS: '120000',
+    })
+    const metadata = { firstTokenTimeoutDerived: false, toolInputTimeoutDerived: true, maxDurationDerived: true, streamIdleTimeout: '' }
+    const env = await service.buildChildEnv('/tmp', undefined, { providerId: 'fixture' }, undefined, metadata)
+    expect(env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS).toBe('0')
+    expect(env.CLAUDE_STREAM_MAX_DURATION_MS).toBe('900000')
+    expect(env.CLAUDE_STREAM_IDLE_TIMEOUT_MS).toBe('120000')
+    expect(metadata.toolInputTimeoutDerived).toBe(false)
+    expect(metadata.maxDurationDerived).toBe(false)
+    expect(metadata.streamIdleTimeout).toBe('120000')
+  })
+
   test('builds hidden CLI spawn options for desktop session subprocesses', () => {
     const env = { CLAUDECODE: '1' }
 

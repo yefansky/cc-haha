@@ -2802,6 +2802,12 @@ async function* queryModel(
         throw streamWatchdogTimeoutError;
       }
 
+      // Stream cleanup may surface an SDK abort instead of the watchdog's
+      // original error; preserve both user cancellation and timeout identity.
+      if (!signal.aborted && streamIdleAborted && streamWatchdogTimeoutError) {
+        streamingError = streamWatchdogTimeoutError;
+      }
+
       if (streamingError instanceof RetriableStreamError) {
         throw streamingError;
       }
