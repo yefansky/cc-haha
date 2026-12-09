@@ -13,6 +13,7 @@ import {
   clearTraceCaptureStateForTests,
   setTraceAppendBeforeWriteHookForTests,
   traceCaptureService,
+  waitForTraceWritesForTests,
 } from '../services/traceCaptureService.js'
 import type { CreateProviderInput } from '../types/provider.js'
 
@@ -32,6 +33,9 @@ async function setup() {
 }
 
 async function teardown() {
+  // Do not discard write handles or close the index while async trace writes
+  // from this test still use its isolated config directory.
+  await waitForTraceWritesForTests()
   clearTraceCaptureStateForTests()
   if (originalConfigDir !== undefined) {
     process.env.CLAUDE_CONFIG_DIR = originalConfigDir
