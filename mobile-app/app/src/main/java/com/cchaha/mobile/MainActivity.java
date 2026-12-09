@@ -64,7 +64,13 @@ public final class MainActivity extends Activity {
         layout.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                 insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-            return insets;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                return new android.view.WindowInsets.Builder(insets)
+                    .setInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout(), android.graphics.Insets.NONE)
+                    .build();
+            }
+            android.view.WindowInsets remaining = insets.consumeSystemWindowInsets();
+            return android.os.Build.VERSION.SDK_INT >= 28 ? remaining.consumeDisplayCutout() : remaining;
         });
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
