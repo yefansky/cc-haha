@@ -4,7 +4,7 @@ import type { Tools, ToolPermissionContext } from 'src/Tool.js'
 import { toolMatchesName } from 'src/Tool.js'
 import { TOOL_SEARCH_TOOL_NAME } from 'src/tools/ToolSearchTool/prompt.js'
 import { getUserAgent } from 'src/utils/http.js'
-import { safeParseJSON } from 'src/utils/json.js'
+import { invalidToolInput } from 'src/utils/invalidToolInput.js'
 import { logForDebugging } from 'src/utils/debug.js'
 import { getProxyFetchOptions } from 'src/utils/proxy.js'
 import { getModelStrings } from 'src/utils/model/modelStrings.js'
@@ -299,13 +299,20 @@ function mapOutputItemToBlocks(item: OpenAIResponseOutputItem): BetaContentBlock
     const name = item.name ?? item.function?.name
     if (name) {
       const rawArgs = item.arguments ?? item.function?.arguments ?? '{}'
-      const parsed =
-        typeof rawArgs === 'string' ? safeParseJSON(rawArgs) : rawArgs
+      let parsed: unknown = rawArgs
+      if (typeof rawArgs === 'string') {
+        if (rawArgs === '') parsed = {}
+        else {
+          try { parsed = JSON.parse(rawArgs.replace(/^\uFEFF/, '')) }
+          catch { parsed = invalidToolInput() }
+        }
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) parsed = invalidToolInput()
       blocks.push({
         type: 'tool_use',
         id: item.id ?? item.call_id ?? item.tool_call_id ?? randomUUID(),
         name,
-        input: parsed ?? {},
+        input: parsed,
       } as BetaContentBlock)
     }
   }
