@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
     private JSONObject pendingLogin;
     private boolean switchingAccount;
     private String helper;
+    private String backHelper;
     private boolean backPending;
 
     static boolean trusted(Uri uri) {
@@ -58,6 +59,13 @@ public final class MainActivity extends Activity {
             while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
             helper = bytes.toString("UTF-8");
         } catch (java.io.IOException e) { helper = ""; }
+        try (java.io.InputStream input = getAssets().open("back-helper.js")) {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+            backHelper = bytes.toString("UTF-8");
+        } catch (java.io.IOException e) { backHelper = ""; }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setBackgroundColor(Color.rgb(255, 248, 236));
@@ -209,14 +217,14 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (backPending) return;
         final String current = web.getUrl();
-        if (current == null || !trusted(Uri.parse(current))) { fallbackBack(current); return; }
+        if (current == null || !trusted(Uri.parse(current))) return;
         backPending = true;
-        web.evaluateJavascript("typeof window.ccHahaHandleBack === 'function' && window.ccHahaHandleBack()", result -> {
+        web.evaluateJavascript(backHelper, result -> {
             backPending = false;
             // A navigation may have completed while JavaScript was running.
             if (!java.util.Objects.equals(current, web.getUrl())) return;
             // On a script error or missing callback result, keep the page intact.
-            if ("false".equals(result)) fallbackBack(current);
+            if ("\"none\"".equals(result)) fallbackBack(current);
         });
     }
 
@@ -235,7 +243,7 @@ public final class MainActivity extends Activity {
                 return;
             }
         }
-        moveTaskToBack(true);
+        // No safe previous page: keep the current screen in the foreground.
     }
 
     private static String devicePrefix(String path) {
