@@ -1,4 +1,5 @@
 import { acquireConnectionLease, acquireSdkConnectionLease, deferCleanupForOwnedClient, isOwnedClientRetired, isConnectionLeaseReleased, isConnectionLeaseView, ownSdkConnection, retireLeasedConnection } from './connectionOwnership.js'
+import { currentRevocationEpoch, registerClientEpoch, revokeEpoch } from './revocationEpoch.js'
 import { feature } from 'bun:bundle'
 import type {
   Base64ImageSource,
@@ -616,6 +617,7 @@ export const connectToServer = memoize(
   ): Promise<MCPServerConnection> => {
     const connectStartTime = Date.now()
     const attempt = { key: getServerCacheKey(name, serverRef) }
+    const revocationEpoch = currentRevocationEpoch(attempt.key)
     connectionAttempts.set(name, attempt)
     connectionAttemptsByKey.set(attempt.key, attempt)
     let inProcessServer:
@@ -1598,6 +1600,7 @@ export const connectToServer = memoize(
         wsIdeCount: serverStats?.wsIdeCount,
         ...mcpBaseUrlAnalytics(serverRef),
       })
+      registerClientEpoch(client, attempt.key, revocationEpoch)
       return {
         name,
         client,
@@ -1667,6 +1670,12 @@ export async function clearServerCache(
   } catch {
     // Ignore errors - server might have failed to connect
   }
+}
+
+/** Experimental explicit user-disable boundary; ordinary cache eviction is not revocation. */
+export async function revokeServerCache(name: string, config: ScopedMcpServerConfig): Promise<void> {
+  revokeEpoch(getServerCacheKey(name, config))
+  await clearServerCache(name, config)
 }
 
 /**

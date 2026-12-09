@@ -6,6 +6,7 @@ import type { Command } from '../../commands.js'
 import type { Tool } from '../../Tool.js'
 import {
   clearServerCache,
+  revokeServerCache,
   fetchCommandsForClient,
   fetchResourcesForClient,
   fetchToolsForClient,
@@ -1179,9 +1180,7 @@ export function useManageMCPConnections(
         updateServer({ name: serverName, type: 'disabled', config: client.config })
 
         // Disabling: disconnect and clean up if currently connected
-        if (client.type === 'connected') {
-          await clearServerCache(serverName, client.config)
-        }
+        await revokeServerCache(serverName, client.config)
 
       } else {
         // Enabling: persist enabled state to disk first

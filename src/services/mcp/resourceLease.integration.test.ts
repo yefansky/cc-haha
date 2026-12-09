@@ -1,6 +1,6 @@
 import '../../../preload.ts'
 import { expect, test } from 'bun:test'
-import { clearServerCache, connectToServer } from './client.js'
+import { clearServerCache, connectToServer, revokeServerCache } from './client.js'
 import { ReadMcpResourceTool } from '../../tools/ReadMcpResourceTool/ReadMcpResourceTool.js'
 
 test('active MCP resource read survives cache invalidation without repeating the request', async () => {
@@ -82,7 +82,7 @@ test('HTTP cache invalidation during resource setup never starts a read', async 
   try {
     const connection = await connectToServer(name, config)
     const pending = ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [connection] } } as any, (() => {}) as any, {} as any)
-    await clearServerCache(name, config)
+    await revokeServerCache(name, config)
     await expect(pending).rejects.toThrow()
     expect(calls).toBe(0)
   } finally { await clearServerCache(name, config); server.stop(true) }
@@ -106,5 +106,11 @@ test('a normally closed HTTP transport can reconnect for a later resource read',
     await connection.client.close()
     await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [connection] } } as any, (() => {}) as any, {} as any)).resolves.toMatchObject({ data: { contents: [{ text: 'ok' }] } })
     expect(calls).toBe(1)
+    await revokeServerCache(name, config)
+    await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [connection] } } as any, (() => {}) as any, {} as any)).rejects.toThrow('retired')
+    expect(calls).toBe(1)
+    const reenabled = await connectToServer(name, config)
+    await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [reenabled] } } as any, (() => {}) as any, {} as any)).resolves.toMatchObject({ data: { contents: [{ text: 'ok' }] } })
+    expect(calls).toBe(2)
   } finally { await clearServerCache(name, config); server.stop(true) }
 }, 15000)
