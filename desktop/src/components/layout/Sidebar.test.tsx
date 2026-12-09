@@ -1285,6 +1285,28 @@ describe('Sidebar', () => {
     expect(useTabStore.getState().activeTabId).toBeNull()
   })
 
+  it('keeps the session and confirmation open when deletion fails, and allows retry', async () => {
+    deleteSession.mockRejectedValueOnce(new Error('delete failed')).mockResolvedValueOnce(undefined)
+    useSessionStore.setState({ sessions: [makeSession('session-1', 'Open Session', '/workspace/project', new Date().toISOString())] })
+    useTabStore.setState({
+      tabs: [{ sessionId: 'session-1', title: 'Open Session', type: 'session', status: 'idle' }],
+      activeTabId: 'session-1',
+    })
+    render(<Sidebar />)
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Open Session/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    const dialog = screen.getByRole('dialog')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })) })
+    expect(addToast).toHaveBeenCalledWith({ type: 'error', message: 'delete failed' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(useTabStore.getState().activeTabId).toBe('session-1')
+    expect(disconnectSession).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })) })
+    expect(deleteSession).toHaveBeenCalledTimes(2)
+    expect(disconnectSession).toHaveBeenCalledWith('session-1')
+    expect(useTabStore.getState().tabs).toEqual([])
+  })
+
   it('copies a session from its context menu and opens an isolated session tab', async () => {
     copySession.mockResolvedValue({
       sessionId: 'copied-session-1',
