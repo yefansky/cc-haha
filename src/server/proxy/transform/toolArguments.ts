@@ -3,23 +3,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function parseOpenAIToolArguments(value: unknown): Record<string, unknown> {
-  if (value == null || value === '') return {}
+  if (value === undefined || value === '') return {}
 
   if (typeof value === 'string') {
     try {
       const parsed = JSON.parse(value) as unknown
-      return isRecord(parsed) ? parsed : { raw: parsed }
+      if (isRecord(parsed)) return parsed
     } catch {
-      return { raw: value }
+      throw new InvalidProviderToolArgumentsError()
     }
+    throw new InvalidProviderToolArgumentsError()
   }
 
   if (isRecord(value)) return value
 
-  return { raw: value }
+  throw new InvalidProviderToolArgumentsError()
 }
 
 export function stringifyOpenAIToolArguments(value: unknown): string {
   if (value == null || value === '') return ''
   return typeof value === 'string' ? value : JSON.stringify(value)
+}
+export class InvalidProviderToolArgumentsError extends Error {
+  constructor() { super('Invalid tool arguments from provider') }
 }
