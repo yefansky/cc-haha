@@ -606,15 +606,16 @@ export function Sidebar({ isMobile = false, onRequestClose }: SidebarProps) {
     if (!pendingDeleteSessionId) return
     try {
       await deleteSession(pendingDeleteSessionId)
-      disconnectSession(pendingDeleteSessionId)
-      closeTab(pendingDeleteSessionId)
-      setPendingDeleteSessionId(null)
     } catch (error) {
       addToast({
         type: 'error',
         message: error instanceof Error ? error.message : t('sidebar.batchDeleteFailed', { count: 1 }),
       })
+      return
     }
+    disconnectSession(pendingDeleteSessionId)
+    closeTab(pendingDeleteSessionId)
+    setPendingDeleteSessionId(null)
   }, [addToast, closeTab, deleteSession, disconnectSession, pendingDeleteSessionId, t])
 
   const handleBatchSessionClick = useCallback((event: React.MouseEvent, id: string) => {
