@@ -1,3 +1,4 @@
+import { retireLeasedConnection } from './connectionOwnership.js'
 import { feature } from 'bun:bundle'
 import type {
   Base64ImageSource,
@@ -1653,6 +1654,7 @@ export async function clearServerCache(
   connectToServer.cache.delete(key)
   if (connectionAttempts.get(name)?.key === key) clearServerFetchCaches(name)
   try {
+    if (await retireLeasedConnection(cached)) return
     const wrappedClient = await cached
     if (wrappedClient?.type === 'connected') await wrappedClient.cleanup()
   } catch {

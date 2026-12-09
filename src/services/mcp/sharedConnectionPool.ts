@@ -47,6 +47,12 @@ export class SharedConnectionPool<T extends object> {
     } }
   }
 
+  /** Retire a cached generation; existing subscribers keep their ownership. */
+  invalidate(key: string): void {
+    for (const entry of this.entries.get(key) ?? []) entry.retired = true
+    this.reap(key)
+  }
+
   private reap(key: string): void {
     const entries = this.entries.get(key)
     if (!entries || entries.some(e => !e.settled)) return

@@ -111,3 +111,16 @@ test('bounded drain reports an acquisition that ignores cancellation', async () 
   expect(await pool.waitForIdle(100)).toBe(true)
   expect(closed).toBe(1)
 })
+
+test('legacy invalidation prevents new leases without closing existing owners', async () => {
+  let creates = 0; const closed: object[] = []
+  const pool = new SharedConnectionPool<object>(async () => ({ id: ++creates }), async client => { closed.push(client) })
+  const first = pool.acquire('key'), coowner = pool.acquire('key')
+  const old = await first.value; expect(await coowner.value).toBe(old)
+  pool.invalidate('key')
+  const replacement = pool.acquire('key'); const current = await replacement.value
+  expect(current).not.toBe(old); expect(closed).toEqual([])
+  first.release(); await Bun.sleep(0); expect(closed).toEqual([])
+  coowner.release(); await Bun.sleep(0); expect(closed).toEqual([old])
+  replacement.release(); await Bun.sleep(0); expect(closed).toEqual([old, current])
+})
