@@ -1,5 +1,5 @@
 import { acquireConnectionLease, acquireSdkConnectionLease, deferCleanupForOwnedClient, isOwnedClientRetired, isConnectionLeaseReleased, isConnectionLeaseView, ownSdkConnection, retireLeasedConnection } from './connectionOwnership.js'
-import { currentRevocationEpoch, registerClientEpoch, revokeEpoch } from './revocationEpoch.js'
+import { currentRevocationEpoch, isClientRevoked, registerClientEpoch, revokeEpoch } from './revocationEpoch.js'
 import { feature } from 'bun:bundle'
 import type {
   Base64ImageSource,
@@ -1696,7 +1696,7 @@ export async function ensureConnectedClient(
   client: ConnectedMCPServer,
 ): Promise<ConnectedMCPServer> {
   if (isConnectionLeaseReleased(client)) throw new Error(`MCP connection "${client.name}" lease was released`)
-  if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
+  if (isClientRevoked(client.client) || isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
   // SDK MCP servers run in-process and are handled separately via setupSdkMcpClients
   if (client.config.type === 'sdk') {
     return client
@@ -1704,7 +1704,7 @@ export async function ensureConnectedClient(
 
   const connectedClient = await connectToServer(client.name, client.config)
   if (isConnectionLeaseReleased(client)) throw new Error(`MCP connection "${client.name}" lease was released`)
-  if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
+  if (isClientRevoked(client.client) || isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
   if (connectedClient.type !== 'connected') {
     throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
       `MCP server "${client.name}" is not connected`,
@@ -1754,7 +1754,7 @@ export function mcpToolInputToAutoClassifierInput(
 const fetchToolsForClientCached = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<Tool[]> => {
     if (client.type !== 'connected') return []
-    if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
+    if (isClientRevoked(client.client) || isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
 
     try {
       if (!client.capabilities?.tools) {
@@ -2010,7 +2010,7 @@ function guardLeaseDiscovery<T>(cached: ((client: MCPServerConnection) => Promis
   const views = new WeakMap<object, { generation: number; global: number; value: Promise<T> }>()
   return Object.assign((client: MCPServerConnection) => {
     if (isConnectionLeaseReleased(client)) return Promise.reject(new Error(`MCP connection "${client.name}" lease was released`))
-    if (client.type === 'connected' && isOwnedClientRetired(client.client)) return Promise.reject(new Error(`MCP connection "${client.name}" was retired`))
+    if (client.type === 'connected' && (isClientRevoked(client.client) || isOwnedClientRetired(client.client))) return Promise.reject(new Error(`MCP connection "${client.name}" was retired`))
     if (!isConnectionLeaseView(client)) return cached(client)
     const generation = generations.get(client.name) ?? 0
     const existing = views.get(client)
@@ -2033,7 +2033,7 @@ export const fetchToolsForClient = guardLeaseDiscovery(fetchToolsForClientCached
 const fetchResourcesForClientCached = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<ServerResource[]> => {
     if (client.type !== 'connected') return []
-    if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
+    if (isClientRevoked(client.client) || isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
 
     try {
       if (!client.capabilities?.resources) {
@@ -2069,7 +2069,7 @@ export const fetchResourcesForClient = guardLeaseDiscovery(fetchResourcesForClie
 const fetchCommandsForClientCached = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<Command[]> => {
     if (client.type !== 'connected') return []
-    if (isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
+    if (isClientRevoked(client.client) || isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
 
     try {
       if (!client.capabilities?.prompts) {
@@ -3086,7 +3086,7 @@ async function callMCPTool({
 }> {
   const { client, name, config } = connection
   if (isConnectionLeaseReleased(connection)) throw new Error(`MCP connection "${name}" lease was released`)
-  if (isOwnedClientRetired(client)) throw new Error(`MCP connection "${name}" was retired`)
+  if (isClientRevoked(client) || isOwnedClientRetired(client)) throw new Error(`MCP connection "${name}" was retired`)
   const toolStartTime = Date.now()
   let progressInterval: NodeJS.Timeout | undefined
 
