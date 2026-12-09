@@ -2,6 +2,7 @@ import '../../../preload.ts'
 import { expect, test } from 'bun:test'
 import { clearServerCache, connectToServer, revokeServerCache } from './client.js'
 import { ReadMcpResourceTool } from '../../tools/ReadMcpResourceTool/ReadMcpResourceTool.js'
+import { ownSdkConnection } from './connectionOwnership.js'
 
 test('active MCP resource read survives cache invalidation without repeating the request', async () => {
   let calls = 0; let finish!: () => void
@@ -37,12 +38,13 @@ test('SDK resource lease finishes an active read and rejects new reads after ret
     client: { async request() { calls++; await gate; return { contents: [{ uri: 'test://item', text: 'ok' }] } } },
     async cleanup() { closes++ },
   }
-  const context: any = { options: { mcpClients: [connection] } }
+  const owned = ownSdkConnection(connection)
+  const context: any = { options: { mcpClients: [owned] } }
   const pending = ReadMcpResourceTool.call({ server: connection.name, uri: 'test://item' }, context, (() => {}) as any, {} as any)
   try {
     for (let i = 0; calls === 0 && i < 100; i++) await Bun.sleep(5)
     expect(calls).toBe(1)
-    await connection.cleanup()
+    await revokeServerCache(connection.name, connection.config, owned)
     expect(closes).toBe(0)
     await expect(ReadMcpResourceTool.call({ server: connection.name, uri: 'test://item' }, context, (() => {}) as any, {} as any)).rejects.toThrow('retired')
     finish()
@@ -65,6 +67,20 @@ test('SDK retirement during resource setup never starts a read on the closed cli
   await expect(pending).rejects.toThrow()
   expect(calls).toBe(0)
   expect(closes).toBe(1)
+}, 15000)
+
+test('explicit SDK disable prevents subsequent resource calls', async () => {
+  let calls = 0
+  const connection: any = {
+    type: 'connected', name: 'sdk-disabled', config: { type: 'sdk', name: 'sdk-disabled', scope: 'dynamic' },
+    capabilities: { resources: {} },
+    client: { async request() { calls++; return { contents: [{ uri: 'test://item', text: 'ok' }] } } },
+    async cleanup() {},
+  }
+  const owned = ownSdkConnection(connection)
+  await revokeServerCache(connection.name, connection.config, owned)
+  await expect(ReadMcpResourceTool.call({ server: connection.name, uri: 'test://item' }, { options: { mcpClients: [owned] } } as any, (() => {}) as any, {} as any)).rejects.toThrow()
+  expect(calls).toBe(0)
 }, 15000)
 
 test('HTTP cache invalidation during resource setup never starts a read', async () => {

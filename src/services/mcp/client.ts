@@ -1673,8 +1673,9 @@ export async function clearServerCache(
 }
 
 /** Experimental explicit user-disable boundary; ordinary cache eviction is not revocation. */
-export async function revokeServerCache(name: string, config: ScopedMcpServerConfig): Promise<void> {
+export async function revokeServerCache(name: string, config: ScopedMcpServerConfig, connected?: ConnectedMCPServer): Promise<void> {
   revokeEpoch(getServerCacheKey(name, config))
+  if (config.type === 'sdk' && connected) await connected.cleanup()
   await clearServerCache(name, config)
 }
 

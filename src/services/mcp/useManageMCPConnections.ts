@@ -1180,7 +1180,7 @@ export function useManageMCPConnections(
         updateServer({ name: serverName, type: 'disabled', config: client.config })
 
         // Disabling: disconnect and clean up if currently connected
-        await revokeServerCache(serverName, client.config)
+        await revokeServerCache(serverName, client.config, client.type === 'connected' ? client : undefined)
 
       } else {
         // Enabling: persist enabled state to disk first
