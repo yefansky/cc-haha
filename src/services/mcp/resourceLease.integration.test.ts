@@ -87,3 +87,24 @@ test('HTTP cache invalidation during resource setup never starts a read', async 
     expect(calls).toBe(0)
   } finally { await clearServerCache(name, config); server.stop(true) }
 }, 15000)
+
+test('a normally closed HTTP transport can reconnect for a later resource read', async () => {
+  let calls = 0
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    if (req.method !== 'POST') return new Response(null, { status: 405 })
+    const message = await req.json() as any
+    if (!message.id && message.method?.startsWith('notifications/')) return new Response(null, { status: 202 })
+    const headers = { 'content-type': 'application/json', 'mcp-session-id': 'reconnect-session' }
+    if (message.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: { resources: {} }, serverInfo: { name: 'fixture', version: '1' } } }, { headers })
+    if (message.method === 'resources/read') { calls++; return Response.json({ jsonrpc: '2.0', id: message.id, result: { contents: [{ uri: 'test://item', text: 'ok' }] } }, { headers }) }
+    return Response.json({ jsonrpc: '2.0', id: message.id, result: {} }, { headers })
+  } })
+  const name = 'http-reconnect'; const config = { type: 'http' as const, url: `http://127.0.0.1:${server.port}/mcp`, scope: 'dynamic' as const }
+  try {
+    const connection = await connectToServer(name, config)
+    if (connection.type !== 'connected') throw new Error('fixture did not connect')
+    await connection.client.close()
+    await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [connection] } } as any, (() => {}) as any, {} as any)).resolves.toMatchObject({ data: { contents: [{ text: 'ok' }] } })
+    expect(calls).toBe(1)
+  } finally { await clearServerCache(name, config); server.stop(true) }
+}, 15000)
