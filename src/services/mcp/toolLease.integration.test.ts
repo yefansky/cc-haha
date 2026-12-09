@@ -28,6 +28,8 @@ test('active MCP tool call retains its connection through cache invalidation', a
     finish()
     await expect(pending).resolves.toBeDefined()
     expect(calls).toBe(1)
+    await expect(tools[0]!.call({}, context as any, (() => {}) as any, { type: 'assistant', uuid: 'fixture-later', message: { content: [] } } as any)).resolves.toBeDefined()
+    expect(calls).toBe(2)
   } finally { finish(); await clearServerCache(name, config); server.stop(true) }
 }, 15000)
 

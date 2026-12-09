@@ -119,15 +119,16 @@ test('a normally closed HTTP transport can reconnect for a later resource read',
   try {
     const connection = await connectToServer(name, config)
     if (connection.type !== 'connected') throw new Error('fixture did not connect')
+    await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [connection] } } as any, (() => {}) as any, {} as any)).resolves.toBeDefined()
     await connection.client.close()
     await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [connection] } } as any, (() => {}) as any, {} as any)).resolves.toMatchObject({ data: { contents: [{ text: 'ok' }] } })
-    expect(calls).toBe(1)
+    expect(calls).toBe(2)
     await revokeServerCache(name, config)
     await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [connection] } } as any, (() => {}) as any, {} as any)).rejects.toThrow('retired')
-    expect(calls).toBe(1)
+    expect(calls).toBe(2)
     const reenabled = await connectToServer(name, config)
     await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [reenabled] } } as any, (() => {}) as any, {} as any)).resolves.toMatchObject({ data: { contents: [{ text: 'ok' }] } })
-    expect(calls).toBe(2)
+    expect(calls).toBe(3)
   } finally { await clearServerCache(name, config); server.stop(true) }
 }, 15000)
 

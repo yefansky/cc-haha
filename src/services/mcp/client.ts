@@ -1696,7 +1696,7 @@ export async function ensureConnectedClient(
   client: ConnectedMCPServer,
 ): Promise<ConnectedMCPServer> {
   if (isConnectionLeaseReleased(client)) throw new Error(`MCP connection "${client.name}" lease was released`)
-  if (isClientRevoked(client.client) || isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
+  if (isClientRevoked(client.client) || ((client.config.type === 'sdk' || isConnectionLeaseView(client)) && isOwnedClientRetired(client.client))) throw new Error(`MCP connection "${client.name}" was retired`)
   // SDK MCP servers run in-process and are handled separately via setupSdkMcpClients
   if (client.config.type === 'sdk') {
     return client
@@ -1704,7 +1704,7 @@ export async function ensureConnectedClient(
 
   const connectedClient = await connectToServer(client.name, client.config)
   if (isConnectionLeaseReleased(client)) throw new Error(`MCP connection "${client.name}" lease was released`)
-  if (isClientRevoked(client.client) || isOwnedClientRetired(client.client)) throw new Error(`MCP connection "${client.name}" was retired`)
+  if (isClientRevoked(client.client) || ((client.config.type === 'sdk' || isConnectionLeaseView(client)) && isOwnedClientRetired(client.client))) throw new Error(`MCP connection "${client.name}" was retired`)
   if (connectedClient.type !== 'connected') {
     throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
       `MCP server "${client.name}" is not connected`,

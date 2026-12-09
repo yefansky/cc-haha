@@ -4,7 +4,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod/v4'
 import { ensureConnectedClient } from '../../services/mcp/client.js'
-import { acquireConnectionLease, acquireSdkConnectionLease, isOwnedClientRetired, isConnectionLeaseReleased } from '../../services/mcp/connectionOwnership.js'
+import { acquireConnectionLease, acquireSdkConnectionLease, isOwnedClientRetired, isConnectionLeaseReleased, isConnectionLeaseView } from '../../services/mcp/connectionOwnership.js'
 import { isClientRevoked } from '../../services/mcp/revocationEpoch.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
@@ -93,7 +93,7 @@ export const ReadMcpResourceTool = buildTool({
       throw new Error(`Server "${serverName}" does not support resources`)
     }
 
-    if (isClientRevoked(client.client) || isConnectionLeaseReleased(client) || isOwnedClientRetired(client.client)) {
+    if (isClientRevoked(client.client) || isConnectionLeaseReleased(client) || ((client.config.type === 'sdk' || isConnectionLeaseView(client)) && isOwnedClientRetired(client.client))) {
       throw new Error(`MCP connection "${serverName}" was retired`)
     }
     const lease = client.config.type === 'sdk'
