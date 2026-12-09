@@ -75,7 +75,6 @@ import { errorMessage } from "../../utils/errors.js";
 import { computeFingerprintFromMessages } from "../../utils/fingerprint.js";
 import { captureAPIRequest, logError } from "../../utils/log.js";
 import {
-  createAssistantAPIErrorMessage,
   createSystemStreamingFallbackMessage,
   createUserMessage,
   ensureToolResultPairing,
@@ -224,6 +223,7 @@ import {
 } from "../../utils/sessionActivity.js";
 import { shouldRetryInterruptedStream, shouldTriggerNonStreamingFallbackForEmptyStream } from "./streamFallback.js";
 import { StreamAssistantCommitBuffer } from "./streamAssistantCommitBuffer.js";
+import { commitOutputLimitResponse, createOutputLimitErrorMessage } from "./streamResponseBoundary.js";
 import {
   StreamWatchdogTimeoutError,
   createStreamWatchdogState,
@@ -251,7 +251,6 @@ import { withStreamingVCR, withVCR } from "../vcr.js";
 import { requestAzureOpenAI } from "./azureOpenAI.js";
 import { CLIENT_REQUEST_ID_HEADER, getAnthropicClient } from "./client.js";
 import {
-  API_ERROR_MESSAGE_PREFIX,
   CUSTOM_OFF_SWITCH_MESSAGE,
   getAssistantMessageFromError,
   getErrorMessageIfRefusal,
@@ -1905,7 +1904,7 @@ async function* queryModel(
   }
 
   const newMessages: AssistantMessage[] = [];
-  const assistantCommitBuffer = new StreamAssistantCommitBuffer<AssistantMessage>();
+  const assistantCommitBuffer = new StreamAssistantCommitBuffer<AssistantMessage>({ deferToolUseCommit: true });
   let ttftMs = 0;
   let partialMessage: BetaMessage | undefined = undefined;
   const contentBlocks: (BetaContentBlock | ConnectorTextBlock)[] = [];
@@ -2512,11 +2511,9 @@ async function* queryModel(
             // Max-token recovery needs the completed assistant blocks before
             // its synthetic error so query.ts still sees the error as the
             // terminal message and can continue from the partial response.
-            if (
-              stopReason === "max_tokens" ||
-              stopReason === "model_context_window_exceeded"
-            ) {
-              for (const committedMessage of assistantCommitBuffer.flush()) {
+            const outputLimitCommit = commitOutputLimitResponse(assistantCommitBuffer, stopReason);
+            if (outputLimitCommit) {
+              for (const committedMessage of outputLimitCommit.messages) {
                 yield committedMessage;
               }
             }
@@ -2544,13 +2541,7 @@ async function* queryModel(
               logEvent("tengu_max_tokens_reached", {
                 max_tokens: maxOutputTokens,
               });
-              yield createAssistantAPIErrorMessage({
-                content: `${API_ERROR_MESSAGE_PREFIX}: Claude's response exceeded the ${
-                  maxOutputTokens
-                } output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.`,
-                apiError: "max_output_tokens",
-                error: "max_output_tokens",
-              });
+              yield createOutputLimitErrorMessage({ stopReason, maxOutputTokens, truncatedToolUse: outputLimitCommit?.truncatedToolUse ?? false });
             }
 
             if (stopReason === "model_context_window_exceeded") {
@@ -2561,11 +2552,7 @@ async function* queryModel(
               // Reuse the max_output_tokens recovery path — from the model's
               // perspective, both mean "response was cut off, continue from
               // where you left off."
-              yield createAssistantAPIErrorMessage({
-                content: `${API_ERROR_MESSAGE_PREFIX}: The model has reached its context window limit.`,
-                apiError: "max_output_tokens",
-                error: "max_output_tokens",
-              });
+              yield createOutputLimitErrorMessage({ stopReason, maxOutputTokens, truncatedToolUse: outputLimitCommit?.truncatedToolUse ?? false });
             }
             break;
           }
