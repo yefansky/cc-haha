@@ -95,6 +95,12 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
       const updates = entries.filter(entry => entry.type === 'file-history-snapshot' && entry.isSnapshotUpdate)
       expect(updates.length).toBeGreaterThan(0)
       expect(updates.every(entry => entry.messageId === entry.snapshot.messageId)).toBe(true)
+      if (process.env.CLI_LEGACY_SNAPSHOT_SAMPLE === '1') {
+        const parentAssistant = entries.find(entry => entry.type === 'assistant' && entry.isSidechain === false)
+        expect(parentAssistant?.uuid).toBeDefined()
+        for (const update of updates) update.messageId = parentAssistant.uuid
+        await writeFile(matches[0]!, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n')
+      }
     }
     const previousConfig = process.env.CLAUDE_CONFIG_DIR, previousFetch = globalThis.fetch
     try {
@@ -105,6 +111,34 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
       expect(persisted.transcriptEvidenceComplete).toBe(true)
       const prompt = persisted.messages.find(message => message.type === 'user' && message.content === 'Run the GBK fixture.')
       expect(prompt).toBeDefined()
+      if (process.env.CLI_FORK_REOPEN_SAMPLE === '1') {
+        if (!checkpointSample || process.env.EXPECT_CHILD_RESTORE !== '1') throw new Error('Fork reopen requires a restorable child checkpoint')
+        const forkId = randomUUID()
+        const prefix = [process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use']
+        const invoke = async (args: string[]) => {
+          const process = Bun.spawn([...prefix, ...args], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
+          const timer = setTimeout(() => process.kill(), 45_000)
+          try { return await Promise.all([new Response(process.stdout).text(), new Response(process.stderr).text(), process.exited]) }
+          finally { clearTimeout(timer) }
+        }
+        const source = process.env.CLI_PATH_FORK_SAMPLE === '1'
+          ? Array.from(new Bun.Glob(`**/${sessionId}.jsonl`).scanSync({ cwd: join(home, '.claude', 'projects'), absolute: true }))[0]!
+          : sessionId
+        const [forkOut, forkErr, forkExit] = await invoke(['--fork-session', '--session-id', forkId, '--resume', source, '--output-format', 'stream-json', '--verbose', '-p', 'Fork continuation fixture.'])
+        if (forkExit !== 0) throw new Error(`Fork failed: ${forkErr.slice(0, 300)}`)
+        expect(forkOut).toContain('Parent fixture finished.')
+        const forked = await sessionService.getSessionMessagesWithEvidence(forkId)
+        expect(forked.messages.some(message => message.id === prompt!.id)).toBe(true)
+        expect(forked.messages.some(message => message.type === 'user' && message.content === 'Fork continuation fixture.')).toBe(true)
+        const [rewindOut, rewindErr, rewindExit] = await invoke(['-p', '--resume', forkId, '--rewind-files', prompt!.id])
+        if (rewindExit !== 0) throw new Error(`Fork reopen rewind failed: ${rewindErr.slice(0, 300)}`)
+        expect(rewindOut).toContain('Files rewound to state at message')
+        expect(await readFile(target)).toEqual(Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]))
+        expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
+        const originalAfter = await sessionService.getSessionMessagesWithEvidence(sessionId)
+        expect(originalAfter.messages.map(message => message.id)).toEqual(persisted.messages.map(message => message.id))
+        return
+      }
       if (process.env.CLI_REWIND_SAMPLE === '1') {
         if (!checkpointSample || process.env.EXPECT_CHILD_RESTORE !== '1') throw new Error('CLI rewind sample requires a restorable child checkpoint')
         const changedBytes = await readFile(target)
@@ -132,7 +166,10 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
           for (const backup of Object.values(update.snapshot.trackedFileBackups) as any[]) backup.backupFileName = 'nonexistent-fixture@v1'
           await writeFile(matches[0]!, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n')
         }
-        const resumed = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '-p', '--resume', sessionId, ...(forkSample ? ['--fork-session', '--session-id', forkId] : []), '--rewind-files', prompt!.id], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
+        const resumeSource = process.env.CLI_PATH_RESUME_SAMPLE === '1'
+          ? Array.from(new Bun.Glob(`**/${sessionId}.jsonl`).scanSync({ cwd: join(home, '.claude', 'projects'), absolute: true }))[0]!
+          : sessionId
+        const resumed = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '-p', '--resume', resumeSource, ...(forkSample ? ['--fork-session', '--session-id', forkId] : []), '--rewind-files', prompt!.id], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
         const timer = setTimeout(() => resumed.kill(), 45_000)
         const [resumeOut, resumeErr, resumeExit] = await Promise.all([new Response(resumed.stdout).text(), new Response(resumed.stderr).text(), resumed.exited]); clearTimeout(timer)
         if (forkConflict) {
