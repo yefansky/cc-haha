@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
 const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
@@ -90,6 +90,31 @@ test('child shell evidence survives real agent and persisted session processing'
       expect(savedResult).toBeDefined()
       expect((savedResult!.toolUseResult as any)?.fileChangeReport).toContain(undeclared ? 'FILE_CHANGES_UNVERIFIED' : 'file_changes_report:')
       const { handleSessionsApi } = await import('../../src/server/api/sessions.js')
+      // Count only the synthetic root transcript; subagent transcripts are
+      // projected into messages but must not inflate the root history count.
+      const findTranscript = async (directory: string): Promise<string[]> => {
+        const found: string[] = []
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+          const path = join(directory, entry.name)
+          if (entry.isDirectory()) found.push(...await findTranscript(path))
+          else if (entry.isFile() && entry.name === `${sessionId}.jsonl`) found.push(path)
+        }
+        return found
+      }
+      const transcripts = await findTranscript(join(home, '.claude', 'projects'))
+      expect(transcripts).toHaveLength(1)
+      const entries = (await readFile(transcripts[0]!, 'utf8')).trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
+      const rootCount = entries.filter(entry => !entry.isMeta && entry.message?.role && ['user', 'assistant', 'system'].includes(entry.type)).length
+      expect(rootCount).toBeGreaterThan(0)
+      const messagesUrl = new URL(`http://127.0.0.1/api/sessions/${sessionId}/messages`)
+      const messagesResponse = await handleSessionsApi(new Request(messagesUrl), messagesUrl, ['api', 'sessions', sessionId, 'messages'])
+      expect(messagesResponse.status).toBe(200)
+      const history = await messagesResponse.json() as { transcriptMessageCount?: number; messages: typeof persisted.messages }
+      expect(history.transcriptMessageCount).toBe(rootCount)
+      expect(history.transcriptMessageCount).toBe(persisted.transcriptMessageCount)
+      expect(history.messages.find(message => message.id === prompt!.id)).toBeDefined()
+      const apiChildResult = history.messages.find(message => message.id === savedResult!.id && message.parentToolUseId === 'parent_agent')
+      expect((apiChildResult?.toolUseResult as any)?.fileChangeReport).toContain(undeclared ? 'FILE_CHANGES_UNVERIFIED' : 'file_changes_report:')
       const url = new URL(`http://127.0.0.1/api/sessions/${sessionId}/turn-checkpoints`)
       const result = await handleSessionsApi(new Request(url), url, ['api', 'sessions', sessionId, 'turn-checkpoints'])
       expect(result.status).toBe(200)
