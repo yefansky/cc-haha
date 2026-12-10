@@ -4,7 +4,6 @@ import { constants as fsConstants, type Stats } from 'fs'
 import {
   copyFile,
   type FileHandle,
-  link,
   lstat,
   mkdir,
   open,
@@ -1400,7 +1399,9 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
             const newBackupPath = join(newBackupDir, backupFileName)
 
             try {
-              await link(oldBackupPath, newBackupPath)
+              // A hard link makes both backups fail the single-link safety check
+              // used when restoring. Keep resumed copies independent instead.
+              await copyFile(oldBackupPath, newBackupPath, fsConstants.COPYFILE_EXCL)
             } catch (e: unknown) {
               const code = getErrnoCode(e)
               if (code === 'EEXIST') {
@@ -1415,22 +1416,8 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
                 )
                 throw e
               }
-              logError(
-                new Error(
-                  `FileHistory: Error hard linking backup file from previous session`,
-                ),
-              )
-              // Fallback to copy if hard link fails
-              try {
-                await copyFile(oldBackupPath, newBackupPath)
-              } catch (copyErr) {
-                logError(
-                  new Error(
-                    `FileHistory: Error copying over backup from previous session`,
-                  ),
-                )
-                throw copyErr
-              }
+              logError(new Error('FileHistory: Error copying backup from previous session'))
+              throw e
             }
 
             logForDebugging(

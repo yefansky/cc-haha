@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 
 const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
@@ -104,6 +104,24 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
       expect(persisted.transcriptEvidenceComplete).toBe(true)
       const prompt = persisted.messages.find(message => message.type === 'user' && message.content === 'Run the GBK fixture.')
       expect(prompt).toBeDefined()
+      if (process.env.CLI_REWIND_SAMPLE === '1') {
+        if (!checkpointSample || process.env.EXPECT_CHILD_RESTORE !== '1') throw new Error('CLI rewind sample requires a restorable child checkpoint')
+        const changedBytes = await readFile(target)
+        const resumed = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '-p', '--resume', sessionId, '--rewind-files', prompt!.id], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
+        const timer = setTimeout(() => resumed.kill(), 45_000)
+        const [resumeOut, resumeErr, resumeExit] = await Promise.all([new Response(resumed.stdout).text(), new Response(resumed.stderr).text(), resumed.exited]); clearTimeout(timer)
+        if (resumeExit !== 0) throw new Error(`CLI resume/rewind exit=${resumeExit}: ${resumeErr.slice(0, 300)}`)
+        expect(resumeOut).toContain('Files rewound to state at message')
+        expect(await readFile(target)).toEqual(Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]))
+        expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
+        const backupFiles = Array.from(new Bun.Glob('**/*@v1').scanSync({ cwd: join(home, '.claude', 'file-history'), absolute: true }))
+        expect(backupFiles.length).toBeGreaterThan(0)
+        for (const backup of backupFiles) {
+          expect((await stat(backup)).nlink).toBe(1)
+          expect(await readFile(backup)).toEqual(Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]))
+        }
+        await writeFile(target, changedBytes)
+      }
       const { handleSessionsApi } = await import('../../src/server/api/sessions.js')
       const url = new URL(`http://127.0.0.1/api/sessions/${sessionId}/turn-checkpoints`)
       const response = await handleSessionsApi(new Request(url), url, ['api', 'sessions', sessionId, 'turn-checkpoints'])
