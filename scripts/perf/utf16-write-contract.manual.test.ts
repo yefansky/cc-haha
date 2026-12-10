@@ -65,12 +65,14 @@ test('unrepresentable GBK leaves original bytes intact', async () => {
   }
 })
 
-test('unchanged UTF-16 content survives a timestamp-only change after Write', async () => {
+test('call fallback handles unchanged UTF-16 CRLF after validateInput rejects a newer timestamp', async () => {
   const { file } = await fixture()
   await writeFile(file, utf16('原文'))
   const ctx = context(); await FileReadTool.call({ file_path: file }, ctx)
-  await write(file, '第一次', ctx)
+  await write(file, '第一次\r\n下一行\r\n', ctx)
   const future = new Date(Date.now() + 10_000); await utimes(file, future, future)
+  expect((await FileWriteTool.validateInput({ file_path: file, content: '第二次' }, ctx)).result).toBe(false)
+  expect(await readFile(file)).toEqual(utf16('第一次\r\n下一行\r\n'))
   await write(file, '第二次', ctx)
   expect(await readFile(file)).toEqual(utf16('第二次'))
 })

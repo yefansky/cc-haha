@@ -365,7 +365,7 @@ export const FileWriteTool = buildTool({
 
     // Update read timestamp, to invalidate stale writes
     readFileState.set(fullFilePath, {
-      content: enc === 'utf16le' ? encodedContent : content,
+      content: enc === 'utf16le' ? encodedContent.replaceAll('\r\n', '\n') : content,
       timestamp: getFileModificationTime(fullFilePath),
       offset: undefined,
       limit: undefined,

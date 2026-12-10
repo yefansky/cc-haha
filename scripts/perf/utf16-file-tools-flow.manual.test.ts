@@ -77,3 +77,51 @@ for (const enabled of [false, true]) test(`CLI preserves UTF-16LE BOM through Re
     expect(out.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)).some(event => event.type === 'result')).toBe(true)
   } finally { server.stop(true) }
 }, 60_000)
+
+test('CLI rejects a permission-denied Write and leaves UTF-16 bytes unchanged', async () => {
+  const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/utf16-denied-')
+  const home = join(root, 'home'), workspace = join(root, 'workspace')
+  await mkdir(home, { recursive: true }); await mkdir(workspace, { recursive: true })
+  const target = join(workspace, 'target.txt'), targetArg = target.replaceAll('\\', '/')
+  const original = Buffer.from('\uFEFF原文\r\n', 'utf16le'); await writeFile(target, original)
+  const pattern = targetArg.replace(/^([A-Za-z]):/, (_, drive) => `//${drive.toLowerCase()}`)
+  const settings = join(root, 'settings.json')
+  await writeFile(settings, JSON.stringify({ permissions: { deny: [`Edit(${pattern})`] } }))
+  const requests: any[] = []
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    if (new URL(request.url).pathname !== '/v1/messages') return new Response('unexpected path', { status: 404 })
+    requests.push(await request.json())
+    const block = requests.length === 1
+      ? { type: 'tool_use' as const, id: 'read_fixture', name: 'Read', input: { file_path: targetArg } }
+      : requests.length === 2
+        ? { type: 'tool_use' as const, id: 'denied_write', name: 'Write', input: { file_path: targetArg, content: '禁止覆盖' } }
+        : { type: 'text' as const, text: 'Fixture finished.' }
+    return new Response(reply(block), { headers: { 'content-type': 'text/event-stream' } })
+  } })
+  const env: Record<string, string> = {}
+  for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT']) if (process.env[key]) env[key] = process.env[key]!
+  Object.assign(env, {
+    HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home,
+    XDG_DATA_HOME: home, XDG_STATE_HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), TEMP: root, TMP: root, TMPDIR: root,
+    CALLER_DIR: workspace, PWD: workspace, CI: '1', NODE_ENV: 'production', CC_HAHA_SKIP_DOTENV: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
+    ENABLE_TOOL_SEARCH: 'true', ANTHROPIC_API_KEY: 'fake-loopback-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`,
+    ANTHROPIC_MODEL: 'claude-sonnet-4-5', CC_HAHA_TEST_PORT: String(server.port), BUN_OPTIONS: `--preload=${resolve('scripts/perf/offline-network-guard.js')}`,
+  })
+  try {
+    const child = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '--allowedTools', 'Read,Write', '--settings', settings, '--output-format', 'stream-json', '--verbose', '-p', 'Run the denied UTF-16 fixture.'], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
+    const timer = setTimeout(() => child.kill(), 45_000)
+    const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); clearTimeout(timer)
+    console.log(`Fixture retained: ${root}; exit=${exit}; requests=${requests.length}; stderr=${err.slice(0, 250)}`)
+    expect(exit).toBe(0)
+    expect(requests.length).toBe(3)
+    expect(requests[1].tools.some((tool: any) => tool.name === 'Write')).toBe(true)
+    const blocks = requests[2].messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : [])
+    const denied = blocks.find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'denied_write')
+    console.log(`Denied tool result: ${JSON.stringify(denied?.content)}`)
+    expect(denied?.is_error).toBe(true)
+    expect(JSON.stringify(denied?.content)).toMatch(/denied|permission/i)
+    expect(await readFile(target)).toEqual(original)
+    expect(out).toContain('denied_write')
+  } finally { server.stop(true) }
+}, 60_000)

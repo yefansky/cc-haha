@@ -10,8 +10,8 @@ test('LSP receives the replacement text without an inserted BOM', async () => {
     shutdownLspServerManager: async () => {}, _resetLspManagerForTesting: () => {},
     getInitializationStatus: () => ({ status: 'success' }), isLspConnected: () => true,
     getLspServerManager: () => ({
-      changeFile: async (...args: unknown[]) => { calls.push(args) },
-      saveFile: async () => {},
+      changeFile: async (...args: unknown[]) => { calls.push(['change', ...args]) },
+      saveFile: async (...args: unknown[]) => { calls.push(['save', ...args]) },
     }),
   }))
   const { getEmptyToolPermissionContext } = await import('../../src/Tool.js')
@@ -24,6 +24,9 @@ test('LSP receives the replacement text without an inserted BOM', async () => {
   const ctx = { readFileState: new Map(), abortController: new AbortController(), updateFileHistoryState: () => {}, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext() }) } as never
   await FileReadTool.call({ file_path: file }, ctx)
   await FileWriteTool.call({ file_path: file, content: replacement }, ctx, undefined, { uuid: 'utf16-lsp' } as never)
-  expect(calls).toEqual([[file, replacement]])
-  expect(await readFile(file)).toEqual(Buffer.from('\uFEFF' + replacement, 'utf16le'))
+  await FileReadTool.call({ file_path: file }, ctx)
+  const second = '第二次\n'
+  await FileWriteTool.call({ file_path: file, content: second }, ctx, undefined, { uuid: 'utf16-lsp-2' } as never)
+  expect(calls).toEqual([['change', file, replacement], ['save', file], ['change', file, second], ['save', file]])
+  expect(await readFile(file)).toEqual(Buffer.from('\uFEFF' + second, 'utf16le'))
 })
