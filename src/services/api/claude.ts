@@ -2656,6 +2656,9 @@ async function* queryModel(
         streamMaxDurationTimer = null;
       }
 
+      // A user cancellation takes precedence over EOF and watchdog classification.
+      if (signal.aborted) throw new APIUserAbortError();
+
       // If the stream was aborted by our idle timeout watchdog, fall back to
       // non-streaming retry rather than treating it as a completed stream.
       if (streamIdleAborted) {
@@ -2851,6 +2854,9 @@ async function* queryModel(
             options.model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         });
       }
+
+      // Do not replay or reclassify a stream after the user cancels it.
+      if (signal.aborted) throw new APIUserAbortError();
 
       // Only the marked Codex transport can retry a progressing input once;
       // every other tool-input stall remains non-replayable.

@@ -14,7 +14,7 @@ import { queryModelWithStreaming } from './claude.js'
 
 const childMode = process.env.FIRST_WATCHDOG_FIXTURE === '1'
 const sse = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
-async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-first' | 'idle-then-cancel' | 'server-activity' | 'unfinished-tool' | 'retry-control') {
+async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-first' | 'idle-then-cancel' | 'server-activity' | 'unfinished-tool' | 'retry-control' | 'cancel-fallback' | 'empty-no-cancel' | 'sdk-abort') {
   const controller = new AbortController(), timers: ReturnType<typeof setTimeout>[] = []
   const previous = globalThis.fetch
   const previousSetTimeout = globalThis.setTimeout
@@ -44,7 +44,7 @@ async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-fi
   process.env.CLAUDE_STREAM_MAX_DURATION_MS = kind === 'max-first' ? '80' : '220'
   process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '80'
   process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = ['server-activity','unfinished-tool','retry-control'].includes(kind) ? '2' : '0'
-  process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = '1'
+  process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = kind === 'cancel-fallback' ? '0' : '1'
   const send: typeof fetch = async (_url, init) => {
     init?.signal?.addEventListener('abort', () => { upstreamAborted = true; upstreamAbort() }, { once: true })
     calls++
@@ -52,6 +52,8 @@ async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-fi
     return new Response(new ReadableStream({ start(stream) {
       const put = (value: string) => { try { stream.enqueue(encoder.encode(value)) } catch {} }
       put(sse('message_start', {type:'message_start',message:{id:'fixture',type:'message',role:'assistant',model:'fixture',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:1}}}))
+      if (kind === 'sdk-abort') init?.signal?.addEventListener('abort', () => { try { stream.error(new DOMException('synthetic abort', 'AbortError')) } catch {} }, { once: true })
+      if (kind === 'empty-no-cancel') { started = true; start(); streamClosed = true; stream.close(); return }
       if (kind === 'retry-control') {
         started = true; start()
         if (calls === 1) put(sse('error', { type: 'error', error: { type: 'api_error', message: 'fixture retry' } }))
@@ -82,7 +84,7 @@ async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-fi
     const executor = new StreamingToolExecutor([tool], async (_tool, input) => ({ behavior: 'allow', updatedInput: input }), ctx)
     let caught: unknown
     const consume = (async () => { try { for await (const item of queryModelWithStreaming({messages:[createUserMessage({content:'fixture'})],systemPrompt:asSystemPrompt([]),thinkingConfig:{type:'disabled'},tools:[],signal:controller.signal,options:{model:'claude-sonnet-4-5',querySource:'insights',agents:[],isNonInteractiveSession:true,hasAppendSystemPrompt:false,mcpTools:[],getToolPermissionContext:async()=>getEmptyToolPermissionContext(),fetchOverride:send}})) { seen.push(item); if (item.type === 'assistant') for (const block of item.message.content) if (block.type === 'tool_use') executor.addTool(block, item) } } catch (error) { caught = error } })()
-    if (kind === 'cancel-first' || kind === 'idle-then-cancel') {
+    if (['cancel-first', 'idle-then-cancel', 'cancel-fallback', 'sdk-abort'].includes(kind)) {
       await startedPromise
       if (kind === 'idle-then-cancel') {
         await Promise.race([upstreamAbortPromise, Bun.sleep(1000).then(() => { throw new Error('watchdog abort was not observed') })])
@@ -131,7 +133,24 @@ if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'retry-control') test('
   expect(result.seen.some(item => item.type === 'system' && item.subtype === 'streaming_fallback' && item.cause === 'stream_retry')).toBe(true)
   expect(result.text).toContain('recovered')
 }, 10000)
-if (!childMode) test.each(['idle-first', 'max-first', 'input-first', 'cancel-first', 'idle-then-cancel', 'server-activity', 'unfinished-tool', 'retry-control'] as const)('isolated watchdog scenario %s', async scenario => {
+if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'cancel-fallback') test('cancel with non-stream fallback enabled does not emit fallback or error', async () => {
+  const result = await run('cancel-fallback')
+  expect(result.cancelledAfterStart).toBe(true); expect(result.calls).toBe(1); expect(result.unplanned).toBe(0); expect(result.caught).toBeUndefined()
+  expect(result.seen.filter(item => item.type === 'assistant' && item.isApiErrorMessage)).toEqual([])
+  expect(result.seen.filter(item => item.type === 'system' && item.subtype === 'streaming_fallback')).toEqual([])
+}, 10000)
+if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'empty-no-cancel') test('uncancelled empty stream still surfaces an error', async () => {
+  const result = await run('empty-no-cancel')
+  expect(result.calls).toBe(1); expect(result.unplanned).toBe(0); expect(result.caught).toBeUndefined()
+  expect(result.seen.some(item => item.type === 'assistant' && item.isApiErrorMessage)).toBe(true)
+  expect(result.text).toContain('Provider stream ended before the response completed')
+}, 10000)
+if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'sdk-abort') test('SDK stream abort on user cancellation does not surface API error', async () => {
+  const result = await run('sdk-abort')
+  expect(result.cancelledAfterStart).toBe(true); expect(result.calls).toBe(1); expect(result.unplanned).toBe(0); expect(result.upstreamAborted).toBe(true)
+  expect(result.caught).toBeUndefined(); expect(result.seen.filter(item => item.type === 'assistant' && item.isApiErrorMessage)).toEqual([])
+}, 10000)
+if (!childMode) test.each(['idle-first', 'max-first', 'input-first', 'cancel-first', 'idle-then-cancel', 'server-activity', 'unfinished-tool', 'retry-control', 'cancel-fallback', 'empty-no-cancel', 'sdk-abort'] as const)('isolated watchdog scenario %s', async scenario => {
   const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/watchdog-first-')
   const env = createSandboxedTestEnvironment(root, {FIRST_WATCHDOG_FIXTURE:'1',FIRST_WATCHDOG_SCENARIO:scenario,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_MAX_RETRIES:'0'})
   const child = Bun.spawn([process.execPath,'--no-env-file','test',fileURLToPath(import.meta.url)],{cwd:root,env,stdin:'ignore',stdout:'pipe',stderr:'pipe',windowsHide:true})
