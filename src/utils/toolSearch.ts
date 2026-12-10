@@ -155,8 +155,8 @@ async function getDeferredToolTokenCount(
     })))
     const countContext = getToolCountContext(model)
     const contextSnapshot = jsonStringify(countContext)
-    // The digest keeps descriptions, schemas and endpoint strings out of
-    // long-lived map keys. Credentials are never included.
+    // Retain only a digest as the map key: schemas and endpoint strings may
+    // contain sensitive values and must not be logged or kept as raw keys.
     const key = createHash('sha256').update(jsonStringify({
       context: countContext, schemas,
     })).digest('hex')
