@@ -5,6 +5,7 @@ import {
 } from '../../services/mcp/auth.js'
 import {
   clearServerCache,
+  revokeServerCache,
   connectToServer,
   reconnectMcpServerImpl,
 } from '../../services/mcp/client.js'
@@ -657,13 +658,16 @@ async function toggleServer(name: string, sessionId?: string): Promise<Response>
   const serverIdentity = getServerIdentity(name, existing)
   const enabled = isMcpServerDisabled(name)
   setMcpServerEnabled(name, enabled)
-  const sessionSync = await syncMcpToggleToSession(sessionId, serverIdentity, enabled)
+  const sessionSyncPromise = syncMcpToggleToSession(sessionId, serverIdentity, enabled)
 
   if (!enabled) {
-    await clearServerCache(name, existing).catch(() => {})
+    await revokeServerCache(name, existing).catch(() => {})
+    const sessionSync = await sessionSyncPromise
     const updated = serializeServerSnapshot(name, existing)
     return Response.json({ server: updated, ...(sessionSync ? { sessionSync } : {}) })
   }
+
+  const sessionSync = await sessionSyncPromise
 
   const hostPreflightStatus = await getHostPreflightStatus(existing, true)
   if (hostPreflightStatus) {

@@ -850,6 +850,27 @@ describe('MCP API', () => {
     )
   })
 
+  it('revokes the host connection before waiting for a slow CLI disable acknowledgement', async () => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'slow-disable', scope: 'local', config: { type: 'stdio', command: 'npx', args: ['fixture'], env: {} } })
+    await handleMcpApi(create.req, create.url, create.segments)
+    let finish!: (value: any) => void
+    const blocked = new Promise(resolve => { finish = resolve })
+    conversationService.hasSession = (() => true) as typeof conversationService.hasSession
+    conversationService.getSessionWorkDir = (() => projectRoot) as typeof conversationService.getSessionWorkDir
+    conversationService.requestControl = (() => blocked) as typeof conversationService.requestControl
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    const disable = makeRequest('POST', '/api/mcp/slow-disable/toggle', { cwd: projectRoot, sessionId: 'session-1' })
+    const response = handleMcpApi(disable.req, disable.url, disable.segments)
+    try {
+      for (let i = 0; revoke.mock.calls.length === 0 && i < 100; i++) await Bun.sleep(5)
+      expect(revoke).toHaveBeenCalledTimes(1)
+    } finally {
+      finish({})
+      await response
+      revoke.mockRestore()
+    }
+  })
+
   it('does not sync a project-specific toggle into a session from another project', async () => {
     const otherProject = path.join(tmpDir, 'other-project')
     await fs.mkdir(otherProject, { recursive: true })
