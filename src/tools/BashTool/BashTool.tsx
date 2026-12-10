@@ -732,7 +732,7 @@ export const BashTool = buildTool({
         // stderr is merged into stdout (merged fd); outputWithSbFailures
         // already has the full output. Pass '' for stdout to avoid
         // duplication in getErrorParts() and processBashCommand.
-        throw new ShellError('', outputWithSbFailures, result.code, result.interrupted, changeReport);
+        throw new ShellError('', outputWithSbFailures, result.code, result.interrupted, changeReport, !result.interrupted ? changeScan?.backgroundOperations : undefined);
       }
       wasInterrupted = result.interrupted;
     } finally {

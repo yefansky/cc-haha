@@ -1500,9 +1500,10 @@ async function collectBackgroundEditEvidence(sessionId: string): Promise<Validat
   for (const message of messages) {
     if (message.type !== 'tool_result' || !message.parentToolUseId || !Array.isArray(message.content)) continue
     const blocks = (message.content as any[]).filter(block => block?.type === 'tool_result')
-    if (blocks.length !== 1 || blocks[0].is_error === true) continue
+    if (blocks.length !== 1) continue
     const call = calls.get(blocks[0].tool_use_id)
     const shell = call?.name === 'Bash' || call?.name === 'PowerShell'
+    if (blocks[0].is_error === true && !shell) continue
     const raw = (message.toolUseResult as any)
     const values: BackgroundEditEvidence[] = shell ? (Array.isArray(raw?.backgroundOperations) ? raw.backgroundOperations : []) : [raw?.backgroundOperation]
     for (const value of values) {

@@ -21,7 +21,7 @@ export function preserveFileChangeResultMetadata(toolName: string, result: unkno
 
 export function preserveToolErrorMetadata(error: unknown, content: string): unknown {
   if (error instanceof ShellError && error.fileChangeReport) {
-    return { error: content, fileChangeReport: error.fileChangeReport }
+    return { error: content, fileChangeReport: error.fileChangeReport, ...(error.backgroundOperations?.length ? { backgroundOperations: error.backgroundOperations } : {}) }
   }
   return `Error: ${content}`
 }

@@ -598,7 +598,7 @@ export const PowerShellTool = buildTool({
         throw new Error(result.preSpawnError);
       }
       if (interpretation.isError && !isInterrupt) {
-        throw new ShellError(stdout, result.stderr || '', result.code, result.interrupted, changeReport);
+        throw new ShellError(stdout, result.stderr || '', result.code, result.interrupted, changeReport, !result.interrupted ? changeScan?.backgroundOperations : undefined);
       }
 
       // Large output: file on disk has more than getMaxOutputLength() bytes.
