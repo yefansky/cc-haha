@@ -1469,7 +1469,7 @@ async function buildRestorePlan(
 }
 
 type BackgroundEditEvidence = {
-  version: 1; kind: 'file_edit'; status: 'captured'; operationId: string;
+  version: 1; kind: 'file_edit' | 'file_write'; status: 'captured'; operationId: string;
   sessionId: string; agentId: string; filePath: string; userMessageId: string;
   beforeExists?: boolean; backupFileName: string | null; beforeSha256: string | null; afterSha256: string;
 }
@@ -1479,13 +1479,13 @@ type ValidatedBackgroundEdit = { evidence: BackgroundEditEvidence; parentToolUse
 async function collectBackgroundEditEvidence(sessionId: string): Promise<ValidatedBackgroundEdit[]> {
   const { messages, transcriptEvidenceComplete } = await sessionService.getSessionMessagesWithEvidence(sessionId)
   if (!transcriptEvidenceComplete) throw ApiError.conflict('Session evidence is incomplete; operation cannot be restored.')
-  const calls = new Map<string, { path: string; parent: string }>()
+  const calls = new Map<string, { path: string; parent: string; name: string }>()
   const userMessageIds = new Set(messages.filter(item => item.type === 'user').map(item => item.id))
   for (const message of messages) {
     if (message.type !== 'tool_use' || !message.parentToolUseId || !Array.isArray(message.content)) continue
     for (const block of message.content as any[]) {
-      if (block?.type === 'tool_use' && block.name === 'Edit' && typeof block.id === 'string' && typeof block.input?.file_path === 'string') {
-        calls.set(block.id, { path: block.input.file_path, parent: message.parentToolUseId })
+      if (block?.type === 'tool_use' && (block.name === 'Edit' || block.name === 'Write') && typeof block.id === 'string' && typeof block.input?.file_path === 'string') {
+        calls.set(block.id, { path: block.input.file_path, parent: message.parentToolUseId, name: block.name })
       }
     }
   }
@@ -1497,7 +1497,7 @@ async function collectBackgroundEditEvidence(sessionId: string): Promise<Validat
     const call = calls.get(blocks[0].tool_use_id)
     const value = (message.toolUseResult as any)?.backgroundOperation as BackgroundEditEvidence | undefined
     if (!call || call.parent !== message.parentToolUseId || !value || typeof value.operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(value.operationId)) continue
-    if (value.version !== 1 || value.kind !== 'file_edit' || value.status !== 'captured' || value.sessionId !== sessionId ||
+    if (value.version !== 1 || value.kind !== (call.name === 'Edit' ? 'file_edit' : 'file_write') || value.status !== 'captured' || value.sessionId !== sessionId ||
         typeof value.filePath !== 'string' || !isAbsolute(value.filePath) || !isAbsolute(call.path) ||
         toFileIdentityPath(resolve(call.path)) !== toFileIdentityPath(value.filePath) ||
         typeof value.userMessageId !== 'string' || !userMessageIds.has(value.userMessageId) ||

@@ -4,7 +4,7 @@ import { ShellError } from '../../utils/errors.js'
 // results. Console output is intentionally never promoted into this metadata.
 export function preserveFileChangeResultMetadata(toolName: string, result: unknown): unknown {
   if (!result || typeof result !== 'object') return undefined
-  if (toolName === 'Edit' && 'backgroundOperation' in result && result.backgroundOperation &&
+  if ((toolName === 'Edit' || toolName === 'Write') && 'backgroundOperation' in result && result.backgroundOperation &&
     typeof result.backgroundOperation === 'object') {
     return { backgroundOperation: result.backgroundOperation }
   }

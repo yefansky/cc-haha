@@ -1,5 +1,6 @@
 import { PDF_TARGET_RAW_SIZE } from '../../constants/apiLimits.js'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { getSessionId, isSessionPersistenceDisabled } from '../../bootstrap/state.js'
 import { dirname, sep } from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
 import { z } from 'zod/v4'
@@ -25,6 +26,8 @@ import { getFileModificationTime, writeTextContent } from '../../utils/file.js'
 import {
   fileHistoryEnabled,
   fileHistoryTrackEdit,
+  createBackgroundOperationBackup,
+  readBackupFileSafely,
 } from '../../utils/fileHistory.js'
 import { logFileOperation } from '../../utils/fileOperationAnalytics.js'
 import { readFileSyncWithMetadata } from '../../utils/fileRead.js'
@@ -85,6 +88,12 @@ const outputSchema = lazySchema(() =>
       .describe(
         'The original file content before the write (null for new files)',
       ),
+    backgroundOperation: z.object({
+      version: z.literal(1), kind: z.literal('file_write'), status: z.literal('captured'),
+      operationId: z.string(), sessionId: z.string(), agentId: z.string(), filePath: z.string(),
+      userMessageId: z.string(), beforeExists: z.boolean().optional(), backupFileName: z.string().nullable(),
+      beforeSha256: z.string().nullable(), afterSha256: z.string(),
+    }).optional(),
     gitDiff: gitDiffSchema().optional(),
   }),
 )
@@ -241,7 +250,7 @@ export const FileWriteTool = buildTool({
   },
   async call(
     { file_path, content },
-    { readFileState, updateFileHistoryState, dynamicSkillDirTriggers },
+    { readFileState, updateFileHistoryState, dynamicSkillDirTriggers, backgroundOperationAgent, agentId, getAppState, getCurrentUserMessageId },
     _,
     parentMessage,
   ) {
@@ -280,6 +289,19 @@ export const FileWriteTool = buildTool({
         fullFilePath,
         parentMessage.uuid,
       )
+    }
+
+    // Capture optional operation evidence without changing ordinary write behavior.
+    let operationBaseline: { operationId: ReturnType<typeof randomUUID>; sessionId: string; backupFileName: string | null; beforeSha256: string | null } | undefined
+    if (backgroundOperationAgent && agentId && fileHistoryEnabled() && !isSessionPersistenceDisabled()) {
+      try {
+        const operationId = randomUUID(), sessionId = getSessionId()
+        const backup = await createBackgroundOperationBackup(fullFilePath, operationId)
+        if (backup.backupFileName) {
+          const { content: previous } = await readBackupFileSafely(backup.backupFileName)
+          operationBaseline = { operationId, sessionId, backupFileName: backup.backupFileName, beforeSha256: createHash('sha256').update(previous).digest('hex') }
+        } else operationBaseline = { operationId, sessionId, backupFileName: null, beforeSha256: null }
+      } catch { /* Keep the ordinary write; no captured evidence is claimed. */ }
     }
 
     // Load current state and confirm no changes since last read.
@@ -337,7 +359,24 @@ export const FileWriteTool = buildTool({
     const encodedContent = enc === 'utf16le' && !content.startsWith('\uFEFF')
       ? '\uFEFF' + content
       : content
+    let userMessageId: string | undefined
+    try {
+      const snapshotId = operationBaseline ? getAppState().fileHistory.snapshots.at(-1)?.messageId : undefined
+      const currentId = getCurrentUserMessageId?.()
+      if (operationBaseline?.sessionId === getSessionId() && snapshotId && currentId === snapshotId) userMessageId = currentId
+    } catch { /* no evidence */ }
+    let beforeMatches = false
+    if (operationBaseline && userMessageId) {
+      if (operationBaseline.backupFileName === null) beforeMatches = meta === null
+      else try { beforeMatches = createHash('sha256').update(getFsImplementation().readFileBytesSync(fullFilePath)).digest('hex') === operationBaseline.beforeSha256 } catch { /* no evidence */ }
+    }
     writeTextContent(fullFilePath, encodedContent, enc, 'LF')
+    let backgroundOperation: Output['backgroundOperation']
+    if (operationBaseline && userMessageId && beforeMatches && agentId) {
+      try {
+        backgroundOperation = { version: 1, kind: 'file_write', status: 'captured', filePath: fullFilePath, ...(operationBaseline.backupFileName === null && { beforeExists: false }), ...operationBaseline, userMessageId, agentId, afterSha256: createHash('sha256').update(getFsImplementation().readFileBytesSync(fullFilePath)).digest('hex') }
+      } catch { /* no evidence */ }
+    }
 
     // Notify LSP servers about file modification (didChange) and save (didSave)
     const lspManager = getLspServerManager()
@@ -408,6 +447,7 @@ export const FileWriteTool = buildTool({
         type: 'update' as const,
         filePath: file_path,
         content,
+        ...(backgroundOperation && { backgroundOperation }),
         structuredPatch: patch,
         originalFile: oldContent,
         ...(gitDiff && { gitDiff }),
@@ -431,6 +471,7 @@ export const FileWriteTool = buildTool({
       type: 'create' as const,
       filePath: file_path,
       content,
+      ...(backgroundOperation && { backgroundOperation }),
       structuredPatch: [],
       originalFile: null,
       ...(gitDiff && { gitDiff }),
