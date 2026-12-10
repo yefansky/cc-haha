@@ -751,6 +751,7 @@ export async function* runAgent({
     getAppState: agentGetAppState,
     // Sync agents share these callbacks with parent
     shareSetAppState: !isAsync,
+    shareFileHistoryState: !isAsync,
     shareSetResponseLength: true, // Both sync and async contribute to response metrics
     criticalSystemReminder_EXPERIMENTAL:
       agentDefinition.criticalSystemReminder_EXPERIMENTAL,

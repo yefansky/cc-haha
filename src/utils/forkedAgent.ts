@@ -275,6 +275,8 @@ export function extractResultText(
  */
 export type SubagentContextOverrides = {
   compactAttemptBudget?: ToolUseContext['compactAttemptBudget']
+  /** Share file-history state only for explicitly opted-in foreground agents. */
+  shareFileHistoryState?: boolean
   /** Override the options object (e.g., custom tools, model) */
   options?: ToolUseContext['options']
   /** Override the agentId (for subagents with their own ID) */
@@ -446,7 +448,9 @@ export function createSubagentContext(
     pushApiMetricsEntry: overrides?.shareSetResponseLength
       ? parentContext.pushApiMetricsEntry
       : undefined,
-    updateFileHistoryState: () => {},
+    updateFileHistoryState: overrides?.shareFileHistoryState
+      ? parentContext.updateFileHistoryState
+      : () => {},
     // Attribution is scoped and functional (prev => next) — safe to share even
     // when setAppState is stubbed. Concurrent calls compose via React's state queue.
     updateAttributionState: parentContext.updateAttributionState,

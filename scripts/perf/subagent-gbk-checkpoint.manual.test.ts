@@ -87,6 +87,14 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
     const events = out.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
     const sessionId = events.find(event => typeof event.session_id === 'string')?.session_id
     expect(sessionId).toMatch(/^[0-9a-f-]{36}$/i)
+    if (checkpointSample && process.env.EXPECT_CHILD_RESTORE === '1') {
+      const matches = Array.from(new Bun.Glob(`**/${sessionId}.jsonl`).scanSync({ cwd: join(home, '.claude', 'projects'), absolute: true }))
+      expect(matches).toHaveLength(1)
+      const entries = (await readFile(matches[0]!, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+      const updates = entries.filter(entry => entry.type === 'file-history-snapshot' && entry.isSnapshotUpdate)
+      expect(updates.length).toBeGreaterThan(0)
+      expect(updates.every(entry => entry.messageId === entry.snapshot.messageId)).toBe(true)
+    }
     const previousConfig = process.env.CLAUDE_CONFIG_DIR, previousFetch = globalThis.fetch
     try {
       process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
@@ -105,7 +113,8 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
       expect(checkpoint).toBeDefined()
       expect(checkpoint!.code.filesChanged.map(path => path.replaceAll('\\', '/').toLowerCase())).toContain(targetArg.toLowerCase())
       console.log(`Diagnostic checkpoint restoreAvailable=${checkpoint!.restoreAvailable}; files=${JSON.stringify(checkpoint!.code.filesChanged.map(path => relative(workspace, path)))}`)
-      expect(checkpoint!.restoreAvailable).toBe(false)
+      const expectRestorable = checkpointSample && process.env.EXPECT_CHILD_RESTORE === '1'
+      expect(checkpoint!.restoreAvailable).toBe(expectRestorable)
       const beforeRewind = await readFile(target)
       const rewindUrl = new URL(`http://127.0.0.1/api/sessions/${sessionId}/rewind`)
       let rewindRejected = false
@@ -117,8 +126,8 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
         console.log(`Diagnostic rewind rejection: ${error instanceof Error ? error.message : String(error)}`)
         rewindRejected = error instanceof Error && /restor|checkpoint/i.test(error.message)
       }
-      expect(rewindRejected).toBe(true)
-      expect(await readFile(target)).toEqual(beforeRewind)
+      expect(rewindRejected).toBe(!expectRestorable)
+      expect(await readFile(target)).toEqual(expectRestorable ? Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]) : beforeRewind)
       expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
       const afterRewind = await sessionService.getSessionMessagesWithEvidence(sessionId)
       expect(afterRewind.messages.map(message => message.id)).toEqual(persisted.messages.map(message => message.id))

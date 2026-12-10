@@ -94,7 +94,7 @@ export async function fileHistoryTrackEdit(
     updater: (prev: FileHistoryState) => FileHistoryState,
   ) => void,
   filePath: string,
-  messageId: UUID,
+  _messageId: UUID,
   onBackupError?: (error: unknown) => void,
 ): Promise<void> {
   if (!fileHistoryEnabled()) {
@@ -178,7 +178,7 @@ export async function fileHistoryTrackEdit(
 
       // Record a snapshot update since it has changed.
       void recordFileHistorySnapshot(
-        messageId,
+        updatedMostRecentSnapshot.messageId,
         updatedMostRecentSnapshot,
         true, // isSnapshotUpdate
       ).catch(error => {

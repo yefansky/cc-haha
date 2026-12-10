@@ -55,6 +55,7 @@ test('child shell evidence survives real agent and persisted session processing'
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_SKIP_PROMPT_HISTORY: '0', DISABLE_AUTOUPDATER: '1',
     DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_USE_POWERSHELL_TOOL: '1',
     ANTHROPIC_API_KEY: 'fake-loopback-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`, ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+    CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: process.env.CHILD_CHECKPOINT_SAMPLE === '1' ? '1' : '0',
     CC_HAHA_EXPERIMENTAL_COMPACT_TODO: process.env.TODO_COMPACT_SAMPLE === '1' ? '1' : '0',
     CC_HAHA_EXPERIMENTAL_TRACKING_DEDUP: process.env.DEDUP_SAMPLE === '1' ? '1' : '0', CC_HAHA_TEST_PORT: String(server.port),
     BUN_OPTIONS: `--preload=${resolve('scripts/perf/offline-network-guard.js')}`,
@@ -93,7 +94,7 @@ test('child shell evidence survives real agent and persisted session processing'
       const url = new URL(`http://127.0.0.1/api/sessions/${sessionId}/turn-checkpoints`)
       const result = await handleSessionsApi(new Request(url), url, ['api', 'sessions', sessionId, 'turn-checkpoints'])
       expect(result.status).toBe(200)
-      const body = await result.json() as { checkpoints: Array<{ target: { targetUserMessageId: string }; reportedFiles: string[] }> }
+      const body = await result.json() as { checkpoints: Array<{ target: { targetUserMessageId: string }; reportedFiles: string[]; restoreAvailable: boolean }> }
       const checkpoint = body.checkpoints.find(item => item.target.targetUserMessageId === prompt!.id)
       if (undeclared) expect(body.checkpoints.flatMap(item => item.reportedFiles).map(path => path.toLowerCase())).not.toContain(targetArg.toLowerCase())
       else {
@@ -101,6 +102,15 @@ test('child shell evidence survives real agent and persisted session processing'
         expect(checkpoint!.reportedFiles.map(path => path.toLowerCase())).toEqual([targetArg.toLowerCase()])
       }
       expect(body.checkpoints.flatMap(item => item.reportedFiles).map(path => path.toLowerCase())).not.toContain(forgedArg.toLowerCase())
+      if (process.env.CHILD_CHECKPOINT_SAMPLE === '1' && !undeclared) {
+        expect(checkpoint!.restoreAvailable).toBe(true)
+        const rewindUrl = new URL(`http://127.0.0.1/api/sessions/${sessionId}/rewind`)
+        const rewind = await handleSessionsApi(new Request(rewindUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'files', targetUserMessageId: prompt!.id, paths: [targetArg] }) }), rewindUrl, ['api', 'sessions', sessionId, 'rewind'])
+        expect(rewind.status).toBe(200)
+        expect(await readFile(target)).toEqual(Buffer.from([0xd6, 0xd0]))
+        const restored = await sessionService.getSessionMessagesWithEvidence(sessionId)
+        expect(restored.messages.map(message => message.id)).toEqual(persisted.messages.map(message => message.id))
+      }
     } finally {
       globalThis.fetch = previousFetch
       if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig
