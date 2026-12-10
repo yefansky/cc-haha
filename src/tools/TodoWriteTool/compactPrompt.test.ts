@@ -55,9 +55,9 @@ test('todo execution and completion behavior match with the flag on and off', as
     let state: any = { todos: {} }
     const context: any = { agentId: 'fixture-agent', getAppState: () => state, setAppState: (update: any) => { state = update(state) } }
     const todo = { content: 'Run tests', activeForm: 'Running tests', status: 'in_progress' as const }
-    const first = await TodoWriteTool.call({ todos: [todo] }, context, (() => {}) as any, {} as any)
+    const first = await TodoWriteTool.call({ todos: [todo] }, context)
     const firstState = structuredClone(state)
-    const second = await TodoWriteTool.call({ todos: [{ ...todo, status: 'completed' }] }, context, (() => {}) as any, {} as any)
+    const second = await TodoWriteTool.call({ todos: [{ ...todo, status: 'completed' }] }, context)
     return { first, firstState, second, finalState: state }
   }
   expect(await run('1')).toEqual(await run(undefined))
@@ -72,7 +72,7 @@ test('tool search can discover TodoWrite with either prompt', async () => {
       if (flag === undefined) delete process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO
       else process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO = flag
       const context: any = { options: { tools: [TodoWriteTool, ToolSearchTool] }, getAppState: () => ({ mcp: { clients: [] } }) }
-      const result = await ToolSearchTool.call({ query: 'select:TodoWrite' }, context, (() => {}) as any, {} as any)
+      const result = await ToolSearchTool.call({ query: 'select:TodoWrite', max_results: 5 }, context)
       expect(result.data.matches).toEqual(['TodoWrite'])
       expect(ToolSearchTool.mapToolResultToToolResultBlockParam(result.data, 'fixture-call')).toMatchObject({
         content: [{ type: 'tool_reference', tool_name: 'TodoWrite' }],

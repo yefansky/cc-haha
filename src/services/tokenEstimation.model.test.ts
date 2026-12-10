@@ -1,7 +1,7 @@
 import { afterAll, expect, mock, spyOn, test } from 'bun:test'
 
 const oldFetch = globalThis.fetch
-globalThis.fetch = (async () => { throw new Error('Network disabled in fixture') }) as typeof fetch
+globalThis.fetch = (async () => { throw new Error('Network disabled in fixture') }) as unknown as typeof fetch
 const client = await import('./api/client.js')
 const providers = await import('../utils/model/providers.js')
 const models = await import('../utils/model/model.js')

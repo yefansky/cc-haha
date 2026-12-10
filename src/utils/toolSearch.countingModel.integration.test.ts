@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import type { Tools } from '../Tool.js'
 
 const oldFetch = globalThis.fetch
-globalThis.fetch = (async () => { throw new Error('Network disabled in fixture') }) as typeof fetch
+globalThis.fetch = (async () => { throw new Error('Network disabled in fixture') }) as unknown as typeof fetch
 const tokenEstimation = await import('../services/tokenEstimation.js')
 const context = await import('./context.js')
 const oldMode = process.env.ENABLE_TOOL_SEARCH
