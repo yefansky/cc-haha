@@ -59,6 +59,29 @@ describe('DesktopUiPreferencesService', () => {
   beforeEach(setup)
   afterEach(teardown)
 
+  test('initializes legacy UI plugin settings once without overwriting later server state', async () => {
+    const service = new DesktopUiPreferencesService()
+    expect(await service.initializeUIPluginPreferences({ 'project-brain': false, '../bad': true })).toEqual({ 'project-brain': false })
+    await service.updateUIPluginPreferences({ id: 'project-brain', enabled: true })
+    expect(await service.initializeUIPluginPreferences({ 'project-brain': false })).toEqual({ 'project-brain': true })
+    expect((await service.readPreferences()).preferences.uiPlugins).toEqual({ 'project-brain': true })
+  })
+
+  test('merges UI plugin switches with old preferences and concurrent updates', async () => {
+    const service = new DesktopUiPreferencesService()
+    await service.updateSidebarPreferences({ pinnedProjects: ['/existing'] })
+    await Promise.all([
+      service.updateUIPluginPreferences({ id: 'project-brain', enabled: false }),
+      service.updateUIPluginPreferences({ id: 'example.plugin', enabled: true }),
+      service.updateProfilePreferences({ displayName: 'Tester' }),
+    ])
+    const result = (await new DesktopUiPreferencesService().readPreferences()).preferences
+    expect(result.uiPlugins).toEqual({ 'project-brain': false, 'example.plugin': true })
+    expect(result.sidebar.pinnedProjects).toEqual(['/existing'])
+    expect(result.profile.displayName).toBe('Tester')
+    await expect(service.updateUIPluginPreferences({ id: '../bad', enabled: true })).rejects.toThrow()
+  })
+
   test('persists project display names across service instances and unrelated preference updates', async () => {
     const service = new DesktopUiPreferencesService()
     const projectNames = { '/workspace/alpha': '剑网3缘起', '/other/alpha': '另一个项目' }
@@ -523,6 +546,16 @@ describe('DesktopUiPreferencesService', () => {
 describe('desktop UI preferences API', () => {
   beforeEach(setup)
   afterEach(teardown)
+
+  test('persists a UI plugin toggle through the API and keeps existing settings', async () => {
+    const initialize = makeRequest('PUT', '/api/desktop-ui/preferences/ui-plugins', { action: 'initialize', legacy: { 'project-brain': false } })
+    const initial = await handleDesktopUiApi(initialize.req, initialize.url, initialize.segments)
+    expect(await initial.json()).toEqual({ ok: true, uiPlugins: { 'project-brain': false } })
+    const update = makeRequest('PUT', '/api/desktop-ui/preferences/ui-plugins', { id: 'project-brain', enabled: true })
+    expect((await handleDesktopUiApi(update.req, update.url, update.segments)).status).toBe(200)
+    const read = makeRequest('GET', '/api/desktop-ui/preferences')
+    expect((await (await handleDesktopUiApi(read.req, read.url, read.segments)).json()).preferences.uiPlugins).toEqual({ 'project-brain': true })
+  })
 
   test('persists sidebar preferences under cc-haha desktop-ui.json', async () => {
     const putReq = makeRequest('PUT', '/api/desktop-ui/preferences/sidebar', {

@@ -410,6 +410,39 @@ export class DesktopUiPreferencesService {
     }
   }
 
+  async initializeUIPluginPreferences(legacy: unknown): Promise<Record<string, boolean>> {
+    return this.withWriteLock(this.getPreferencesPath(), async () => {
+      const { preferences } = await this.readPreferences()
+      const current = preferences.uiPlugins
+      if (current && typeof current === 'object' && !Array.isArray(current)) return current as Record<string, boolean>
+      const plugins: Record<string, boolean> = {}
+      if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+        for (const [id, enabled] of Object.entries(legacy).slice(0, 2000)) {
+          if (/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id) && typeof enabled === 'boolean') plugins[id] = enabled
+        }
+      }
+      await this.writePreferences({ ...preferences, uiPlugins: plugins })
+      return plugins
+    })
+  }
+
+  async updateUIPluginPreferences(body: Record<string, unknown>): Promise<Record<string, boolean>> {
+    if (typeof body.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(body.id) || typeof body.enabled !== 'boolean') {
+      throw ApiError.badRequest('Invalid UI plugin preference')
+    }
+    const id = body.id
+    const enabled = body.enabled
+    return this.withWriteLock(this.getPreferencesPath(), async () => {
+      const { preferences } = await this.readPreferences()
+      const old = preferences.uiPlugins
+      const plugins = old && typeof old === 'object' && !Array.isArray(old) ? { ...old as Record<string, boolean> } : {}
+      if (!Object.prototype.hasOwnProperty.call(plugins, id) && Object.keys(plugins).length >= 2000) throw ApiError.badRequest('Too many UI plugin preferences')
+      plugins[id] = enabled
+      await this.writePreferences({ ...preferences, uiPlugins: plugins })
+      return plugins
+    })
+  }
+
   async updateProjectFolders(body: Record<string, unknown>): Promise<Record<string, ProjectFolders>> {
     const key = normalizeProjectFolderKey(typeof body.projectPath === 'string' ? body.projectPath : '')
     if (!key) throw ApiError.badRequest('Invalid project path')

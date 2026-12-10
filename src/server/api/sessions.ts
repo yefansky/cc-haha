@@ -1,3 +1,4 @@
+import { handleProjectBrainPlugin } from './projectBrainPlugin.js'
 import { privateJsonResponse } from '../httpCompression'
 /**
  * Session REST API Routes
@@ -251,6 +252,10 @@ export async function handleSessionsApi(
         )
       }
       return await getSessionInspection(req, sessionId, url)
+    }
+
+    if (subResource === 'ui-project-brain') {
+      return handleProjectBrainPlugin(req, await requireSessionWorkspace(sessionId))
     }
 
     if (subResource === 'workspace') {
