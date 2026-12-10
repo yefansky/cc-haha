@@ -50,7 +50,7 @@ function CategoryBars({ categories, maxTokens }: {
     <div className="mt-4">
       <div data-testid="context-stacked-bar" className="mb-3 flex h-1.5 overflow-hidden rounded-full bg-[var(--color-surface-hover)]" aria-hidden="true">
         {categories.map(category => (
-          <span key={category.name} title={`${category.label}: ${exactTokens(category.tokens)}`}
+          <span key={category.name} title={category.unavailable ? category.label : `${category.label}: ${exactTokens(category.tokens)}`}
             className="h-full shrink-0" style={{ backgroundColor: category.color, width: `${maxTokens > 0 ? category.tokens / maxTokens * 100 : 0}%` }} />
         ))}
       </div>
@@ -59,9 +59,9 @@ function CategoryBars({ categories, maxTokens }: {
         {categories.map(category => {
           const row = (
             <span className="flex min-w-0 flex-1 items-center gap-2 py-1 text-xs">
-              <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: category.color }} />
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: category.color }} />
               <span className="min-w-0 flex-1 break-words text-[var(--color-text-primary)]">{category.label}</span>
-              <span title={exactTokens(category.tokens)} className="shrink-0 font-mono tabular-nums text-[var(--color-text-secondary)]">{formatTokens(category.tokens)}</span>
+              <span title={category.unavailable ? undefined : exactTokens(category.tokens)} className="shrink-0 font-mono tabular-nums text-[var(--color-text-secondary)]">{category.unavailable ? '--' : formatTokens(category.tokens)}</span>
             </span>
           )
           return category.items.length || category.hint ? (

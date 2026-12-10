@@ -1,3 +1,5 @@
+import { isUIPluginEnabled, setUIPluginEnabled, useUIPlugins } from '@/pluginHost/NavigatorPluginSlot'
+import { Switch } from '@/components/ui/Switch'
 import { useEffect, useRef } from 'react'
 import { useMobileBack } from '../hooks/useMobileBack'
 import { useMobileViewport } from '../hooks/useMobileViewport'
@@ -193,6 +195,7 @@ function SkillSettings() {
 }
 
 function PluginSettings() {
+  const uiPlugins = useUIPlugins()
   const selectedPlugin = usePluginStore((s) => s.selectedPlugin)
   const t = useTranslation()
 
@@ -210,6 +213,10 @@ function PluginSettings() {
         title={t('settings.plugins.title')}
         description={t('settings.plugins.description')}
       />
+      {uiPlugins.length > 0 && <section className="mb-6">
+        <h2 className="mb-3 text-sm font-semibold">{t('uiPlugin.brain.uiPlugins')}</h2>
+        {uiPlugins.map((plugin) => <Switch key={plugin.id} label={plugin.id === 'project-brain' ? t('uiPlugin.brain.name') : plugin.name} checked={isUIPluginEnabled(plugin)} onChange={(enabled) => setUIPluginEnabled(plugin, enabled)} />)}
+      </section>}
       <PluginList />
     </div>
   )

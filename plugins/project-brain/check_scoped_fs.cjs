@@ -1,0 +1,7 @@
+const assert = require('node:assert/strict')
+const { fs, withRoot } = require('./scoped-fs.cjs')
+const path = require('node:path')
+const root = process.cwd()
+assert.throws(() => withRoot(root, () => { fs.existsSync(root); fs.existsSync(root) }, { maxOperations: 1 }), (error) => error.code === 'BRAIN_LIMIT')
+assert.equal(withRoot(root, () => fs.existsSync(path.join(root, 'desktop'))), true)
+console.log('bounded workspace access ok')

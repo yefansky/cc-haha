@@ -1,0 +1,16 @@
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const assert = require('node:assert/strict')
+const { extractSessionPaths } = require('./session-evidence.cjs')
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-evidence-'))
+try {
+  const task = path.join(root, '项目大脑', '用户', 'tester', 'tasks', 'task with spaces')
+  fs.mkdirSync(task, { recursive: true })
+  fs.writeFileSync(path.join(task, 'task.json'), '{}')
+  assert.deepEqual(extractSessionPaths([`请处理 "${task}"，继续`], root), [task])
+  assert.deepEqual(extractSessionPaths([`任务 ${task} 后续说明`], root), [task])
+  assert.deepEqual(extractSessionPaths([`处理 ${path.join(task, 'new-file.md')}`], root), [path.join(task, 'new-file.md')])
+  assert.deepEqual(extractSessionPaths(['没有任务路径'], root), [])
+  console.log('session path extraction ok')
+} finally { fs.rmSync(root, { recursive: true, force: true }) }

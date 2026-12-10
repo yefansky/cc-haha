@@ -1,3 +1,4 @@
+import { uiPluginRegistry } from '@/pluginHost/registry'
 vi.mock('../../../../src/server/services/diagnosticsService', () => ({ diagnosticsService: {} }))
 vi.mock('../../../../src/server/services/persistentStorageMigrations', () => ({ ensurePersistentStorageUpgraded: async () => {} }))
 import * as fs from 'node:fs/promises'
@@ -429,6 +430,22 @@ describe('WorkspacePanel', () => {
     if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
     await fs.rm(foldersConfigDir, { recursive: true, force: true })
+  })
+
+  it('lets a plugin reveal a nested folder using the real tree actions', async () => {
+    const trees: Record<string, { name: string; path: string; isDirectory: boolean }[]> = {
+      '': [{ name: 'src', path: 'src', isDirectory: true }],
+      src: [{ name: 'nested', path: 'src/nested', isDirectory: true }],
+    }
+    getMocks().getWorkspaceTreeMock.mockImplementation(async (_sessionId: string, treePath = '') => ({ state: 'ok', path: treePath, entries: trees[treePath] ?? [] }))
+    const dispose = uiPluginRegistry.register({ id: 'test-reveal', name: 'Test', defaultEnabled: true, contributions: [{ id: 'button', slot: 'navigator.toolbar', component: ({ revealPath }) => <button onClick={() => void revealPath('/repo/src/nested')}>Plugin reveal</button> }] })
+    try {
+      await act(() => useWorkspacePanelStore.getState().openPanel('plugin-session'))
+      const view = await renderPanel('plugin-session')
+      await clickElement(view.getByText('Plugin reveal'))
+      await waitFor(() => expect(view.getByText('nested').closest('button')?.getAttribute('aria-current')).toBe('location'))
+      expect(getMocks().getWorkspaceTreeMock).toHaveBeenCalledWith('plugin-session', 'src')
+    } finally { cleanup(); dispose() }
   })
 
   it('stays hidden when the panel is closed', async () => {
