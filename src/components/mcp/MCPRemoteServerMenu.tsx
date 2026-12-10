@@ -269,6 +269,9 @@ export function MCPRemoteServerMenu({
         if (revocation === 'changed') {
           throw new Error('MCP credentials changed during authentication. Please try again.');
         }
+        if (revocation === 'failed') {
+          throw new Error('Failed to clear MCP credentials from storage.');
+        }
       }
       if (server.config) {
         await performMCPOAuthFlow(server.name, server.config, setAuthorizationUrl, controller.signal, {
@@ -311,6 +314,10 @@ export function MCPRemoteServerMenu({
       const revocation = await revokeServerTokens(server.name, server.config);
       if (revocation === 'changed') {
         setError('MCP credentials changed during clear authentication. Please try again.');
+        return;
+      }
+      if (revocation === 'failed') {
+        setError('Failed to clear MCP credentials from storage.');
         return;
       }
       logEvent('tengu_mcp_auth_config_clear', {});

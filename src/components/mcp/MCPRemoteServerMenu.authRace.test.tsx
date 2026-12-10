@@ -13,7 +13,7 @@ const keybindingModule = { ...await import('../../keybindings/useKeybinding.js')
 const exitModule = { ...await import('../../hooks/useExitOnCtrlCDWithKeybindings.js') }
 const terminalModule = { ...await import('../../hooks/useTerminalSize.js') }
 let choose: ((value: string) => Promise<void>) | undefined
-const revoke = mock(async (): Promise<'cleared' | 'changed'> => 'changed')
+const revoke = mock(async (): Promise<'cleared' | 'changed' | 'failed'> => 'changed')
 const clearCache = mock(async () => {})
 const authenticate = mock(async () => {})
 const reconnect = mock(async () => ({ client: { type: 'connected' } }))
@@ -58,6 +58,25 @@ test.each(['clear-auth', 'reauth'])('menu reports changed credentials and stops 
     await choose!(action)
     for (let i = 0; !frame.includes('credentials changed') && i < 50; i++) await Bun.sleep(10)
     expect(frame).toContain('credentials changed')
+    expect(clearCache).not.toHaveBeenCalled()
+    expect(authenticate).not.toHaveBeenCalled()
+    expect(setAppState).not.toHaveBeenCalled()
+    expect(complete).not.toHaveBeenCalled()
+  } finally { app.unmount() }
+}, 15000)
+
+test.each(['clear-auth', 'reauth'])('menu reports storage failure and stops %s', async action => {
+  revoke.mockImplementation(async () => 'failed')
+  const stdout = new PassThrough()
+  let frame = ''
+  stdout.on('data', chunk => { frame += chunk.toString() })
+  const app = render(<MCPRemoteServerMenu server={server} serverToolsCount={0} onViewTools={() => {}} onCancel={() => {}} onComplete={complete} />, { stdout, stderr: new PassThrough(), stdin: new PassThrough(), exitOnCtrlC: false, patchConsole: false })
+  try {
+    for (let i = 0; !choose && i < 50; i++) await Bun.sleep(5)
+    expect(choose).toBeDefined()
+    await choose!(action)
+    for (let i = 0; !frame.includes('Failed to clear MCP credentials') && i < 50; i++) await Bun.sleep(10)
+    expect(frame).toContain('Failed to clear MCP credentials')
     expect(clearCache).not.toHaveBeenCalled()
     expect(authenticate).not.toHaveBeenCalled()
     expect(setAppState).not.toHaveBeenCalled()

@@ -468,7 +468,7 @@ export async function revokeServerTokens(
   serverName: string,
   serverConfig: McpSSEServerConfig | McpHTTPServerConfig,
   { preserveStepUpState = false }: { preserveStepUpState?: boolean } = {},
-): Promise<'cleared' | 'changed'> {
+): Promise<'cleared' | 'changed' | 'failed'> {
   const storage = getSecureStorage()
   const existingData = storage.read()
   if (!existingData?.mcpOAuth) return 'cleared'
@@ -583,7 +583,7 @@ export async function revokeServerTokens(
 
   // Clear local tokens regardless of server-side revocation result, provided
   // they still match the snapshot this operation intended to revoke.
-  clearServerTokensFromLocalStorage(serverName, serverConfig)
+  if (!clearServerTokensFromLocalStorage(serverName, serverConfig)) return 'failed'
 
   // When re-authenticating, preserve step-up auth state (scope + discovery)
   // so the next performMCPOAuthFlow can use cached scope instead of
@@ -622,7 +622,7 @@ export async function revokeServerTokens(
         },
       },
     }
-    storage.update(updatedData)
+    if (!storage.update(updatedData).success) return 'failed'
     logMCPDebug(serverName, 'Preserved step-up auth state across revocation')
   }
   return 'cleared'
@@ -631,17 +631,18 @@ export async function revokeServerTokens(
 export function clearServerTokensFromLocalStorage(
   serverName: string,
   serverConfig: McpSSEServerConfig | McpHTTPServerConfig,
-): void {
+): boolean {
   const storage = getSecureStorage()
   const existingData = storage.read()
-  if (!existingData?.mcpOAuth) return
+  if (!existingData?.mcpOAuth) return true
 
   const serverKey = getServerKey(serverName, serverConfig)
   if (existingData.mcpOAuth[serverKey]) {
     delete existingData.mcpOAuth[serverKey]
-    storage.update(existingData)
+    if (!storage.update(existingData).success) return false
     logMCPDebug(serverName, 'Cleared stored tokens')
   }
+  return true
 }
 
 type WWWAuthenticateParams = {

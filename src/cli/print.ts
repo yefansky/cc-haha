@@ -3829,6 +3829,10 @@ function runHeadlessStreaming(
               sendControlResponseError(message, 'MCP credentials changed during clear auth')
               continue
             }
+            if (tokenResult === 'failed') {
+              sendControlResponseError(message, 'Failed to clear MCP credentials from storage')
+              continue
+            }
             if (isMcpServerDisabled(serverName)) {
               sendControlResponseSuccess(message, {})
               continue

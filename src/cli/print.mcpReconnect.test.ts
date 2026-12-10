@@ -30,7 +30,7 @@ let resolveReconnect: ((result: ReturnType<typeof reconnectResult>) => void) | u
 const cleanup = mock(async () => {})
 const clearServerCache = mock(async () => {})
 const revokeServerCache = mock(async () => {})
-const revokeServerTokens = mock(async (): Promise<'cleared' | 'changed'> => 'cleared')
+const revokeServerTokens = mock(async (): Promise<'cleared' | 'changed' | 'failed'> => 'cleared')
 let resolveOAuth: (() => void) | undefined
 const performMCPOAuthFlow = mock((_name: string, _config: unknown, onUrl: (url: string) => void) => {
   onUrl('http://127.0.0.1/fixture')
@@ -495,6 +495,17 @@ test('clear auth reports credentials changed instead of reconnecting', async () 
   try {
     input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'changed-credentials', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
     expect(await nextControlResponse(output)).toMatchObject({ response: { subtype: 'error', error: 'MCP credentials changed during clear auth' } })
+    expect(resolveReconnect).toBeUndefined()
+  } finally { input.done() }
+})
+
+test('clear auth reports storage failure instead of reconnecting', async () => {
+  revokeServerTokens.mockImplementationOnce(async () => 'failed')
+  const input = new Stream<string>()
+  const { output } = startHeadless(input, connectedClient())
+  try {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'failed-credentials', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
+    expect(await nextControlResponse(output)).toMatchObject({ response: { subtype: 'error', error: 'Failed to clear MCP credentials from storage' } })
     expect(resolveReconnect).toBeUndefined()
   } finally { input.done() }
 })
