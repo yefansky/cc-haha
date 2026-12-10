@@ -613,7 +613,8 @@ async function applySnapshot(
 
       // An absent or unsafe backup must not become a successful no-op even
       // when the destination is also absent or already appears unchanged.
-      await readBackupFileSafely(backupFileName)
+      const backupHandle = await openBackupFileSafely(backupFileName)
+      await backupHandle.close()
       // File should exist at a specific version. Restore only if it differs.
       if (await checkOriginFileChanged(filePath, backupFileName)) {
         if (
@@ -855,10 +856,10 @@ async function inspectSafeBackupDirectory(
   return entries
 }
 
-export async function readBackupFileSafely(
+async function openBackupFileSafely(
   backupFileName: string,
   sessionId?: string,
-): Promise<{ content: Buffer; mode: number }> {
+): Promise<FileHandle> {
   const directoryEntries = await inspectSafeBackupDirectory(sessionId)
   const backupPath = resolveBackupPath(backupFileName, sessionId)
   const pathStats = await lstat(backupPath)
@@ -878,10 +879,21 @@ export async function readBackupFileSafely(
       )
     }
     await assertSafeDirectoryEntriesUnchanged(directoryEntries)
-    return {
-      content: await fileHandle.readFile(),
-      mode: stats.mode,
-    }
+    return fileHandle
+  } catch (error) {
+    await fileHandle.close()
+    throw error
+  }
+}
+
+export async function readBackupFileSafely(
+  backupFileName: string,
+  sessionId?: string,
+): Promise<{ content: Buffer; mode: number }> {
+  const fileHandle = await openBackupFileSafely(backupFileName, sessionId)
+  try {
+    const stats = await fileHandle.stat()
+    return { content: await fileHandle.readFile(), mode: stats.mode }
   } finally {
     await fileHandle.close()
   }

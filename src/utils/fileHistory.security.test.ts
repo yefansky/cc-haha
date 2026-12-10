@@ -382,6 +382,33 @@ describe('file history rewind link safety', () => {
     expect(await Bun.file(missingPath).exists()).toBe(false)
   })
 
+  test('validates a large backup without loading the entire backup through readFile', async () => {
+    const targetMessageId = randomUUID() as UUID
+    const trackedPath = join(getOriginalCwd(), 'large.txt')
+    const before = Buffer.alloc(3 * 1024 * 1024, 0x61)
+    await writeFile(trackedPath, before)
+    const { updateState } = createHistoryState(targetMessageId)
+    await fileHistoryTrackEdit(updateState, trackedPath, targetMessageId)
+    await writeFile(trackedPath, 'after')
+    const probe = await open(trackedPath, 'r')
+    const fileHandlePrototype = Object.getPrototypeOf(probe) as { readFile: (...args: unknown[]) => Promise<unknown> }
+    await probe.close()
+    const originalReadFile = fileHandlePrototype.readFile
+    let fullReads = 0
+    fileHandlePrototype.readFile = async function (...args: unknown[]) {
+      fullReads++
+      return Reflect.apply(originalReadFile, this, args) as Promise<unknown>
+    }
+    try {
+      const result = await fileHistoryRewind(updateState, targetMessageId)
+      expect(result.failedFiles).toEqual([])
+      expect(fullReads).toBe(0)
+    } finally {
+      fileHandlePrototype.readFile = originalReadFile
+    }
+    expect(await readFile(trackedPath)).toEqual(before)
+  })
+
   test('preserves explicitly tracked absolute paths outside the project', async () => {
     const targetMessageId = randomUUID() as UUID
     const trackedPath = join(testRoot!, 'explicit-external.txt')
