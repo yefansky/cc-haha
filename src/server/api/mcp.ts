@@ -6,6 +6,7 @@ import {
 import {
   clearServerCache,
   revokeServerCache,
+  areMcpConfigsEqual,
   connectToServer,
   reconnectMcpServerImpl,
 } from '../../services/mcp/client.js'
@@ -619,6 +620,12 @@ async function updateServer(name: string, body: Record<string, unknown>): Promis
   const updated = getMcpConfigByName(name)
   if (!updated) {
     throw ApiError.internal(`Updated MCP server "${name}" could not be reloaded`)
+  }
+
+  const projectMoved = (existing.scope === 'local' || existing.scope === 'project') &&
+    normalizePathForConfigKey(previousLookupCwd) !== normalizePathForConfigKey(targetCwd)
+  if (existing.scope !== updated.scope || projectMoved || !areMcpConfigsEqual(existing, updated)) {
+    await revokeServerCache(name, existing).catch(() => {})
   }
 
   return Response.json({ server: serializeServerSnapshot(name, updated) })

@@ -883,6 +883,31 @@ describe('MCP API', () => {
     } finally { revoke.mockRestore() }
   })
 
+  it('revokes the old host configuration after a successful server replacement', async () => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'replace-revoke', scope: 'local', config: { type: 'stdio', command: 'npx', args: ['old-fixture'], env: {} } })
+    await handleMcpApi(create.req, create.url, create.segments)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const update = makeRequest('PUT', '/api/mcp/replace-revoke', { cwd: projectRoot, scope: 'local', config: { type: 'stdio', command: 'npx', args: ['new-fixture'], env: {} } })
+      const response = await handleMcpApi(update.req, update.url, update.segments)
+      expect(response.status).toBe(200)
+      expect(revoke).toHaveBeenCalledWith('replace-revoke', expect.objectContaining({ args: ['old-fixture'] }))
+    } finally { revoke.mockRestore() }
+  })
+
+  it('does not revoke an unchanged server configuration', async () => {
+    const config = { type: 'stdio', command: 'npx', args: ['same-fixture'], env: {} }
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'same-config', scope: 'local', config })
+    await handleMcpApi(create.req, create.url, create.segments)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const update = makeRequest('PUT', '/api/mcp/same-config', { cwd: projectRoot, scope: 'local', config })
+      const response = await handleMcpApi(update.req, update.url, update.segments)
+      expect(response.status).toBe(200)
+      expect(revoke).not.toHaveBeenCalled()
+    } finally { revoke.mockRestore() }
+  })
+
   it('does not sync a project-specific toggle into a session from another project', async () => {
     const otherProject = path.join(tmpDir, 'other-project')
     await fs.mkdir(otherProject, { recursive: true })
