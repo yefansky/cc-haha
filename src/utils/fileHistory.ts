@@ -2,6 +2,7 @@ import { createHash, randomUUID, type UUID } from 'crypto'
 import { diffLines } from 'diff'
 import { constants as fsConstants, type Stats } from 'fs'
 import {
+  copyFile,
   type FileHandle,
   link,
   lstat,
@@ -103,8 +104,8 @@ export async function fileHistoryTrackEdit(
   const trackingPath = maybeShortenFilePath(filePath)
 
   // Phase 1: check if backup is needed. Speculative writes would overwrite
-  // an existing snapshot baseline on every repeat call — a second
-  // trackEdit after an edit must not replace the original snapshot.
+  // the deterministic {hash}@v1 backup on every repeat call — a second
+  // trackEdit after an edit would corrupt v1 with post-edit content.
   let captured: FileHistoryState | undefined
   updateFileHistoryState(state => {
     captured = state
@@ -126,18 +127,8 @@ export async function fileHistoryTrackEdit(
   // Phase 2: async backup.
   let backup: FileHistoryBackup
   try {
-    backup = await createBackup(filePath, 1, true)
+    backup = await createBackup(filePath, 1)
   } catch (error) {
-    // A concurrent registration may have committed the original first.
-    // Reuse its state; never replace its already-published bytes.
-    if (getErrnoCode(error) === 'EEXIST') {
-      let alreadyTracked = false
-      updateFileHistoryState(state => {
-        alreadyTracked = Boolean(state.snapshots.at(-1)?.trackedFileBackups[trackingPath])
-        return state
-      })
-      if (alreadyTracked) return
-    }
     logError(error)
     logEvent('tengu_file_history_track_edit_failed', {})
     onBackupError?.(error)
@@ -375,9 +366,9 @@ export async function fileHistoryRewind(
     updater: (prev: FileHistoryState) => FileHistoryState,
   ) => void,
   messageId: UUID,
-): Promise<{ filesChanged: string[]; failedFiles: string[] }> {
+): Promise<void> {
   if (!fileHistoryEnabled()) {
-    return { filesChanged: [], failedFiles: [] }
+    return
   }
 
   // Rewind is a pure filesystem side-effect and does not mutate
@@ -387,7 +378,7 @@ export async function fileHistoryRewind(
     captured = state
     return state
   })
-  if (!captured) throw new Error('File history state is unavailable')
+  if (!captured) return
 
   const targetSnapshot = captured.snapshots.findLast(
     snapshot => snapshot.messageId === messageId,
@@ -405,21 +396,13 @@ export async function fileHistoryRewind(
     logForDebugging(
       `FileHistory: [Rewind] Rewinding to snapshot for ${messageId}`,
     )
-    const result = await applySnapshot(captured, targetSnapshot)
+    const filesChanged = await applySnapshot(captured, targetSnapshot)
 
-    if (result.failedFiles.length === 0) {
-      logForDebugging(`FileHistory: [Rewind] Finished rewinding to ${messageId}`)
-      logEvent('tengu_file_history_rewind_success', {
-        trackedFilesCount: captured.trackedFiles.size,
-        filesChangedCount: result.filesChanged.length,
-      })
-    } else {
-      logEvent('tengu_file_history_rewind_failed', {
-        trackedFilesCount: captured.trackedFiles.size,
-        snapshotFound: true,
-      })
-    }
-    return result
+    logForDebugging(`FileHistory: [Rewind] Finished rewinding to ${messageId}`)
+    logEvent('tengu_file_history_rewind_success', {
+      trackedFilesCount: captured.trackedFiles.size,
+      filesChangedCount: filesChanged.length,
+    })
   } catch (error) {
     logError(error)
     logEvent('tengu_file_history_rewind_failed', {
@@ -583,9 +566,8 @@ export async function fileHistoryHasAnyChanges(
 async function applySnapshot(
   state: FileHistoryState,
   targetSnapshot: FileHistorySnapshot,
-): Promise<{ filesChanged: string[]; failedFiles: string[] }> {
+): Promise<string[]> {
   const filesChanged: string[] = []
-  const failedFiles: string[] = []
   for (const trackingPath of state.trackedFiles) {
     try {
       const filePath = maybeExpandFilePath(trackingPath)
@@ -603,7 +585,6 @@ async function applySnapshot(
         logEvent('tengu_file_history_rewind_restore_file_failed', {
           dryRun: false,
         })
-        failedFiles.push(filePath)
         continue
       }
 
@@ -621,10 +602,6 @@ async function applySnapshot(
         continue
       }
 
-      // An absent or unsafe backup must not become a successful no-op even
-      // when the destination is also absent or already appears unchanged.
-      const backupHandle = await openBackupFileSafely(backupFileName)
-      await backupHandle.close()
       // File should exist at a specific version. Restore only if it differs.
       if (await checkOriginFileChanged(filePath, backupFileName)) {
         if (
@@ -638,19 +615,16 @@ async function applySnapshot(
             `FileHistory: [Rewind] Restored ${filePath} from ${backupFileName}`,
           )
           filesChanged.push(filePath)
-        } else {
-          failedFiles.push(filePath)
         }
       }
     } catch (error) {
-      failedFiles.push(maybeExpandFilePath(trackingPath))
       logError(error)
       logEvent('tengu_file_history_rewind_restore_file_failed', {
         dryRun: false,
       })
     }
   }
-  return { filesChanged, failedFiles }
+  return filesChanged
 }
 
 /**
@@ -866,10 +840,10 @@ async function inspectSafeBackupDirectory(
   return entries
 }
 
-async function openBackupFileSafely(
+export async function readBackupFileSafely(
   backupFileName: string,
   sessionId?: string,
-): Promise<FileHandle> {
+): Promise<{ content: Buffer; mode: number }> {
   const directoryEntries = await inspectSafeBackupDirectory(sessionId)
   const backupPath = resolveBackupPath(backupFileName, sessionId)
   const pathStats = await lstat(backupPath)
@@ -889,117 +863,12 @@ async function openBackupFileSafely(
       )
     }
     await assertSafeDirectoryEntriesUnchanged(directoryEntries)
-    return fileHandle
-  } catch (error) {
-    await fileHandle.close()
-    throw error
-  }
-}
-
-export async function readBackupFileSafely(
-  backupFileName: string,
-  sessionId?: string,
-): Promise<{ content: Buffer; mode: number }> {
-  const fileHandle = await openBackupFileSafely(backupFileName, sessionId)
-  try {
-    const stats = await fileHandle.stat()
-    return { content: await fileHandle.readFile(), mode: stats.mode }
-  } finally {
-    await fileHandle.close()
-  }
-}
-
-async function backupsMatchSafely(
-  backupFileName: string,
-  sourceSession: string,
-  destinationSession: string,
-): Promise<boolean> {
-  const source = await openBackupFileSafely(backupFileName, sourceSession)
-  try {
-    const destination = await openBackupFileSafely(backupFileName, destinationSession)
-    try {
-      const [sourceBefore, destBefore] = await Promise.all([source.stat(), destination.stat()])
-      if (sourceBefore.size !== destBefore.size || (sourceBefore.mode & 0o7777) !== (destBefore.mode & 0o7777)) return false
-      const sourceBuffer = Buffer.allocUnsafe(64 * 1024)
-      const destBuffer = Buffer.allocUnsafe(64 * 1024)
-      const readChunk = async (handle: FileHandle, buffer: Buffer, length: number, position: number) => {
-        let offset = 0
-        while (offset < length) {
-          const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset)
-          if (bytesRead === 0) return false
-          offset += bytesRead
-        }
-        return true
-      }
-      for (let position = 0; position < sourceBefore.size; position += sourceBuffer.length) {
-        const length = Math.min(sourceBuffer.length, sourceBefore.size - position)
-        if (!await readChunk(source, sourceBuffer, length, position) || !await readChunk(destination, destBuffer, length, position)) return false
-        if (!sourceBuffer.subarray(0, length).equals(destBuffer.subarray(0, length))) return false
-      }
-      const [sourceAfter, destAfter] = await Promise.all([source.stat(), destination.stat()])
-      const unchanged = (before: Stats, after: Stats) => sameFileIdentity(before, after) && before.size === after.size && before.mode === after.mode && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs
-      return unchanged(sourceBefore, sourceAfter) && unchanged(destBefore, destAfter)
-    } finally {
-      await destination.close()
+    return {
+      content: await fileHandle.readFile(),
+      mode: stats.mode,
     }
   } finally {
-    await source.close()
-  }
-}
-
-async function copyResumeBackupSafely(
-  backupFileName: string,
-  sourceSession: string,
-  destinationSession: string,
-): Promise<void> {
-  const source = await openBackupFileSafely(backupFileName, sourceSession)
-  try {
-    const sourceBefore = await source.stat()
-    const directoryEntries = await inspectSafeBackupDirectory(destinationSession)
-    const destinationPath = resolveBackupPath(backupFileName, destinationSession)
-    const temporaryPath = `${destinationPath}.${randomUUID()}.tmp`
-    let temporaryIdentity: Stats | undefined
-    let temporary: FileHandle | undefined
-    let published = false
-    try {
-      temporary = await open(temporaryPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (process.platform === 'win32' ? 0 : O_NOFOLLOW), sourceBefore.mode)
-      temporaryIdentity = await temporary.stat()
-      await copyBetweenFileHandles(source, temporary)
-      await temporary.chmod(sourceBefore.mode)
-      await temporary.sync()
-      const sourceAfter = await source.stat()
-      if (!sameFileIdentity(sourceBefore, sourceAfter) || sourceBefore.size !== sourceAfter.size || sourceBefore.mode !== sourceAfter.mode || sourceBefore.mtimeMs !== sourceAfter.mtimeMs || sourceBefore.ctimeMs !== sourceAfter.ctimeMs || sourceAfter.nlink !== 1) {
-        throw new Error('FileHistory: Source backup changed during copy')
-      }
-      await temporary.close()
-      temporary = undefined
-      await assertSafeDirectoryEntriesUnchanged(directoryEntries)
-      const tempStats = await lstat(temporaryPath)
-      assertSafeRegularFile(tempStats, temporaryPath, 'snapshot')
-      if (!sameFileIdentity(temporaryIdentity, tempStats)) throw new Error('FileHistory: Temporary backup changed during copy')
-      // Publish only a complete copy and never replace an existing destination.
-      await link(temporaryPath, destinationPath)
-      published = true
-    } finally {
-      await temporary?.close().catch(() => {})
-      const directoryUnchanged = await areSafeDirectoryEntriesUnchanged(directoryEntries)
-      if (temporaryIdentity && directoryUnchanged) {
-        try {
-          const current = await lstat(temporaryPath)
-          if (!sameFileIdentity(temporaryIdentity, current)) throw new Error('FileHistory: Temporary backup identity changed')
-          await unlink(temporaryPath)
-        } catch (error) {
-          if (!isENOENT(error)) {
-            if (published) throw error
-            logError(error)
-          }
-        }
-      } else if (published) {
-        throw new Error('FileHistory: Backup directory changed during publication')
-      }
-    }
-  } finally {
-    await source.close()
+    await fileHandle.close()
   }
 }
 
@@ -1036,14 +905,12 @@ async function areSafeDirectoryEntriesUnchanged(
 async function createBackup(
   filePath: string | null,
   version: number,
-  exclusive = false,
 ): Promise<FileHistoryBackup> {
   if (filePath === null) {
     return { backupFileName: null, version, backupTime: new Date() }
   }
 
-  const baseName = getBackupFileName(filePath, version)
-  const backupFileName = exclusive ? `${baseName}-${randomUUID()}` : baseName
+  const backupFileName = getBackupFileName(filePath, version)
   const backupPath = resolveBackupPath(backupFileName)
 
   let pathStats: Stats
@@ -1104,12 +971,7 @@ async function createBackup(
     await assertSafeDirectoryEntriesUnchanged(backupDirectoryEntries)
     const temporaryStats = await lstat(temporaryPath)
     assertSafeRegularFile(temporaryStats, temporaryPath, 'snapshot')
-    if (exclusive) {
-      await link(temporaryPath, backupPath)
-      await unlink(temporaryPath)
-    } else {
-      await rename(temporaryPath, backupPath)
-    }
+    await rename(temporaryPath, backupPath)
     temporaryPath = undefined
 
     logEvent('tengu_file_history_backup_file_created', {
@@ -1481,17 +1343,14 @@ export function fileHistoryRestoreStateFromLog(
 /**
  * Copy file history snapshots for a given log option.
  */
-export async function copyFileHistoryForResume(
-  log: LogOption,
-  options?: { recordSnapshot?: typeof recordFileHistorySnapshot },
-): Promise<{ failedSnapshots: number }> {
+export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
   if (!fileHistoryEnabled()) {
-    return { failedSnapshots: 0 }
+    return
   }
 
   const fileHistorySnapshots = log.fileHistorySnapshots
   if (!fileHistorySnapshots || log.messages.length === 0) {
-    return { failedSnapshots: 0 }
+    return
   }
   const lastMessage = log.messages[log.messages.length - 1]
   const previousSessionId = lastMessage?.sessionId
@@ -1501,7 +1360,7 @@ export async function copyFileHistoryForResume(
         `FileHistory: Failed to copy backups on restore (no previous session id)`,
       ),
     )
-    return { failedSnapshots: fileHistorySnapshots.length }
+    return
   }
 
   const sessionId = getSessionId()
@@ -1509,7 +1368,7 @@ export async function copyFileHistoryForResume(
     logForDebugging(
       `FileHistory: No need to copy file history for resuming with same session id: ${sessionId}`,
     )
-    return { failedSnapshots: 0 }
+    return
   }
 
   try {
@@ -1523,10 +1382,9 @@ export async function copyFileHistoryForResume(
     await mkdir(newBackupDir, { recursive: true })
 
     // Migrate all backup files from the previous session to current session.
-    // Shared names must share the in-flight copy, not observe an incomplete file.
+    // Process all snapshots in parallel; within each snapshot, links also run in parallel.
     let failedSnapshots = 0
-    const copies = new Map<string, Promise<void>>()
-    const snapshotResults = await Promise.allSettled(
+    await Promise.allSettled(
       fileHistorySnapshots.map(async snapshot => {
         const backupEntries = Object.values(snapshot.trackedFileBackups).filter(
           (backup): backup is typeof backup & { backupFileName: string } =>
@@ -1534,38 +1392,50 @@ export async function copyFileHistoryForResume(
         )
 
         const results = await Promise.allSettled(
-          backupEntries.map(({ backupFileName }) => {
-            const existingCopy = copies.get(backupFileName)
-            if (existingCopy) return existingCopy
-            const copy = (async () => {
-              try {
-                await copyResumeBackupSafely(backupFileName, previousSessionId, sessionId)
-              } catch (e: unknown) {
-                const code = getErrnoCode(e)
-                if (code === 'EEXIST') {
-                  if (!await backupsMatchSafely(backupFileName, previousSessionId, sessionId)) {
-                    throw new Error('FileHistory: Existing resume backup does not match source')
-                  }
-                  return
-                }
-                if (code === 'ENOENT') {
-                  logError(
-                    new Error(
-                      `FileHistory: Failed to copy backup ${backupFileName} on restore (backup file does not exist in ${previousSessionId})`,
-                    ),
-                  )
-                  throw e
-                }
-                logError(new Error('FileHistory: Error copying backup from previous session'))
+          backupEntries.map(async ({ backupFileName }) => {
+            const oldBackupPath = resolveBackupPath(
+              backupFileName,
+              previousSessionId,
+            )
+            const newBackupPath = join(newBackupDir, backupFileName)
+
+            try {
+              await link(oldBackupPath, newBackupPath)
+            } catch (e: unknown) {
+              const code = getErrnoCode(e)
+              if (code === 'EEXIST') {
+                // Already migrated, skip
+                return
+              }
+              if (code === 'ENOENT') {
+                logError(
+                  new Error(
+                    `FileHistory: Failed to copy backup ${backupFileName} on restore (backup file does not exist in ${previousSessionId})`,
+                  ),
+                )
                 throw e
               }
-
-              logForDebugging(
-                `FileHistory: Copied backup ${backupFileName} from session ${previousSessionId} to ${sessionId}`,
+              logError(
+                new Error(
+                  `FileHistory: Error hard linking backup file from previous session`,
+                ),
               )
-            })()
-            copies.set(backupFileName, copy)
-            return copy
+              // Fallback to copy if hard link fails
+              try {
+                await copyFile(oldBackupPath, newBackupPath)
+              } catch (copyErr) {
+                logError(
+                  new Error(
+                    `FileHistory: Error copying over backup from previous session`,
+                  ),
+                )
+                throw copyErr
+              }
+            }
+
+            logForDebugging(
+              `FileHistory: Copied backup ${backupFileName} from session ${previousSessionId} to ${sessionId}`,
+            )
           }),
         )
 
@@ -1573,12 +1443,11 @@ export async function copyFileHistoryForResume(
 
         // Record the snapshot only if we have successfully migrated the backup files
         if (!copyFailed) {
-          await (options?.recordSnapshot ?? recordFileHistorySnapshot)(
+          void recordFileHistorySnapshot(
             snapshot.messageId,
             snapshot,
             false, // isSnapshotUpdate
           ).catch(_ => {
-            failedSnapshots++
             logError(
               new Error(`FileHistory: Failed to record copy backup snapshot`),
             )
@@ -1589,18 +1458,14 @@ export async function copyFileHistoryForResume(
       }),
     )
 
-    failedSnapshots += snapshotResults.filter(result => result.status === 'rejected').length
-
     if (failedSnapshots > 0) {
       logEvent('tengu_file_history_resume_copy_failed', {
         numSnapshots: fileHistorySnapshots.length,
         failedSnapshots,
       })
     }
-    return { failedSnapshots }
   } catch (error) {
     logError(error)
-    return { failedSnapshots: fileHistorySnapshots.length }
   }
 }
 

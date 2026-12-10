@@ -1,4 +1,3 @@
-import { captureBackgroundCheckpoint } from '../../utils/backgroundCheckpoint.js';
 import { feature } from 'bun:bundle';
 import * as React from 'react';
 import { buildTool, type ToolDef, toolMatchesName } from 'src/Tool.js';
@@ -617,7 +616,7 @@ export const AgentTool = buildTool({
     const runAgentParams: Parameters<typeof runAgent>[0] = {
       agentDefinition: { ...selectedAgent, model: 'inherit', effort: effort ?? appState.effortValue },
       promptMessages,
-      toolUseContext: shouldRunAsync ? { ...toolUseContext, backgroundCheckpoint: captureBackgroundCheckpoint(toolUseContext) } : toolUseContext,
+      toolUseContext,
       canUseTool,
       isAsync: shouldRunAsync,
       querySource: toolUseContext.options.querySource ?? getQuerySourceForAgent(selectedAgent.agentType, isBuiltInAgent(selectedAgent)),

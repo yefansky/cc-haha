@@ -241,7 +241,7 @@ export const FileWriteTool = buildTool({
   },
   async call(
     { file_path, content },
-    { readFileState, updateFileHistoryState, backgroundCheckpoint, dynamicSkillDirTriggers },
+    { readFileState, updateFileHistoryState, dynamicSkillDirTriggers },
     _,
     parentMessage,
   ) {
@@ -278,9 +278,8 @@ export const FileWriteTool = buildTool({
       await fileHistoryTrackEdit(
         updateFileHistoryState,
         fullFilePath,
-        backgroundCheckpoint?.messageId ?? parentMessage.uuid,
+        parentMessage.uuid,
       )
-      backgroundCheckpoint?.assertTracked(fullFilePath)
     }
 
     // Load current state and confirm no changes since last read.

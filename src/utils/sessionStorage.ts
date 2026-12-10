@@ -2286,7 +2286,7 @@ export function checkResumeConsistency(chain: Message[]): void {
 /**
  * Builds a filie history snapshot chain from the conversation
  */
-export function buildFileHistorySnapshotChain(
+function buildFileHistorySnapshotChain(
   fileHistorySnapshots: Map<UUID, FileHistorySnapshotMessage>,
   conversation: TranscriptMessage[],
 ): FileHistorySnapshot[] {

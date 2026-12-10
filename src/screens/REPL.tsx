@@ -4908,15 +4908,12 @@ export function REPL({
           // inputValue is REPL state; typed text survives the round-trip.
           <MessageActionsBar cursor={cursor} />}
                 {focusedInputDialog === 'message-selector' && <MessageSelector messages={messages} preselectedMessage={messageSelectorPreselect} onPreRestore={onCancel} onRestoreCode={async (message: UserMessage) => {
-            const result = await fileHistoryRewind((updater: (prev: FileHistoryState) => FileHistoryState) => {
+            await fileHistoryRewind((updater: (prev: FileHistoryState) => FileHistoryState) => {
               setAppState(prev => ({
                 ...prev,
                 fileHistory: updater(prev.fileHistory)
               }));
             }, message.uuid);
-            if (result.failedFiles.length > 0) {
-              throw new Error(`Failed to rewind ${result.failedFiles.length} file(s); other files may have been restored.`);
-            }
           }} onSummarize={async (message: UserMessage, feedback?: string, direction: PartialCompactDirection = 'from') => {
             // Project snipped messages so the compact model
             // doesn't summarize content that was intentionally removed.

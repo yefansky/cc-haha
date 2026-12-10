@@ -39,7 +39,6 @@ import { copyPlanForResume } from './plans.js'
 import { processSessionStartHooks } from './sessionStart.js'
 import {
   buildConversationChain,
-  buildFileHistorySnapshotChain,
   checkResumeConsistency,
   getLastSessionLog,
   getSessionIdFromLog,
@@ -540,9 +539,8 @@ export function restoreSkillStateFromMessages(messages: Message[]): void {
 export async function loadMessagesFromJsonlPath(path: string): Promise<{
   messages: SerializedMessage[]
   sessionId: UUID | undefined
-  fileHistorySnapshots: FileHistorySnapshot[]
 }> {
-  const { messages: byUuid, leafUuids, fileHistorySnapshots } = await loadTranscriptFile(path)
+  const { messages: byUuid, leafUuids } = await loadTranscriptFile(path)
   let tip: (typeof byUuid extends Map<UUID, infer T> ? T : never) | null = null
   let tipTs = 0
   for (const m of byUuid.values()) {
@@ -553,7 +551,7 @@ export async function loadMessagesFromJsonlPath(path: string): Promise<{
       tip = m
     }
   }
-  if (!tip) return { messages: [], sessionId: undefined, fileHistorySnapshots: [] }
+  if (!tip) return { messages: [], sessionId: undefined }
   const chain = buildConversationChain(byUuid, tip)
   return {
     messages: removeExtraFields(chain),
@@ -561,7 +559,6 @@ export async function loadMessagesFromJsonlPath(path: string): Promise<{
     // transcript, so the root retains the source session's ID. Matches
     // loadFullLog's mostRecentLeaf.sessionId.
     sessionId: tip.sessionId as UUID | undefined,
-    fileHistorySnapshots: buildFileHistorySnapshotChain(fileHistorySnapshots, chain),
   }
 }
 
@@ -582,7 +579,6 @@ export async function loadMessagesFromJsonlPath(path: string): Promise<{
 export async function loadConversationForResume(
   source: string | LogOption | undefined,
   sourceJsonlFile: string | undefined,
-  fileHistoryCopyMode: 'legacy' | 'skip' | 'require' = 'legacy',
 ): Promise<{
   messages: Message[]
   turnInterruptionState: TurnInterruptionState
@@ -610,7 +606,6 @@ export async function loadConversationForResume(
     let log: LogOption | null = null
     let messages: Message[] | null = null
     let sessionId: UUID | undefined
-    let pathSnapshots: FileHistorySnapshot[] | undefined
 
     if (source === undefined) {
       // --continue: most recent session, skipping live --bg/daemon sessions
@@ -645,26 +640,6 @@ export async function loadConversationForResume(
       const loaded = await loadMessagesFromJsonlPath(sourceJsonlFile)
       messages = loaded.messages
       sessionId = loaded.sessionId
-      pathSnapshots = loaded.fileHistorySnapshots
-      if (fileHistoryCopyMode === 'require' && pathSnapshots.length > 0) {
-        if (!sessionId) throw new Error('Cannot safely copy file checkpoints without a source session ID.')
-        const now = new Date()
-        const pathLog: LogOption = {
-          date: now.toISOString(),
-          messages: loaded.messages,
-          fullPath: sourceJsonlFile,
-          value: 0,
-          created: now,
-          modified: now,
-          firstPrompt: '',
-          messageCount: loaded.messages.length,
-          isSidechain: false,
-          sessionId,
-          fileHistorySnapshots: pathSnapshots,
-        }
-        const copyResult = await copyFileHistoryForResume(pathLog)
-        if (copyResult.failedSnapshots > 0) throw new Error('Could not safely copy file checkpoints for the new session. No files were restored.')
-      }
     } else if (typeof source === 'string') {
       // Load specific session by ID
       log = await getLastSessionLog(source as UUID)
@@ -694,16 +669,8 @@ export async function loadConversationForResume(
         await copyPlanForResume(log, asSessionId(sessionId))
       }
 
-      // A fork needs its own backups before any rewind can use them. Normal
-      // CLI resume keeps the original session and must not copy to a transient ID.
-      if (fileHistoryCopyMode === 'require') {
-        const copyResult = await copyFileHistoryForResume(log)
-        if (copyResult.failedSnapshots > 0) {
-          throw new Error('Could not safely copy file checkpoints for the new session. No files were restored.')
-        }
-      } else if (fileHistoryCopyMode === 'legacy') {
-        void copyFileHistoryForResume(log)
-      }
+      // Copy file history for resume
+      void copyFileHistoryForResume(log)
 
       messages = recoverMalformedMessageBlocks(log.messages)
       checkResumeConsistency(messages)
@@ -729,7 +696,7 @@ export async function loadConversationForResume(
     return {
       messages,
       turnInterruptionState: deserialized.turnInterruptionState,
-      fileHistorySnapshots: log?.fileHistorySnapshots ?? pathSnapshots,
+      fileHistorySnapshots: log?.fileHistorySnapshots,
       attributionSnapshots: log?.attributionSnapshots,
       contentReplacements: log?.contentReplacements,
       contextCollapseCommits: log?.contextCollapseCommits,
@@ -747,7 +714,7 @@ export async function loadConversationForResume(
       prUrl: log?.prUrl,
       prRepository: log?.prRepository,
       // Include full path for cross-directory resume
-      fullPath: log?.fullPath ?? sourceJsonlFile,
+      fullPath: log?.fullPath,
     }
   } catch (error) {
     logError(error as Error)

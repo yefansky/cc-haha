@@ -240,7 +240,6 @@ export type ToolUseContext = {
   onCompactProgress?: (event: CompactProgressEvent) => void
   setSDKStatus?: (status: SDKStatus, detail?: SDKStatusDetail) => void
   openMessageSelector?: () => void
-  backgroundCheckpoint?: import('./utils/backgroundCheckpoint.js').BackgroundCheckpoint
   updateFileHistoryState: (
     updater: (prev: FileHistoryState) => FileHistoryState,
   ) => void
