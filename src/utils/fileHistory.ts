@@ -127,8 +127,18 @@ export async function fileHistoryTrackEdit(
   // Phase 2: async backup.
   let backup: FileHistoryBackup
   try {
-    backup = await createBackup(filePath, 1)
+    backup = await createBackup(filePath, 1, true)
   } catch (error) {
+    // A concurrent registration may have committed the original first.
+    // Reuse its state; never replace its already-published bytes.
+    if (getErrnoCode(error) === 'EEXIST') {
+      let alreadyTracked = false
+      updateFileHistoryState(state => {
+        alreadyTracked = Boolean(state.snapshots.at(-1)?.trackedFileBackups[trackingPath])
+        return state
+      })
+      if (alreadyTracked) return
+    }
     logError(error)
     logEvent('tengu_file_history_track_edit_failed', {})
     onBackupError?.(error)
@@ -905,6 +915,7 @@ async function areSafeDirectoryEntriesUnchanged(
 async function createBackup(
   filePath: string | null,
   version: number,
+  exclusive = false,
 ): Promise<FileHistoryBackup> {
   if (filePath === null) {
     return { backupFileName: null, version, backupTime: new Date() }
@@ -971,7 +982,12 @@ async function createBackup(
     await assertSafeDirectoryEntriesUnchanged(backupDirectoryEntries)
     const temporaryStats = await lstat(temporaryPath)
     assertSafeRegularFile(temporaryStats, temporaryPath, 'snapshot')
-    await rename(temporaryPath, backupPath)
+    if (exclusive) {
+      await link(temporaryPath, backupPath)
+      await unlink(temporaryPath)
+    } else {
+      await rename(temporaryPath, backupPath)
+    }
     temporaryPath = undefined
 
     logEvent('tengu_file_history_backup_file_created', {
