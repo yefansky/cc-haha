@@ -1097,6 +1097,7 @@ export const kr: Record<TranslationKey, string> = {
   'settings.providers.authStrategyDualDummy': '두 변수 모두에 더미 값 쓰기',
   'settings.providers.authStrategyDualDummyDesc': '자리 표시자 인증 값만 필요한 로컬 vLLM 호환 서비스용.',
   'settings.providers.modelTransportToolSearch': 'Anthropic 모델의 Tool Search 사용',
+  'settings.providers.modelTransportToolSearchBetaDisabled': '실험적 beta 기능이 비활성화되어 Tool Search를 사용할 수 없습니다.',
   'settings.providers.modelTransportToolSearchDesc': '이 제공업체의 Anthropic 모델에만 적용됩니다. 제공업체 지원이 필요하며 기본값은 꺼짐입니다.',
   'settings.providers.toolSearchEnabled': 'Tool Search 사용',
   'settings.providers.toolSearchDesc': 'MCP와 지연 도구를 필요할 때 로드해 초기 도구 schema 토큰을 줄입니다. 약한 모델이나 tool_reference를 거부하는 공급자에서는 끌 수 있습니다.',

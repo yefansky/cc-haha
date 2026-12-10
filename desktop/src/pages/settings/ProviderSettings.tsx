@@ -1683,9 +1683,9 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
 
         {apiFormat !== 'anthropic' && (provider?.modelCatalog ?? []).some(model => model.transport?.apiFormat === 'anthropic') && (
           <label className="relative flex items-start gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] px-3 py-3">
-            <input type="checkbox" aria-label={t('settings.providers.modelTransportToolSearch')} checked={modelTransportToolSearchEnabled && toolSearchEnabled} onChange={(e) => { setModelTransportToolSearchEnabled(e.target.checked); if (e.target.checked) setToolSearchEnabled(true) }} className={SETTINGS_CHECKBOX_INPUT_CLASS} />
-            <SettingsCheckboxMark checked={modelTransportToolSearchEnabled && toolSearchEnabled} />
-            <div><div className="text-sm font-medium">{t('settings.providers.modelTransportToolSearch')}</div><div className="mt-1 text-xs">{t('settings.providers.modelTransportToolSearchDesc')}</div></div>
+            <input type="checkbox" aria-label={t('settings.providers.modelTransportToolSearch')} checked={modelTransportToolSearchEnabled && toolSearchEnabled && !disableExperimentalBetas} disabled={disableExperimentalBetas} onChange={(e) => { setModelTransportToolSearchEnabled(e.target.checked); if (e.target.checked) setToolSearchEnabled(true) }} className={SETTINGS_CHECKBOX_INPUT_CLASS} />
+            <SettingsCheckboxMark checked={modelTransportToolSearchEnabled && toolSearchEnabled && !disableExperimentalBetas} disabled={disableExperimentalBetas} />
+            <div><div className="text-sm font-medium">{t('settings.providers.modelTransportToolSearch')}</div><div className="mt-1 text-xs">{t(disableExperimentalBetas ? 'settings.providers.modelTransportToolSearchBetaDisabled' : 'settings.providers.modelTransportToolSearchDesc')}</div></div>
           </label>
         )}
 

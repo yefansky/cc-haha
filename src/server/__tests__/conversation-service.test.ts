@@ -418,12 +418,20 @@ describe('ConversationService', () => {
       'utf-8',
     )
 
-    const service = new ConversationService() as any
-    const env = (await service.buildChildEnv('D:\\workspace\\code\\myself_code\\cc-haha')) as Record<string, string>
+    const previousAllowlist = process.env.CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST
+    process.env.CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST = '["previous-provider-model"]'
+    try {
+      const service = new ConversationService() as any
+      const env = (await service.buildChildEnv('D:\\workspace\\code\\myself_code\\cc-haha')) as Record<string, string>
 
-    expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
-    expect(env.ANTHROPIC_BASE_URL).toBeUndefined()
-    expect(env.ANTHROPIC_MODEL).toBeUndefined()
+      expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
+      expect(env.ANTHROPIC_BASE_URL).toBeUndefined()
+      expect(env.ANTHROPIC_MODEL).toBeUndefined()
+      expect(env.CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST).toBeUndefined()
+    } finally {
+      if (previousAllowlist === undefined) delete process.env.CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST
+      else process.env.CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST = previousAllowlist
+    }
   })
 
   test('buildChildEnv injects General network timeout and manual proxy for CLI requests', async () => {

@@ -1097,6 +1097,7 @@ export const jp: Record<TranslationKey, string> = {
   'settings.providers.authStrategyDualDummy': '両方の変数にダミー値を書き込む',
   'settings.providers.authStrategyDualDummyDesc': 'プレースホルダーの認証値のみが必要な、ローカルの vLLM 互換サービス向け。',
   'settings.providers.modelTransportToolSearch': 'Anthropic モデルで Tool Search を有効化',
+  'settings.providers.modelTransportToolSearchBetaDisabled': '実験的 beta 機能が無効なため、Tool Search は利用できません。',
   'settings.providers.modelTransportToolSearchDesc': 'このプロバイダーの Anthropic モデルに適用されます。プロバイダーの対応が必要です。初期設定はオフです。',
   'settings.providers.toolSearchEnabled': 'Tool Search を有効にする',
   'settings.providers.toolSearchDesc': 'MCP と遅延ツールを必要に応じて読み込み、初回のツール schema トークンを減らします。弱いモデルや tool_reference を拒否するプロバイダーでは無効にできます。',

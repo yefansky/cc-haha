@@ -1096,6 +1096,7 @@ export const zh: Record<TranslationKey, string> = {
   'settings.providers.authStrategyDualDummy': '兩個變數寫 dummy',
   'settings.providers.authStrategyDualDummyDesc': 'vLLM 等本地相容服務，只需要佔位認證值。',
   'settings.providers.modelTransportToolSearch': '為 Anthropic 模型啟用 Tool Search',
+  'settings.providers.modelTransportToolSearchBetaDisabled': '已停用實驗性 beta 功能，工具搜尋暫不可用；重新啟用 beta 後恢復原選擇。',
   'settings.providers.modelTransportToolSearchDesc': '僅適用此服務商的 Anthropic 模型，需服務商支援工具搜尋。預設關閉。',
   'settings.providers.toolSearchEnabled': '啟用 Tool Search',
   'settings.providers.toolSearchDesc': '按需載入 MCP 和延遲工具，減少首輪工具 schema token。弱模型或不支援 tool_reference 的服務商可以關閉。',
