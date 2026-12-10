@@ -12,6 +12,7 @@ export async function* withToolSearchFallback<T, B extends { remaining: number }
   attempt: (forceStandard: boolean, budget: B | undefined) => AsyncGenerator<T, void>
   signal: AbortSignal
   retryBudgetRemaining: number
+  requestDispatchBudget?: import('./requestDispatchBudget.js').RequestDispatchBudget
   compactAttemptBudget?: B
 }): AsyncGenerator<T, void> {
   if (input.signal.aborted) throw new APIUserAbortError()
@@ -26,6 +27,7 @@ export async function* withToolSearchFallback<T, B extends { remaining: number }
     if (input.signal.aborted) throw new APIUserAbortError()
     if (!(error instanceof ToolSearchUnsupportedError)) throw error
     if (emitted || !Number.isFinite(input.retryBudgetRemaining) || input.retryBudgetRemaining < 1 ||
+        (input.requestDispatchBudget !== undefined && (!Number.isSafeInteger(input.requestDispatchBudget.remaining) || input.requestDispatchBudget.remaining <= 0)) ||
         (input.compactAttemptBudget !== undefined && input.compactAttemptBudget.remaining <= 0)) throw error.originalError
   }
   if (input.signal.aborted) throw new APIUserAbortError()
