@@ -69,3 +69,40 @@ test('collecting a retired epoch does not remove the replacement epoch', async (
   revokeEpoch(key)
   expect(isClientRevoked(client)).toBe(true)
 }, 5000)
+
+test('matches generation semantics across interleaved starts, completions and revocations', () => {
+  const keys = Array.from({ length: 12 }, (_, i) => `interleave-fixture-${i}`)
+  const generations = new Map(keys.map(key => [key, 0]))
+  const pending: Array<{ key: string; generation: number; epoch: ReturnType<typeof currentRevocationEpoch> }> = []
+  const clients: Array<{ key: string; generation: number; value: object }> = []
+  let seed = 0x31ca77
+  const next = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed }
+  for (let step = 0; step < 6000; step++) {
+    const key = keys[(next() >>> 8) % keys.length]!
+    switch ((next() >>> 8) % 4) {
+      case 0:
+        pending.push({ key, generation: generations.get(key)!, epoch: currentRevocationEpoch(key) })
+        break
+      case 1:
+        generations.set(key, generations.get(key)! + 1)
+        revokeEpoch(key)
+        break
+      case 2:
+        if (pending.length) {
+          const request = pending.splice((next() >>> 8) % pending.length, 1)[0]!
+          const value = {}
+          registerClientEpoch(value, request.key, request.epoch)
+          clients.push({ key: request.key, generation: request.generation, value })
+        }
+        break
+      default:
+        if (clients.length) {
+          const client = clients[(next() >>> 8) % clients.length]!
+          expect(isClientRevoked(client.value)).toBe(client.generation !== generations.get(client.key))
+        }
+    }
+  }
+  expect(clients.length).toBeGreaterThan(100)
+  for (const client of clients) expect(isClientRevoked(client.value)).toBe(client.generation !== generations.get(client.key))
+  for (const key of keys) revokeEpoch(key)
+})
