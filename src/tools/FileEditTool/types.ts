@@ -78,7 +78,7 @@ const outputSchema = lazySchema(() =>
     backgroundOperation: z.object({
       version: z.literal(1), kind: z.literal('file_edit'), status: z.literal('captured'),
       operationId: z.string(), sessionId: z.string(), agentId: z.string(), filePath: z.string(),
-      userMessageId: z.string(), backupFileName: z.string(), beforeSha256: z.string(), afterSha256: z.string(),
+      userMessageId: z.string(), beforeExists: z.boolean().optional(), backupFileName: z.string().nullable(), beforeSha256: z.string().nullable(), afterSha256: z.string(),
     }).optional(),
     gitDiff: gitDiffSchema().optional(),
   }),

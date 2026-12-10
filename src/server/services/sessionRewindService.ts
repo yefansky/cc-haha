@@ -1471,7 +1471,7 @@ async function buildRestorePlan(
 type BackgroundEditEvidence = {
   version: 1; kind: 'file_edit'; status: 'captured'; operationId: string;
   sessionId: string; agentId: string; filePath: string; userMessageId: string;
-  backupFileName: string; beforeSha256: string; afterSha256: string;
+  beforeExists?: boolean; backupFileName: string | null; beforeSha256: string | null; afterSha256: string;
 }
 
 async function findBackgroundEditEvidence(sessionId: string, operationId: string): Promise<BackgroundEditEvidence> {
@@ -1498,8 +1498,12 @@ async function findBackgroundEditEvidence(sessionId: string, operationId: string
         typeof value.filePath !== 'string' || !isAbsolute(value.filePath) || !isAbsolute(call.path) ||
         toFileIdentityPath(resolve(call.path)) !== toFileIdentityPath(value.filePath) ||
         typeof value.userMessageId !== 'string' || !messages.some(item => item.type === 'user' && item.id === value.userMessageId) ||
-        typeof value.agentId !== 'string' || !/^[0-9a-f]{16}@v1-[0-9a-f-]{36}$/i.test(value.backupFileName) || !value.backupFileName.endsWith(`-${operationId}`) ||
-        !/^[0-9a-f]{64}$/i.test(value.beforeSha256) || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
+        typeof value.agentId !== 'string' || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
+    if (value.beforeExists === false) {
+      if (value.backupFileName !== null || value.beforeSha256 !== null) continue
+    } else if ((value.beforeExists !== undefined && value.beforeExists !== true) ||
+        typeof value.backupFileName !== 'string' || !/^[0-9a-f]{16}@v1-[0-9a-f-]{36}$/i.test(value.backupFileName) ||
+        !value.backupFileName.endsWith(`-${operationId}`) || typeof value.beforeSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(value.beforeSha256)) continue
     matches.push(value)
   }
   if (matches.length !== 1) throw ApiError.notFound('Background operation evidence is unavailable or ambiguous.')
@@ -1514,9 +1518,13 @@ async function prepareBackgroundEditRestore(sessionId: string, operationId: stri
   if (!current.exists || createHash('sha256').update(current.content).digest('hex') !== evidence.afterSha256) {
     throw ApiError.conflict('The file changed after this background operation; restore was not applied.')
   }
-  const backup = await readBackupFileSafely(evidence.backupFileName, sessionId)
-  if (createHash('sha256').update(backup.content).digest('hex') !== evidence.beforeSha256) throw ApiError.conflict('The operation backup does not match its evidence.')
-  const targetState = { exists: true as const, ...backup }
+  let targetState: RestorableFileState
+  if (evidence.beforeExists === false) targetState = { exists: false }
+  else {
+    const backup = await readBackupFileSafely(evidence.backupFileName!, sessionId)
+    if (createHash('sha256').update(backup.content).digest('hex') !== evidence.beforeSha256) throw ApiError.conflict('The operation backup does not match its evidence.')
+    targetState = { exists: true, ...backup }
+  }
   await assertRestoreTargetWritable(evidence.filePath, current, targetState)
   return { evidence, workDir, current, targetState }
 }

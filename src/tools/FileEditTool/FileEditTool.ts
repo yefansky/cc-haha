@@ -440,7 +440,7 @@ export const FileEditTool = buildTool({
     // Evidence is optional and must never prevent the ordinary background edit.
     // A record is emitted only if the exact backed-up bytes match immediately
     // before the synchronous write and the parent turn has an active snapshot.
-    let operationBaseline: { operationId: ReturnType<typeof randomUUID>; sessionId: string; backupFileName: string; beforeSha256: string } | undefined
+    let operationBaseline: { operationId: ReturnType<typeof randomUUID>; sessionId: string; backupFileName: string | null; beforeSha256: string | null } | undefined
     if (backgroundOperationAgent && agentId && fileHistoryEnabled() && !isSessionPersistenceDisabled()) {
       try {
         const operationId = randomUUID()
@@ -449,6 +449,8 @@ export const FileEditTool = buildTool({
         if (backup.backupFileName) {
           const { content } = await readBackupFileSafely(backup.backupFileName)
           operationBaseline = { operationId, sessionId, backupFileName: backup.backupFileName, beforeSha256: createHash('sha256').update(content).digest('hex') }
+        } else {
+          operationBaseline = { operationId, sessionId, backupFileName: null, beforeSha256: null }
         }
       } catch {
         // Keep the original write behavior. No captured evidence is claimed.
@@ -528,14 +530,15 @@ export const FileEditTool = buildTool({
     } catch { /* no evidence */ }
     let beforeMatches = false
     if (operationBaseline && userMessageId) {
-      try { beforeMatches = createHash('sha256').update(fs.readFileBytesSync(absoluteFilePath)).digest('hex') === operationBaseline.beforeSha256 } catch { /* no evidence */ }
+      if (operationBaseline.backupFileName === null) beforeMatches = !fileExists
+      else try { beforeMatches = createHash('sha256').update(fs.readFileBytesSync(absoluteFilePath)).digest('hex') === operationBaseline.beforeSha256 } catch { /* no evidence */ }
     }
     // 5. Write to disk
     writeTextContent(absoluteFilePath, updatedFile, encoding, endings)
     let backgroundOperation: FileEditOutput['backgroundOperation']
     if (operationBaseline && userMessageId && beforeMatches && agentId) {
       try {
-        backgroundOperation = { version: 1, kind: 'file_edit', status: 'captured', filePath: absoluteFilePath, ...operationBaseline, userMessageId, agentId, afterSha256: createHash('sha256').update(fs.readFileBytesSync(absoluteFilePath)).digest('hex') }
+        backgroundOperation = { version: 1, kind: 'file_edit', status: 'captured', filePath: absoluteFilePath, ...(operationBaseline.backupFileName === null && { beforeExists: false }), ...operationBaseline, userMessageId, agentId, afterSha256: createHash('sha256').update(fs.readFileBytesSync(absoluteFilePath)).digest('hex') }
       } catch { /* no evidence */ }
     }
 
