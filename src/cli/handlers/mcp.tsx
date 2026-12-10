@@ -11,7 +11,7 @@ import { MCPServerDesktopImportDialog } from '../../components/MCPServerDesktopI
 import { render } from '../../ink.js';
 import { KeybindingSetup } from '../../keybindings/KeybindingProviderSetup.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
-import { clearMcpClientConfig, clearServerTokensFromLocalStorage, getMcpClientConfig, readClientSecret, saveMcpClientSecret } from '../../services/mcp/auth.js';
+import { clearMcpClientConfig, clearServerTokensFromLocalStorage, getMcpClientConfig, getServerKey, readClientSecret, saveMcpClientSecret } from '../../services/mcp/auth.js';
 import { connectToServer, getMcpServerConnectionBatchSize } from '../../services/mcp/client.js';
 import { addMcpConfig, getAllMcpConfigs, getMcpConfigByName, getMcpConfigsByScope, removeMcpConfig } from '../../services/mcp/config.js';
 import type { ConfigScope, ScopedMcpServerConfig } from '../../services/mcp/types.js';
@@ -74,23 +74,38 @@ export async function mcpServeHandler({
 export async function mcpRemoveHandler(name: string, options: {
   scope?: string;
 }): Promise<void> {
-  // Look up config before removing so we can clean up secure storage
-  const serverBeforeRemoval = getMcpConfigByName(name);
-  const cleanupSecureStorage = () => {
+  // Resolve the exact scope before removal; a higher-precedence server with
+  // the same name can use different credentials.
+  const configForScope = (scope: ConfigScope) => scope === 'local' || scope === 'user' || scope === 'project' || scope === 'enterprise' ? getMcpConfigsByScope(scope).servers[name] : undefined;
+  const cleanupSecureStorage = (serverBeforeRemoval: ScopedMcpServerConfig | undefined, removedScope: ConfigScope) => {
     if (serverBeforeRemoval && (serverBeforeRemoval.type === 'sse' || serverBeforeRemoval.type === 'http')) {
-      clearServerTokensFromLocalStorage(name, serverBeforeRemoval);
-      clearMcpClientConfig(name, serverBeforeRemoval);
+      const credentialKey = getServerKey(name, serverBeforeRemoval);
+      const remainingScopes = ['local', 'project', 'user', 'enterprise'] as const;
+      const shared = remainingScopes.some(scope => {
+        if (scope === removedScope) return false;
+        const other = getMcpConfigsByScope(scope).servers[name];
+        return other && (other.type === 'sse' || other.type === 'http') && getServerKey(name, other) === credentialKey;
+      });
+      if (shared) return;
+      let tokensCleared = false;
+      let clientCleared = false;
+      try { tokensCleared = clearServerTokensFromLocalStorage(name, serverBeforeRemoval); } catch { /* report partial removal below */ }
+      try { clientCleared = clearMcpClientConfig(name, serverBeforeRemoval); } catch { /* report partial removal below */ }
+      if (!tokensCleared || !clientCleared) {
+        throw new Error('MCP server configuration was removed, but credential storage could not be cleared');
+      }
     }
   };
   try {
     if (options.scope) {
       const scope = ensureConfigScope(options.scope);
+      const serverBeforeRemoval = configForScope(scope);
       logEvent('tengu_mcp_delete', {
         name: name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         scope: scope as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
       });
       await removeMcpConfig(name, scope);
-      cleanupSecureStorage();
+      cleanupSecureStorage(serverBeforeRemoval, scope);
       process.stdout.write(`Removed MCP server ${name} from ${scope} config\n`);
       cliOk(`File modified: ${describeMcpConfigFilePath(scope)}`);
     }
@@ -115,12 +130,13 @@ export async function mcpRemoveHandler(name: string, options: {
     } else if (scopes.length === 1) {
       // Server exists in only one scope, remove it
       const scope = scopes[0]!;
+      const serverBeforeRemoval = configForScope(scope);
       logEvent('tengu_mcp_delete', {
         name: name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         scope: scope as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
       });
       await removeMcpConfig(name, scope);
-      cleanupSecureStorage();
+      cleanupSecureStorage(serverBeforeRemoval, scope);
       process.stdout.write(`Removed MCP server "${name}" from ${scope} config\n`);
       cliOk(`File modified: ${describeMcpConfigFilePath(scope)}`);
     } else {
