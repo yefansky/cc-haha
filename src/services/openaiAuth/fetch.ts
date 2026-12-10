@@ -146,7 +146,8 @@ export function buildOpenAICodexFetch(
         )
       }
 
-      const streamState = { possibleServerActivity: false }
+      let resolveSettled!: () => void
+      const streamState = { possibleServerActivity: false, settled: new Promise<void>(resolve => { resolveSettled = resolve }) }
       return markOpenAICodexStreamResponse(new Response(
         openaiResponsesStreamToAnthropic(
           upstream.body,
@@ -155,7 +156,7 @@ export function buildOpenAICodexFetch(
             openAICodexOAuth: true,
             onTerminal: () => upstreamAbort?.markTerminal(),
             onCancel: reason => upstreamAbort?.abort(reason),
-            onSettled: () => upstreamAbort?.dispose(),
+            onSettled: () => { upstreamAbort?.dispose(); resolveSettled() },
             onPossibleServerActivity: () => { streamState.possibleServerActivity = true },
           },
         ),

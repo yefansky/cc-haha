@@ -4,6 +4,7 @@ import {
   canRetryOpenAICodexStreamWithBufferedContent,
   markOpenAICodexStreamResponse,
   resolveOpenAICodexFirstTokenTimeoutMs,
+  waitForCodexStreamSettlement,
 } from './streamPolicy.js'
 
 describe('resolveOpenAICodexFirstTokenTimeoutMs', () => {
@@ -33,6 +34,27 @@ describe('resolveOpenAICodexFirstTokenTimeoutMs', () => {
       120_000,
       '180000',
     )).toBe(180_000)
+  })
+})
+
+describe('waitForCodexStreamSettlement', () => {
+  test('waits for late activity to be recorded before allowing a retry decision', async () => {
+    let finish!: () => void
+    const state = { possibleServerActivity: false, settled: new Promise<void>(resolve => { finish = resolve }) }
+    const result = waitForCodexStreamSettlement(state, new AbortController().signal)
+    state.possibleServerActivity = true
+    finish()
+    expect(await result).toBe(true)
+    expect(state.possibleServerActivity).toBe(true)
+  })
+
+  test('does not wait indefinitely or continue waiting after user cancellation', async () => {
+    const state = { possibleServerActivity: false, settled: new Promise<void>(() => {}) }
+    expect(await waitForCodexStreamSettlement(state, new AbortController().signal, 5)).toBe(false)
+    const abort = new AbortController()
+    const result = waitForCodexStreamSettlement(state, abort.signal, 10_000)
+    abort.abort()
+    expect(await result).toBe(false)
   })
 })
 

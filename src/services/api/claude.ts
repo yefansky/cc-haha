@@ -191,6 +191,7 @@ import { isOpenAIResponsesModel } from "src/services/openaiAuth/models.js";
 import {
   canRetryOpenAICodexStreamWithBufferedContent,
   getOpenAICodexStreamState,
+  waitForCodexStreamSettlement,
   resolveOpenAICodexFirstTokenTimeoutMs,
 } from "src/services/openaiAuth/streamPolicy.js";
 import { endQueryProfile, queryCheckpoint } from "src/utils/queryProfiler.js";
@@ -2825,6 +2826,17 @@ async function* queryModel(
       if (streamMaxDurationTimer !== null) {
         clearTimeout(streamMaxDurationTimer);
         streamMaxDurationTimer = null;
+      }
+
+      // A cancelled transformer may still be processing a queued upstream event.
+      // Do not re-send until it has stopped; failure to settle is not evidence
+      // that the upstream performed no action.
+      if (codexStreamState && !signal.aborted) {
+        releaseStreamResources();
+        if (!await waitForCodexStreamSettlement(codexStreamState, signal)) {
+          if (streamingError instanceof RetriableStreamError) throw streamingError.originalError;
+          throw streamingError;
+        }
       }
 
       // Instrumentation: if the watchdog had already fired and the for-await
