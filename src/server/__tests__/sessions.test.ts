@@ -9067,6 +9067,30 @@ describe('Sessions API', () => {
     return { workDir, fileA, fileB, fileC, ids }
   }
 
+  it('rejects a requested file rewind when the session has no snapshots', async () => {
+    const sessionId = 'aaaaaaaa-9999-7777-8888-999999999998'
+    const userId = crypto.randomUUID()
+    const workDir = path.join(tmpDir, 'requested-rewind-without-snapshot')
+    const targetFile = path.join(workDir, 'gbk.txt')
+    const originalBytes = Buffer.from([0xd6, 0xd0, 0xb9, 0xfa])
+    await fs.mkdir(workDir, { recursive: true })
+    await fs.writeFile(targetFile, originalBytes)
+    await writeSessionFile('-tmp-requested-rewind-without-snapshot', sessionId, [
+      makeSessionMetaEntry(workDir),
+      { ...makeUserEntry('edit target', userId), cwd: workDir, sessionId },
+      makeAssistantEntry('Done.', userId),
+    ])
+    const messagesBefore = await service.getSessionMessages(sessionId)
+    const res = await fetch(`${baseUrl}/api/sessions/${sessionId}/rewind`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUserMessageId: userId, mode: 'files', paths: [targetFile] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ error: 'BAD_REQUEST' })
+    expect(await fs.readFile(targetFile)).toEqual(originalBytes)
+    expect(await service.getSessionMessages(sessionId)).toEqual(messagesBefore)
+  })
+
   it('POST /api/sessions/:id/rewind should restore only the requested checkpoint file', async () => {
     const sessionId = 'aaaaaaaa-9999-7777-8888-999999999999'
     const fixture = await writeFirstTurnCreatesFilesFixture(sessionId)

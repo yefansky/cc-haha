@@ -2056,6 +2056,11 @@ export async function executeSessionRewind(
   const preview = mergeRewindCodePreview(codePreview.preview, turnCheckpoint.code)
 
   let appliedRestorePlan: RestorePlanEntry[] = []
+  if (restoreFiles && requestedPaths && (!preview.available || !snapshots)) {
+    throw ApiError.badRequest(
+      'One or more requested files do not have a restorable checkpoint. No files were changed.',
+    )
+  }
   if (restoreFiles && preview.available && snapshots) {
     const targetSnapshot = findTargetSnapshot(snapshots, target.targetUserMessageId)
     if (!targetSnapshot) {
