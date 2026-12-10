@@ -15,7 +15,7 @@ import { StreamingToolExecutor } from '../tools/StreamingToolExecutor.js'
 
 const event = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
 
-if (IS_SDK_FIXTURE_CHILD) test('local OAuth adapter retries a stalled tool once and executes only the recovered call', async () => {
+async function runFixture(kind: 'recovery' | 'cancel' | 'server') {
   const root = await mkdtemp(join(tmpdir(), 'codex-origin-retry-'))
   const previousFetch = globalThis.fetch
   const globals = globalThis as typeof globalThis & { MACRO?: { BUILD_TIME: string } }
@@ -41,6 +41,9 @@ if (IS_SDK_FIXTURE_CHILD) test('local OAuth adapter retries a stalled tool once 
       start(controller) {
         const send = (data: string) => { try { controller.enqueue(encoder.encode(data)) } catch {} }
         send(event('response.created', { response: { id: 'fixture', model: 'gpt-5.5', status: 'in_progress' } }))
+        if (kind === 'server' && currentRequest === 1) {
+          send(event('response.output_item.added', { item: { type: 'web_search_call', id: 'search', status: 'in_progress' } }))
+        }
         send(event('response.output_item.added', { item: { type: 'function_call', id: 'item', call_id: 'call', name: 'Write' } }))
         send(event('response.function_call_arguments.delta', { item_id: 'item', delta: currentRequest === 1 ? '{"value":"' : '{"value":"recovered"}' }))
         if (currentRequest > 1) {
@@ -48,6 +51,7 @@ if (IS_SDK_FIXTURE_CHILD) test('local OAuth adapter retries a stalled tool once 
           send(event('response.completed', { response: { id: 'fixture', model: 'gpt-5.5', status: 'completed', output: [{ type: 'function_call', id: 'item', call_id: 'call', name: 'Write', arguments: '{"value":"recovered"}' }], usage: { input_tokens: 1, output_tokens: 2 } } }))
           controller.close()
         } else {
+          if (kind === 'cancel') timers.push(setTimeout(() => abort.abort(), 100))
           timers.push(setTimeout(() => { try { controller.close() } catch {} }, 1500))
         }
       },
@@ -74,18 +78,19 @@ if (IS_SDK_FIXTURE_CHILD) test('local OAuth adapter retries a stalled tool once 
     enableConfigs()
     const seen = []
     const executor = new StreamingToolExecutor([tool], async (_tool, input) => ({ behavior: 'allow', updatedInput: input }), context)
-    for await (const msg of queryModelWithStreaming({
-      messages: [createUserMessage({ content: 'fixture' })], systemPrompt: asSystemPrompt([]), thinkingConfig: { type: 'disabled' }, tools: [], signal: abort.signal,
-      options: { model: 'gpt-5.5', querySource: 'insights', agents: [], isNonInteractiveSession: true, hasAppendSystemPrompt: false, mcpTools: [], getToolPermissionContext: async () => getEmptyToolPermissionContext(), fetchOverride: fakeFetch },
-    })) {
-      seen.push(msg)
-      if (msg.type === 'assistant') for (const block of msg.message.content) if (block.type === 'tool_use') executor.addTool(block, msg)
+    try {
+      for await (const msg of queryModelWithStreaming({
+        messages: [createUserMessage({ content: 'fixture' })], systemPrompt: asSystemPrompt([]), thinkingConfig: { type: 'disabled' }, tools: [], signal: abort.signal,
+        options: { model: 'gpt-5.5', querySource: 'insights', agents: [], isNonInteractiveSession: true, hasAppendSystemPrompt: false, mcpTools: [], getToolPermissionContext: async () => getEmptyToolPermissionContext(), fetchOverride: fakeFetch },
+      })) {
+        seen.push(msg)
+        if (msg.type === 'assistant') for (const block of msg.message.content) if (block.type === 'tool_use') executor.addTool(block, msg)
+      }
+    } catch (error) {
+      if (!abort.signal.aborted) throw error
     }
     for await (const _ of executor.getRemainingResults()) { /* wait */ }
-    expect(requests).toBe(2)
-    expect(executions).toBe(1)
-    expect(await readFile(target, 'utf8')).toBe('recovered')
-    expect(seen.filter(message => message.type === 'system' && message.subtype === 'streaming_fallback' && message.cause === 'stream_retry')).toHaveLength(1)
+    return { requests, executions, exists: await Bun.file(target).exists(), content: await Bun.file(target).exists() ? await readFile(target, 'utf8') : null, retries: seen.filter(message => message.type === 'system' && message.subtype === 'streaming_fallback' && message.cause === 'stream_retry').length, cancelled: abort.signal.aborted }
   } finally {
     for (const timer of timers) clearTimeout(timer)
     globalThis.fetch = previousFetch
@@ -93,6 +98,31 @@ if (IS_SDK_FIXTURE_CHILD) test('local OAuth adapter retries a stalled tool once 
     clearOpenAIOAuthTokenCache()
     await rm(root, { recursive: true, force: true })
   }
+}
+
+if (IS_SDK_FIXTURE_CHILD) test('local OAuth adapter retries a stalled tool once and executes only the recovered call', async () => {
+  const result = await runFixture('recovery')
+  expect(result.requests).toBe(2)
+  expect(result.executions).toBe(1)
+  expect(result.content).toBe('recovered')
+  expect(result.retries).toBe(1)
 }, 20_000)
 
-registerIsolatedSdkFixture(import.meta.url, 1)
+if (IS_SDK_FIXTURE_CHILD) test('local OAuth adapter cancellation does not retry or execute', async () => {
+  const result = await runFixture('cancel')
+  expect(result.cancelled).toBe(true)
+  expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(result.exists).toBe(false)
+  expect(result.retries).toBe(0)
+}, 20_000)
+
+if (IS_SDK_FIXTURE_CHILD) test('local OAuth adapter does not retry after an upstream server tool starts', async () => {
+  const result = await runFixture('server')
+  expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(result.exists).toBe(false)
+  expect(result.retries).toBe(0)
+}, 20_000)
+
+registerIsolatedSdkFixture(import.meta.url, 3)
