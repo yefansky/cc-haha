@@ -16,6 +16,9 @@ export async function createHeadlessProviderRuntime(
     throw Object.assign(new Error('This provider runtime is not supported by the independent CLI'), { code: 'RUNTIME_UNSUPPORTED' })
   }
   const snapshot = structuredClone(provider)
+  if (options.experimentalToolSearch && snapshot.toolSearchEnabled === false) {
+    throw new Error('Experimental tool search disabled by provider')
+  }
   if (options.experimentalToolSearch && snapshot.modelCatalog?.find(entry => entry.id === model)?.transport?.apiFormat !== 'anthropic') {
     throw new Error('Experimental tool search requires an explicit anthropic model transport')
   }

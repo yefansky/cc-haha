@@ -73,6 +73,8 @@ test('experimental tool search is request-scoped and forwards only its beta on m
 
 test('experimental tool search rejects missing or non-anthropic model transports', async () => {
   await expect(createHeadlessProviderRuntime(provider('bad', 'http://127.0.0.1:1', 'openai_responses'), 'missing', configDir, {}, { experimentalToolSearch: true })).rejects.toThrow('explicit anthropic model transport')
+  const disabled = { ...provider('disabled', 'http://127.0.0.1:1', 'openai_responses'), toolSearchEnabled: false, modelCatalog: [{ id: 'chosen', capabilities: [], transport: { apiFormat: 'anthropic', endpoint: 'http://127.0.0.1:1/messages' } }] } as SavedProvider
+  await expect(createHeadlessProviderRuntime(disabled, 'chosen', configDir, {}, { experimentalToolSearch: true })).rejects.toThrow('disabled by provider')
 })
 
 test('experimental unsupported upstream response passes through once without retry', async () => {
@@ -86,6 +88,7 @@ test('experimental unsupported upstream response passes through once without ret
     expect(requests).toBe(1)
   } finally { runtime.dispose(); upstream.stop(true) }
 })
+
 
 test('isolated loopback proxy reuses real translation and rejects other scopes', async () => {
   const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {

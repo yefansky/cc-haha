@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createHeadlessProviderRuntime } from './headlessProviderRuntime.js'
@@ -8,8 +8,8 @@ import type { SavedProvider } from '../types/provider.js'
 const event = (type: string, value: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`
 test('experimental runtime sends deferred computer use tools and restores selected schema in the next turn', async () => {
   const root = join('G:/tmp/cc-haha-toolsearch-experiment-runs', randomUUID())
-  const config = join(root, 'config'), work = join(root, 'work')
-  await mkdir(join(config, 'cc-haha'), { recursive: true }); await mkdir(work, { recursive: true })
+  const config = join(root, 'config'), work = join(root, 'work'), home = join(root, 'home'), temp = join(root, 'temp'), marker = join(root, 'preload-marker')
+  for (const dir of [join(config, 'cc-haha'), work, home, temp]) await mkdir(dir, { recursive: true })
   const oldConfig = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = config
   await writeFile(join(config, 'cc-haha/providers.json'), JSON.stringify({ activeId: null, providers: [] }))
@@ -30,10 +30,17 @@ test('experimental runtime sends deferred computer use tools and restores select
     ].join(''), { headers: { 'content-type': 'text/event-stream' } })
   } })
   const source = { id: 'fake', presetId: 'custom', name: 'fake', apiKey: 'fake-only', baseUrl: `http://127.0.0.1:${server.port}`, apiFormat: 'openai_responses', models: { main: 'fixture-model', haiku: 'fixture-model', sonnet: 'fixture-model', opus: 'fixture-model' }, modelCatalog: [{ id: 'fixture-model', capabilities: [], transport: { apiFormat: 'anthropic', endpoint: `http://127.0.0.1:${server.port}/messages` } }] } as SavedProvider
-  const runtime = await createHeadlessProviderRuntime(source, 'fixture-model', work, { ...process.env, NODE_ENV: 'production', CLAUDE_CONFIG_DIR: config, CC_HAHA_SKIP_DOTENV: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', CI: '1' }, { experimentalToolSearch: true })
+  const runtime = await createHeadlessProviderRuntime(source, 'fixture-model', work, {
+    SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, PATHEXT: process.env.PATHEXT, COMSPEC: process.env.COMSPEC,
+    NODE_ENV: 'production', USERPROFILE: home, HOME: home, APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'), TEMP: temp, TMP: temp,
+    CLAUDE_CONFIG_DIR: config, CC_HAHA_SKIP_DOTENV: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', CI: '1',
+    CC_HAHA_TEST_GUARD_MARKER: marker, BUN_OPTIONS: `--preload=${resolve('src/server/services/toolSearchTestGuard.ts')}`,
+  }, { experimentalToolSearch: true })
   try {
     const child = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload', resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '-p', 'Use tool search only', '--model', 'fixture-model', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--permission-mode', 'dontAsk', '--max-turns', '3'], { cwd: work, env: runtime.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', windowsHide: true })
-    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    const timeout = setTimeout(() => child.kill(), 30000)
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]).finally(() => clearTimeout(timeout))
+    expect(await readFile(marker, 'utf8')).toContain('preloaded\nfetch-blocked')
     expect(code).toBe(0)
     expect(err).toBe('')
     expect(out).toContain('"is_error":false')
