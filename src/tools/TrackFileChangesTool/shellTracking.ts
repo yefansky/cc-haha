@@ -63,14 +63,16 @@ export async function prepareShellFileChanges(options: {
     const scan = await beginShellChangeScan(declaration, resolved.filePaths, context, true)
     if (scan && backgroundExplicit && context.agentId) {
       for (const [path, before] of scan.before) {
-        if (!before) continue
         try {
           const operationId = randomUUID(), sessionId = getSessionId()
           const backup = await createBackgroundOperationBackup(path, operationId)
-          if (!backup.backupFileName) continue
-          const { content } = await readBackupFileSafely(backup.backupFileName)
-          if (createHash('sha256').update(content).digest('hex') !== before.digest) continue
-          ;(scan.backgroundCandidates ??= new Map()).set(path, { operationId, sessionId, agentId: context.agentId, backupFileName: backup.backupFileName, beforeSha256: before.digest })
+          if (!before && !backup.backupFileName) {
+            ;(scan.backgroundCandidates ??= new Map()).set(path, { operationId, sessionId, agentId: context.agentId, beforeExists: false, backupFileName: null, beforeSha256: null })
+          } else if (before && backup.backupFileName) {
+            const { content } = await readBackupFileSafely(backup.backupFileName)
+            if (createHash('sha256').update(content).digest('hex') !== before.digest) continue
+            ;(scan.backgroundCandidates ??= new Map()).set(path, { operationId, sessionId, agentId: context.agentId, backupFileName: backup.backupFileName, beforeSha256: before.digest })
+          }
         } catch { /* Ordinary command behavior is preserved without evidence. */ }
       }
     }

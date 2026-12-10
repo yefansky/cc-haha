@@ -1517,7 +1517,6 @@ async function collectBackgroundEditEvidence(sessionId: string): Promise<Validat
           typeof value.userMessageId !== 'string' || !userMessageIds.has(value.userMessageId) ||
           typeof value.agentId !== 'string' || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
       if (value.beforeExists === false) {
-        if (shell) continue
         if (value.backupFileName !== null || value.beforeSha256 !== null) continue
       } else if ((value.beforeExists !== undefined && value.beforeExists !== true) ||
           typeof value.backupFileName !== 'string' || !/^[0-9a-f]{16}@v1-[0-9a-f-]{36}$/i.test(value.backupFileName) ||
