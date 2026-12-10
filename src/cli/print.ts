@@ -3817,7 +3817,14 @@ function runHeadlessStreaming(
               `Cannot clear auth for server type "${config.type}"`,
             )
           } else {
+            // Revoke synchronously before token removal can yield; old tool
+            // handles must not remain usable while credentials are cleared.
+            await revokeServerCache(serverName, config)
             await revokeServerTokens(serverName, config)
+            if (isMcpServerDisabled(serverName)) {
+              sendControlResponseSuccess(message, {})
+              continue
+            }
             beginMcpOperation(serverName)
             let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
             try { result = await reconnectMcpServerImpl(serverName, config) }

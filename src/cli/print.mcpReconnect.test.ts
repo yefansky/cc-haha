@@ -26,6 +26,7 @@ let hasConfig = true
 let resolveReconnect: ((result: ReturnType<typeof reconnectResult>) => void) | undefined
 const cleanup = mock(async () => {})
 const clearServerCache = mock(async () => {})
+const revokeServerCache = mock(async () => {})
 const revokeServerTokens = mock(async () => {})
 let resolveOAuth: (() => void) | undefined
 const performMCPOAuthFlow = mock((_name: string, _config: unknown, onUrl: (url: string) => void) => {
@@ -81,6 +82,7 @@ mock.module('../services/mcp/client.js', () => ({
       resolveReconnect = resolve
     }),
   clearServerCache,
+  revokeServerCache,
   connectToServer: async () => deferDynamicConnect ? new Promise<ConnectedMCPServer>(resolve => { resolveDynamicConnect = resolve }) : connectedClient(),
   fetchToolsForClient: async () => [fixtureTool],
 }))
@@ -164,6 +166,9 @@ afterEach(() => {
   resolveReconnect = undefined
   resolveOAuth = undefined
   clearServerCache.mockClear()
+  revokeServerCache.mockClear()
+  revokeServerTokens.mockReset()
+  revokeServerTokens.mockImplementation(async () => {})
   cleanup.mockClear()
 })
 
@@ -283,9 +288,10 @@ describe('headless MCP reconnect races', () => {
       type: 'control_response',
       response: { request_id: 'toggle-disable', subtype: 'success' },
     })
-    expect(clearServerCache).toHaveBeenCalledWith(
+    expect(revokeServerCache).toHaveBeenCalledWith(
       'test-server',
       { type: 'sse', url: 'https://example.com/mcp' },
+      expect.objectContaining({ type: 'connected' }),
     )
     expect(getState().mcp.clients[0]?.type).toBe('disabled')
     expect(getState().mcp.clients[1]?.name).toBe('other-server')
@@ -423,6 +429,7 @@ test('clear auth reconnect cannot restore a server disabled while it was connect
     input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'clear', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
     for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
     expect(resolveReconnect).toBeDefined()
+    expect(revokeServerCache).toHaveBeenCalledWith('test-server', expect.objectContaining({ type: 'sse' }))
     isDisabled = true
     resolveReconnect!(reconnectResult(connectedClient(), true))
     await nextControlResponse(output)
@@ -430,6 +437,26 @@ test('clear auth reconnect cannot restore a server disabled while it was connect
     expect(getState().mcp.clients[0]?.type).toBe('disabled')
     expect(getState().mcp.tools.some(t => t.name?.startsWith('mcp__test-server__'))).toBe(false)
   } finally { input.done() }
+})
+
+test('clear auth revokes the old connection before waiting for token removal', async () => {
+  let finishTokens!: () => void
+  revokeServerTokens.mockImplementationOnce(() => new Promise<void>(resolve => { finishTokens = resolve }))
+  const input = new Stream<string>()
+  const { output } = startHeadless(input, connectedClient())
+  try {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'clear-delayed', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
+    for (let i = 0; !finishTokens && i < 50; i++) await Bun.sleep(5)
+    expect(finishTokens).toBeDefined()
+    expect(revokeServerCache).toHaveBeenCalledTimes(1)
+    isDisabled = true
+    finishTokens()
+    await nextControlResponse(output)
+    expect(resolveReconnect).toBeUndefined()
+  } finally {
+    finishTokens?.()
+    input.done()
+  }
 })
 
 
