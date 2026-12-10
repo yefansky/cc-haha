@@ -9,17 +9,20 @@ test('background operations enforce HTTP credentials before routing', async () =
   const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/http-auth-')
   const workspace = join(root, 'workspace')
   await mkdir(workspace, { recursive: true })
-  process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
-  process.env.SERVER_AUTH_REQUIRED = '1'
-  process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'synthetic-desktop-token'
-  process.env.CC_HAHA_PET_ACCESS_TOKEN = 'synthetic-pet-token'
-  const target = join(workspace, 'guard.txt')
-  const original = Buffer.from([0xd6, 0xd0, 0xce, 0xc4])
-  await writeFile(target, original)
-  const { sessionId } = await sessionService.createSession(workspace)
-  const operationId = randomUUID()
-  const server = startServer(0, '127.0.0.1')
+  const environmentKeys = ['CLAUDE_CONFIG_DIR', 'SERVER_AUTH_REQUIRED', 'CC_HAHA_LOCAL_ACCESS_TOKEN', 'CC_HAHA_PET_ACCESS_TOKEN'] as const
+  const previousEnvironment = environmentKeys.map(key => process.env[key])
+  let server: ReturnType<typeof startServer> | undefined
   try {
+    process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
+    process.env.SERVER_AUTH_REQUIRED = '1'
+    process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'synthetic-desktop-token'
+    process.env.CC_HAHA_PET_ACCESS_TOKEN = 'synthetic-pet-token'
+    const target = join(workspace, 'guard.txt')
+    const original = Buffer.from([0xd6, 0xd0, 0xce, 0xc4])
+    await writeFile(target, original)
+    const { sessionId } = await sessionService.createSession(workspace)
+    const operationId = randomUUID()
+    server = startServer(0, '127.0.0.1')
     const base = `http://127.0.0.1:${server.port}/api/sessions/${sessionId}/background-operations`
     const cases = [
       { method: 'GET', path: '' },
@@ -45,7 +48,17 @@ test('background operations enforce HTTP credentials before routing', async () =
     }
     expect(await readFile(target)).toEqual(original)
   } finally {
-    await stopServerRuntimeForShutdown({ waitForCli: false })
-    await server.stop(true)
+    try {
+      if (server) {
+        await stopServerRuntimeForShutdown({ waitForCli: false })
+        await server.stop(true)
+      }
+    } finally {
+      environmentKeys.forEach((key, index) => {
+        const value = previousEnvironment[index]
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      })
+    }
   }
 }, 30000)
