@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
 import { toolToAPISchema } from '../../utils/api.js'
 import { clearToolSchemaCache } from '../../utils/toolSchemaCache.js'
+import { ToolSearchTool } from '../ToolSearchTool/ToolSearchTool.js'
+import { isDeferredTool } from '../ToolSearchTool/prompt.js'
 import { TodoWriteTool } from './TodoWriteTool.js'
 import { compactTodoPrompt } from './compactPrompt.js'
 import { PROMPT } from './prompt.js'
@@ -59,4 +61,29 @@ test('todo execution and completion behavior match with the flag on and off', as
     return { first, firstState, second, finalState: state }
   }
   expect(await run('1')).toEqual(await run(undefined))
+})
+
+test('tool search can discover TodoWrite with either prompt', async () => {
+  expect(isDeferredTool(TodoWriteTool)).toBe(true)
+  const previousBetas = process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+  delete process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+  try {
+    for (const flag of [undefined, '1']) {
+      if (flag === undefined) delete process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO
+      else process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO = flag
+      const context: any = { options: { tools: [TodoWriteTool, ToolSearchTool] }, getAppState: () => ({ mcp: { clients: [] } }) }
+      const result = await ToolSearchTool.call({ query: 'select:TodoWrite' }, context, (() => {}) as any, {} as any)
+      expect(result.data.matches).toEqual(['TodoWrite'])
+      expect(ToolSearchTool.mapToolResultToToolResultBlockParam(result.data, 'fixture-call')).toMatchObject({
+        content: [{ type: 'tool_reference', tool_name: 'TodoWrite' }],
+      })
+      clearToolSchemaCache()
+      const schema = await toolToAPISchema(TodoWriteTool, { getToolPermissionContext: async () => ({} as any), tools: context.options.tools, agents: [], model: 'fixture-model', deferLoading: true }) as any
+      expect(schema.defer_loading).toBe(true)
+      expect(schema.description).toBe(flag ? compactTodoPrompt(PROMPT) : PROMPT)
+    }
+  } finally {
+    if (previousBetas === undefined) delete process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+    else process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = previousBetas
+  }
 })
