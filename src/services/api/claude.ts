@@ -190,6 +190,7 @@ import { calculateUSDCost } from "src/utils/modelCost.js";
 import { isOpenAIResponsesModel } from "src/services/openaiAuth/models.js";
 import {
   canRetryOpenAICodexStreamWithBufferedContent,
+  getOpenAICodexStreamState,
   resolveOpenAICodexFirstTokenTimeoutMs,
 } from "src/services/openaiAuth/streamPolicy.js";
 import { endQueryProfile, queryCheckpoint } from "src/utils/queryProfiler.js";
@@ -2093,6 +2094,8 @@ async function* queryModel(
     const isCodexStream = canRetryOpenAICodexStreamWithBufferedContent(
       streamResponse as Response | undefined, false,
     );
+    const codexStreamState = getOpenAICodexStreamState(streamResponse as Response | undefined);
+    const hasCodexServerActivity = () => codexStreamState?.possibleServerActivity === true;
     // The idle watchdog waits the first-token budget until the first chunk
     // arrives, then switches to the shorter mid-stream idle budget (#826).
     let currentStreamIdleTimeoutMs = STREAM_FIRST_TOKEN_TIMEOUT_MS;
@@ -2702,7 +2705,7 @@ async function* queryModel(
           messageStopReceived: streamSnapshot.messageStopReceived,
           serverToolUseStarted: streamSnapshot.serverToolUseStarted,
           localToolUseCompleted: streamSnapshot.localToolUseCompleted,
-          crossedSideEffectBoundary: assistantCommitBuffer.hasCrossedSideEffectBoundary(),
+          crossedSideEffectBoundary: assistantCommitBuffer.hasCrossedSideEffectBoundary() || hasCodexServerActivity(),
           signalAborted: signal.aborted,
         })
       ) {
@@ -2717,7 +2720,7 @@ async function* queryModel(
       if (
         partialMessage !== undefined && stopReason === null &&
         !streamSnapshot.messageStopReceived && !signal.aborted &&
-        (streamSnapshot.serverToolUseStarted || streamSnapshot.localToolUseCompleted ||
+        (streamSnapshot.serverToolUseStarted || streamSnapshot.localToolUseCompleted || hasCodexServerActivity() ||
           assistantCommitBuffer.hasCrossedSideEffectBoundary())
       ) {
         throw new Error("Provider stream ended after tool activity before the response completed");
@@ -2855,6 +2858,7 @@ async function* queryModel(
       if (!signal.aborted && streamAbortReason === "tool_input_duration" && streamWatchdogTimeoutError) {
         if (
           isCodexStream && stalledToolInputProgressed &&
+          !hasCodexServerActivity() &&
           !assistantCommitBuffer.hasCrossedSideEffectBoundary() &&
           !streamWatchdogTimeoutError.streamSnapshot.serverToolUseStarted
         ) {
@@ -2870,6 +2874,7 @@ async function* queryModel(
       }
 
       if (streamingError instanceof RetriableStreamError) {
+        if (hasCodexServerActivity()) throw streamingError.originalError;
         throw streamingError;
       }
 
@@ -2912,6 +2917,7 @@ async function* queryModel(
         streamIdleAborted &&
         streamingError instanceof StreamWatchdogTimeoutError &&
         streamingError.safeToRetryStream() &&
+        !hasCodexServerActivity() &&
         !assistantCommitBuffer.hasCrossedSideEffectBoundary() &&
         !signal.aborted
       ) {
@@ -2936,6 +2942,7 @@ async function* queryModel(
           error: streamingError,
           hasCrossedSideEffectBoundary:
             assistantCommitBuffer.hasCrossedSideEffectBoundary() ||
+            hasCodexServerActivity() ||
             streamWatchdogState.snapshot().serverToolUseStarted,
           streamIdleAborted,
           signalAborted: signal.aborted,
@@ -2959,6 +2966,7 @@ async function* queryModel(
 
       if (
         !assistantCommitBuffer.hasCrossedSideEffectBoundary() &&
+        !hasCodexServerActivity() &&
         !streamWatchdogState.snapshot().serverToolUseStarted &&
         !streamIdleAborted &&
         !signal.aborted &&
@@ -2977,6 +2985,7 @@ async function* queryModel(
       // any tool side effect may have happened, surface the error instead.
       if (
         assistantCommitBuffer.hasCrossedSideEffectBoundary() ||
+        hasCodexServerActivity() ||
         streamWatchdogState.snapshot().serverToolUseStarted
       ) {
         throw streamingError;

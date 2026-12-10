@@ -26,6 +26,7 @@ export type OpenAIResponsesStreamOptions = {
   onTerminal?: (event: string) => void
   onCancel?: (reason: unknown) => void
   onSettled?: () => void
+  onPossibleServerActivity?: () => void
 }
 
 type StreamState = {
@@ -116,6 +117,19 @@ export function openaiResponsesStreamToAnthropic(
 
         const resolvedEvent = eventName || (typeof data.type === 'string' ? data.type : '')
         if (!resolvedEvent) return false
+        if (options.onPossibleServerActivity) {
+          const item = resolvedEvent === 'response.output_item.added' || resolvedEvent === 'response.output_item.done' ? asRecord(data.item) : undefined
+          const response = asRecord(data.response)
+          const output = Array.isArray(response?.output) ? response.output : []
+          const possibleAction = (value: unknown) => {
+            const type = asRecord(value)?.type
+            return typeof type === 'string' && !['message', 'reasoning', 'function_call'].includes(type)
+          }
+          if ((item && possibleAction(item)) || output.some(possibleAction) ||
+              /^response\.(?!function_call_)[a-z0-9_]+_call\./.test(resolvedEvent)) {
+            options.onPossibleServerActivity()
+          }
+        }
         state.lastUpstreamEvent = resolvedEvent
         const terminal = processEvent(
           resolvedEvent,

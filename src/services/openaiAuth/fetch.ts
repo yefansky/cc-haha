@@ -146,6 +146,7 @@ export function buildOpenAICodexFetch(
         )
       }
 
+      const streamState = { possibleServerActivity: false }
       return markOpenAICodexStreamResponse(new Response(
         openaiResponsesStreamToAnthropic(
           upstream.body,
@@ -155,6 +156,7 @@ export function buildOpenAICodexFetch(
             onTerminal: () => upstreamAbort?.markTerminal(),
             onCancel: reason => upstreamAbort?.abort(reason),
             onSettled: () => upstreamAbort?.dispose(),
+            onPossibleServerActivity: () => { streamState.possibleServerActivity = true },
           },
         ),
         {
@@ -169,7 +171,7 @@ export function buildOpenAICodexFetch(
               : {}),
           },
         },
-      ))
+      ), streamState)
     }
 
     if (upstream.body && isEventStreamResponse(upstream)) {
