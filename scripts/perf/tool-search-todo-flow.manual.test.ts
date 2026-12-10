@@ -1,0 +1,85 @@
+import { expect, test } from 'bun:test'
+import { mkdir, mkdtemp } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { PROMPT } from '../../src/tools/TodoWriteTool/prompt.js'
+import { compactTodoPrompt } from '../../src/tools/TodoWriteTool/compactPrompt.js'
+import { FILE_CHANGE_TRACKING_INSTRUCTION } from '../../src/constants/fileChangeTracking.js'
+
+const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
+function response(block: { type: 'tool_use'; id: string; name: string; input: object } | { type: 'text'; text: string }): string {
+  const tool = block.type === 'tool_use'
+  const start = tool ? { ...block, input: {} } : { type: 'text', text: '' }
+  const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } : { type: 'text_delta', text: block.text }
+  return [
+    event('message_start', { type: 'message_start', message: { id: 'fixture_message', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } }),
+    event('content_block_start', { type: 'content_block_start', index: 0, content_block: start }),
+    event('content_block_delta', { type: 'content_block_delta', index: 0, delta }),
+    event('content_block_stop', { type: 'content_block_stop', index: 0 }),
+    event('message_delta', { type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } }),
+    event('message_stop', { type: 'message_stop' }),
+  ].join('')
+}
+
+test('CLI fetches and executes the deferred TodoWrite schema across real query turns', async () => {
+  const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/search-flow-')
+  const home = join(root, 'home'); const workspace = join(root, 'workspace')
+  await mkdir(home, { recursive: true }); await mkdir(workspace, { recursive: true })
+  const requests: any[] = []
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    if (new URL(request.url).pathname !== '/v1/messages') return new Response('unexpected path', { status: 404 })
+    requests.push(await request.json())
+    const block = requests.length === 1
+      ? { type: 'tool_use' as const, id: 'search_fixture', name: 'ToolSearch', input: { query: 'select:TodoWrite' } }
+      : requests.length === 2
+        ? { type: 'tool_use' as const, id: 'todo_fixture', name: 'TodoWrite', input: { todos: [{ content: 'Verify the fixture', activeForm: 'Verifying the fixture', status: 'in_progress' }] } }
+        : { type: 'text' as const, text: 'Fixture finished.' }
+    return new Response(response(block), { headers: { 'content-type': 'text/event-stream' } })
+  } })
+  const env: Record<string, string> = {}
+  for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT']) if (process.env[key]) env[key] = process.env[key]!
+  Object.assign(env, {
+    HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home,
+    XDG_DATA_HOME: home, XDG_STATE_HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), TEMP: root, TMP: root, TMPDIR: root,
+    CALLER_DIR: workspace, PWD: workspace, CI: '1', NODE_ENV: 'production', CC_HAHA_SKIP_DOTENV: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1', DISABLE_AUTOUPDATER: '1',
+    DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_USE_POWERSHELL_TOOL: '1',
+    ANTHROPIC_API_KEY: 'fake-loopback-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`, ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+    CC_HAHA_EXPERIMENTAL_COMPACT_TODO: process.env.TODO_COMPACT_SAMPLE === '1' ? '1' : '0',
+    CC_HAHA_EXPERIMENTAL_TRACKING_DEDUP: process.env.DEDUP_SAMPLE === '1' ? '1' : '0', CC_HAHA_TEST_PORT: String(server.port),
+    BUN_OPTIONS: `--preload=${resolve('scripts/perf/offline-network-guard.js')}`,
+  })
+  try {
+    const child = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '-p', 'Run the fixture.'], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
+    const timer = setTimeout(() => child.kill(), 45_000)
+    const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    clearTimeout(timer)
+    if (exit !== 0 || requests.length !== 3) throw new Error(`fixture exit=${exit}; request count=${requests.length}; output=${out.slice(0, 300)}; error=${err.slice(0, 300)}`)
+    for (const request of requests) {
+      const bash = request.tools.find((tool: any) => tool.name === 'Bash')
+      const powershell = request.tools.find((tool: any) => tool.name === 'PowerShell')
+      expect(request.tools.some((tool: any) => tool.name === 'TrackFileChanges')).toBe(true)
+      expect(bash?.description).toContain(FILE_CHANGE_TRACKING_INSTRUCTION)
+      if (process.env.DEDUP_SAMPLE === '1') {
+        expect(powershell?.description).not.toContain(FILE_CHANGE_TRACKING_INSTRUCTION)
+        expect(powershell?.description).toContain('complete shared tracking instructions in the Bash tool description')
+      } else expect(powershell?.description).toContain(FILE_CHANGE_TRACKING_INSTRUCTION)
+    }
+    expect(requests[0].tools.some((tool: any) => tool.name === 'TodoWrite')).toBe(false)
+    expect(JSON.stringify(requests[0].messages)).toContain('TodoWrite')
+    const blocks = (request: any) => request.messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : [])
+    const searchResult = blocks(requests[1]).find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'search_fixture')
+    expect(searchResult?.is_error).not.toBe(true)
+    expect(searchResult?.content).toContainEqual({ type: 'tool_reference', tool_name: 'TodoWrite' })
+    const todo = requests[1].tools.find((tool: any) => tool.name === 'TodoWrite')
+    expect(todo).toBeDefined()
+    expect(todo.description).toBe(process.env.TODO_COMPACT_SAMPLE === '1' ? compactTodoPrompt(PROMPT) : PROMPT)
+    const todoResult = blocks(requests[2]).find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'todo_fixture')
+    expect(todoResult).toBeDefined()
+    expect(todoResult.is_error).not.toBe(true)
+    expect(JSON.stringify(todoResult.content)).toContain('Todos have been modified successfully')
+    const todoCall = blocks(requests[2]).find((block: any) => block.type === 'tool_use' && block.id === 'todo_fixture')
+    expect(todoCall?.input?.todos?.[0]).toMatchObject({ content: 'Verify the fixture', status: 'in_progress' })
+    expect(out).toContain('Fixture finished.')
+    console.log(`Synthetic search fixture: ${requests.length} requests; compact=${process.env.TODO_COMPACT_SAMPLE === '1'}`)
+  } finally { server.stop(true); console.log(`Isolated synthetic runtime retained at: ${root}`) }
+}, 60000)
