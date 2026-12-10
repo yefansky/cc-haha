@@ -27,9 +27,10 @@ describe('context source breakdown', () => {
     expect(result.rows[0]!.tokens).toBe(200)
     expect(result.mismatch).toContain('50 tokens')
   })
-  it('preserves transcript-only categories without inventing sources', () => {
+  it('keeps the original source layout with unknown values for transcript-only estimates', () => {
     const result = buildContextBreakdown(snapshot([cat('Input tokens', 20), cat('Cache read', 80)], 100), t)
-    expect(result.rows.map(r => r.name)).toEqual(['Input tokens', 'Cache read'])
+    expect(result.rows.map(r => r.name)).toEqual(['System prompt', 'System tools', 'Memory files', 'Skills', 'MCP tools', 'Messages', 'Unattributed usage'])
+    expect(result.rows.every(r => r.unavailable && r.tokens === 0)).toBe(true)
     expect(result.note).toContain('Transcript estimate only')
   })
   it('projects available details and excludes unloaded MCP definitions', () => {

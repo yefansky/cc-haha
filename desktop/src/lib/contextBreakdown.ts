@@ -5,6 +5,7 @@ export type ContextBreakdownRow = {
   name: string
   label: string
   tokens: number
+  unavailable?: boolean
   color: string
   hint?: string
   items: Array<{ name: string; tokens: number }>
@@ -31,6 +32,19 @@ const fallbackLabels: Record<string, TranslationKey> = {
 export function buildContextBreakdown(context: SessionContextSnapshot, t: Translate) {
   const categories = context.categories.filter(c => Number.isFinite(c.tokens) && c.tokens > 0
     && !c.isDeferred && !capacity.has(c.name.toLowerCase()))
+  const fallback = categories.some(c => Object.prototype.hasOwnProperty.call(fallbackLabels, c.name))
+  if (fallback) {
+    return {
+      rows: [
+        ...definitions.filter(([name]) => name !== 'Custom agents').map(([name, key, color]) => ({
+          name, label: t(key), color, tokens: 0, unavailable: true, items: [],
+        })),
+        { name: 'Unattributed usage', label: t('contextBreakdown.unknown'), color: '#64748b', tokens: 0, unavailable: true, items: [] },
+      ],
+      note: t('contextBreakdown.fallback'),
+      mismatch: undefined,
+    }
+  }
   const rows: ContextBreakdownRow[] = categories.map(category => {
     const name = category.name.replace('[ANT-ONLY] ', '')
     const definition = definitions.find(d => d[0] === name)
@@ -79,7 +93,6 @@ export function buildContextBreakdown(context: SessionContextSnapshot, t: Transl
     name: 'Unattributed usage', label: t('contextBreakdown.unknown'), tokens: difference,
     color: '#64748b', hint: t('contextBreakdown.unknownHint'), items: [],
   })
-  const fallback = categories.some(c => Object.prototype.hasOwnProperty.call(fallbackLabels, c.name))
   return {
     rows,
     note: t(fallback ? 'contextBreakdown.fallback' : 'contextBreakdown.note'),
