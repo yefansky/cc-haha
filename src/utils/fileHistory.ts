@@ -2,8 +2,8 @@ import { createHash, randomUUID, type UUID } from 'crypto'
 import { diffLines } from 'diff'
 import { constants as fsConstants, type Stats } from 'fs'
 import {
-  copyFile,
   type FileHandle,
+  link,
   lstat,
   mkdir,
   open,
@@ -937,6 +937,62 @@ async function backupsMatchSafely(
   }
 }
 
+async function copyResumeBackupSafely(
+  backupFileName: string,
+  sourceSession: string,
+  destinationSession: string,
+): Promise<void> {
+  const source = await openBackupFileSafely(backupFileName, sourceSession)
+  try {
+    const sourceBefore = await source.stat()
+    const directoryEntries = await inspectSafeBackupDirectory(destinationSession)
+    const destinationPath = resolveBackupPath(backupFileName, destinationSession)
+    const temporaryPath = `${destinationPath}.${randomUUID()}.tmp`
+    let temporaryIdentity: Stats | undefined
+    let temporary: FileHandle | undefined
+    let published = false
+    try {
+      temporary = await open(temporaryPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (process.platform === 'win32' ? 0 : O_NOFOLLOW), sourceBefore.mode)
+      temporaryIdentity = await temporary.stat()
+      await copyBetweenFileHandles(source, temporary)
+      await temporary.chmod(sourceBefore.mode)
+      await temporary.sync()
+      const sourceAfter = await source.stat()
+      if (!sameFileIdentity(sourceBefore, sourceAfter) || sourceBefore.size !== sourceAfter.size || sourceBefore.mode !== sourceAfter.mode || sourceBefore.mtimeMs !== sourceAfter.mtimeMs || sourceBefore.ctimeMs !== sourceAfter.ctimeMs || sourceAfter.nlink !== 1) {
+        throw new Error('FileHistory: Source backup changed during copy')
+      }
+      await temporary.close()
+      temporary = undefined
+      await assertSafeDirectoryEntriesUnchanged(directoryEntries)
+      const tempStats = await lstat(temporaryPath)
+      assertSafeRegularFile(tempStats, temporaryPath, 'snapshot')
+      if (!sameFileIdentity(temporaryIdentity, tempStats)) throw new Error('FileHistory: Temporary backup changed during copy')
+      // Publish only a complete copy and never replace an existing destination.
+      await link(temporaryPath, destinationPath)
+      published = true
+    } finally {
+      await temporary?.close().catch(() => {})
+      const directoryUnchanged = await areSafeDirectoryEntriesUnchanged(directoryEntries)
+      if (temporaryIdentity && directoryUnchanged) {
+        try {
+          const current = await lstat(temporaryPath)
+          if (!sameFileIdentity(temporaryIdentity, current)) throw new Error('FileHistory: Temporary backup identity changed')
+          await unlink(temporaryPath)
+        } catch (error) {
+          if (!isENOENT(error)) {
+            if (published) throw error
+            logError(error)
+          }
+        }
+      } else if (published) {
+        throw new Error('FileHistory: Backup directory changed during publication')
+      }
+    }
+  } finally {
+    await source.close()
+  }
+}
+
 async function assertSafeDirectoryEntriesUnchanged(
   entries: SafeDirectoryEntry[],
 ): Promise<void> {
@@ -1462,16 +1518,8 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<{ failed
             const existingCopy = copies.get(backupFileName)
             if (existingCopy) return existingCopy
             const copy = (async () => {
-              const oldBackupPath = resolveBackupPath(
-                backupFileName,
-                previousSessionId,
-              )
-              const newBackupPath = join(newBackupDir, backupFileName)
-
               try {
-                // A hard link makes both backups fail the single-link safety check
-                // used when restoring. Keep resumed copies independent instead.
-                await copyFile(oldBackupPath, newBackupPath, fsConstants.COPYFILE_EXCL)
+                await copyResumeBackupSafely(backupFileName, previousSessionId, sessionId)
               } catch (e: unknown) {
                 const code = getErrnoCode(e)
                 if (code === 'EEXIST') {
