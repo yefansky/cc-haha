@@ -2,6 +2,8 @@ import { test, expect } from 'bun:test'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { FILE_CHANGE_TRACKING_INSTRUCTION } from '../../src/constants/fileChangeTracking.js'
+import { PROMPT as TODO_PROMPT } from '../../src/tools/TodoWriteTool/prompt.js'
+import { compactTodoPrompt } from '../../src/tools/TodoWriteTool/compactPrompt.js'
 
 const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
 const response = [
@@ -35,6 +37,7 @@ test('production CLI emits an isolated Anthropic first request to mock loopback'
     DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ENABLE_TOOL_SEARCH: 'false',
     CLAUDE_CODE_USE_POWERSHELL_TOOL: '1', ANTHROPIC_API_KEY: 'fake-loopback-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`, ANTHROPIC_MODEL: 'claude-sonnet-4-5',
     CC_HAHA_EXPERIMENTAL_TRACKING_DEDUP: process.env.DEDUP_SAMPLE === '1' ? '1' : '0', CC_HAHA_TEST_PORT: String(server.port), BUN_OPTIONS: `--preload=${resolve('scripts/perf/offline-network-guard.js')}`,
+    CC_HAHA_EXPERIMENTAL_COMPACT_TODO: process.env.TODO_COMPACT_SAMPLE === '1' ? '1' : '0',
   })
   try {
     const child = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), ...(process.env.OFFLINE_FIXTURE_COMPUTER_USE === '1' ? [] : ['--no-computer-use']), '-p', 'Reply OK.'], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
@@ -47,15 +50,17 @@ test('production CLI emits an isolated Anthropic first request to mock loopback'
     const systemText = (Array.isArray(body.system) ? body.system.map((block: any) => block.text ?? '').join('\n') : String(body.system ?? ''))
     const builtin = tools.filter((t: any) => !String(t.name).startsWith('mcp__'))
     const mcp = tools.filter((t: any) => String(t.name).startsWith('mcp__'))
+    const todo = builtin.find((tool: any) => tool.name === 'TodoWrite')
     const occurrences = (s: string) => s.split(FILE_CHANGE_TRACKING_INSTRUCTION).length - 1
     const toolCopies = Object.fromEntries(builtin.map((tool: any) => [tool.name, occurrences(tool.description ?? '')]).filter(([, n]) => n))
     console.log(JSON.stringify({ scope: 'isolated CLI; Anthropic mock loopback; no external MCP configured', computerUse: process.env.OFFLINE_FIXTURE_COMPUTER_USE === '1' ? 'default enabled' : 'explicitly disabled', wireBytes,
       systemFragmentBytes: Buffer.byteLength(sys), builtinSchemaFragmentBytes: Buffer.byteLength(JSON.stringify(builtin)),
       mcpSchemaFragmentBytes: Buffer.byteLength(JSON.stringify(mcp)), skills: 'no skill configured; skill-specific bytes not separable from general messages/system',
-      builtinToolNames: builtin.map((t: any) => t.name), mcpToolNames: mcp.map((t: any) => t.name), systemTrackingCopies: occurrences(systemText), toolTrackingCopies: toolCopies,
+      builtinToolNames: builtin.map((t: any) => t.name), todoSchemaBytes: todo ? Buffer.byteLength(JSON.stringify(todo)) : null, mcpToolNames: mcp.map((t: any) => t.name), systemTrackingCopies: occurrences(systemText), toolTrackingCopies: toolCopies,
       warning: 'bytes, not model tokens or the user current session; JSON fragments and wire include different framing.' }))
     expect(body.messages).toBeArray(); expect(builtin.length).toBeGreaterThan(0); expect(exit).toBe(0)
     expect(occurrences(systemText)).toBe(1); expect(toolCopies).toMatchObject(process.env.DEDUP_SAMPLE === '1' ? { Bash: 1 } : { Bash: 1, PowerShell: 1 }); if (process.env.DEDUP_SAMPLE === '1') expect(toolCopies).not.toHaveProperty('PowerShell')
+    expect(todo?.description).toBe(process.env.TODO_COMPACT_SAMPLE === '1' ? compactTodoPrompt(TODO_PROMPT) : TODO_PROMPT)
     if (process.env.OFFLINE_FIXTURE_COMPUTER_USE === '1') expect(mcp.length).toBeGreaterThan(0)
     else expect(mcp).toHaveLength(0)
   } finally {
