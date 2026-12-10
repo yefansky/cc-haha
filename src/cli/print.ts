@@ -3820,9 +3820,13 @@ function runHeadlessStreaming(
             // Revoke synchronously before token removal can yield; old tool
             // handles must not remain usable while credentials are cleared.
             const cacheCleanup = revokeServerCache(serverName, config)
-            await Promise.all([cacheCleanup, revokeServerTokens(serverName, config)])
+            const [, tokenResult] = await Promise.all([cacheCleanup, revokeServerTokens(serverName, config)])
             if (mcpOperationGeneration.get(serverName) !== generation) {
               sendControlResponseError(message, 'MCP clear auth was superseded')
+              continue
+            }
+            if (tokenResult === 'changed') {
+              sendControlResponseError(message, 'MCP credentials changed during clear auth')
               continue
             }
             if (isMcpServerDisabled(serverName)) {

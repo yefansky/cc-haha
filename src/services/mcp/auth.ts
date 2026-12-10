@@ -468,13 +468,14 @@ export async function revokeServerTokens(
   serverName: string,
   serverConfig: McpSSEServerConfig | McpHTTPServerConfig,
   { preserveStepUpState = false }: { preserveStepUpState?: boolean } = {},
-): Promise<void> {
+): Promise<'cleared' | 'changed'> {
   const storage = getSecureStorage()
   const existingData = storage.read()
-  if (!existingData?.mcpOAuth) return
+  if (!existingData?.mcpOAuth) return 'cleared'
 
   const serverKey = getServerKey(serverName, serverConfig)
   const tokenData = existingData.mcpOAuth[serverKey]
+  const tokenSnapshot = tokenData ? jsonStringify(tokenData) : undefined
 
   // Attempt server-side revocation if there are tokens to revoke (best-effort)
   if (tokenData?.accessToken || tokenData?.refreshToken) {
@@ -572,7 +573,16 @@ export async function revokeServerTokens(
     logMCPDebug(serverName, 'No tokens to revoke')
   }
 
-  // Always clear local tokens, regardless of server-side revocation result.
+  // Another authentication may have saved new credentials while remote
+  // revocation was in flight. Do not erase or rewrite that newer record.
+  const currentTokenData = storage.read()?.mcpOAuth?.[serverKey]
+  if ((currentTokenData ? jsonStringify(currentTokenData) : undefined) !== tokenSnapshot) {
+    logMCPDebug(serverName, 'Stored credentials changed during revocation; preserving current credentials')
+    return 'changed'
+  }
+
+  // Clear local tokens regardless of server-side revocation result, provided
+  // they still match the snapshot this operation intended to revoke.
   clearServerTokensFromLocalStorage(serverName, serverConfig)
 
   // When re-authenticating, preserve step-up auth state (scope + discovery)
@@ -615,6 +625,7 @@ export async function revokeServerTokens(
     storage.update(updatedData)
     logMCPDebug(serverName, 'Preserved step-up auth state across revocation')
   }
+  return 'cleared'
 }
 
 export function clearServerTokensFromLocalStorage(

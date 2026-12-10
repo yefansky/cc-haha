@@ -1,0 +1,70 @@
+import { afterAll, beforeEach, expect, mock, test } from 'bun:test'
+
+const sdkAuth = { ...await import('@modelcontextprotocol/sdk/client/auth.js') }
+const secureStorage = { ...await import('../../utils/secureStorage/index.js') }
+let data: any = {}
+let finishDiscovery: (() => void) | undefined
+
+mock.module('../../utils/secureStorage/index.js', () => ({
+  ...secureStorage,
+  getSecureStorage: () => ({
+    read: () => structuredClone(data),
+    update: (next: unknown) => { data = structuredClone(next); return { success: true } },
+  }),
+}))
+mock.module('@modelcontextprotocol/sdk/client/auth.js', () => ({
+  ...sdkAuth,
+  discoverOAuthServerInfo: () => new Promise(resolve => { finishDiscovery = () => resolve({}) }),
+}))
+
+const { getServerKey, revokeServerTokens } = await import('./auth.js')
+const config = { type: 'http' as const, url: 'https://fixture.invalid/' }
+const key = getServerKey('fixture', config)
+
+beforeEach(() => { data = {}; finishDiscovery = undefined })
+afterAll(() => {
+  mock.module('../../utils/secureStorage/index.js', () => secureStorage)
+  mock.module('@modelcontextprotocol/sdk/client/auth.js', () => sdkAuth)
+})
+
+test('late revocation preserves newly stored credentials', async () => {
+  data = { mcpOAuth: { [key]: { serverName: 'fixture', serverUrl: config.url, accessToken: 'old-fixture-token', expiresAt: 1 } } }
+  const revocation = revokeServerTokens('fixture', config)
+  for (let i = 0; !finishDiscovery && i < 50; i++) await Bun.sleep(5)
+  expect(finishDiscovery).toBeDefined()
+  data.mcpOAuth[key] = { serverName: 'fixture', serverUrl: config.url, accessToken: 'new-fixture-token', expiresAt: 2 }
+  finishDiscovery!()
+  expect(await revocation).toBe('changed')
+  expect(data.mcpOAuth[key]?.accessToken).toBe('new-fixture-token')
+})
+
+test('unchanged credentials are cleared after revocation', async () => {
+  data = { mcpOAuth: { [key]: { serverName: 'fixture', serverUrl: config.url, accessToken: 'old-fixture-token', expiresAt: 1 } } }
+  const revocation = revokeServerTokens('fixture', config)
+  for (let i = 0; !finishDiscovery && i < 50; i++) await Bun.sleep(5)
+  expect(finishDiscovery).toBeDefined()
+  finishDiscovery!()
+  expect(await revocation).toBe('cleared')
+  expect(data.mcpOAuth[key]).toBeUndefined()
+})
+
+test('reauthentication does not restore old step-up data over changed credentials', async () => {
+  data = { mcpOAuth: { [key]: { serverName: 'fixture', serverUrl: config.url, accessToken: 'old-fixture-token', expiresAt: 1, stepUpScope: 'old-scope' } } }
+  const revocation = revokeServerTokens('fixture', config, { preserveStepUpState: true })
+  for (let i = 0; !finishDiscovery && i < 50; i++) await Bun.sleep(5)
+  expect(finishDiscovery).toBeDefined()
+  data.mcpOAuth[key] = { serverName: 'fixture', serverUrl: config.url, accessToken: 'new-fixture-token', expiresAt: 2, stepUpScope: 'new-scope' }
+  finishDiscovery!()
+  expect(await revocation).toBe('changed')
+  expect(data.mcpOAuth[key]).toMatchObject({ accessToken: 'new-fixture-token', stepUpScope: 'new-scope' })
+})
+
+test('reauthentication preserves step-up scope when credentials are unchanged', async () => {
+  data = { mcpOAuth: { [key]: { serverName: 'fixture', serverUrl: config.url, accessToken: 'old-fixture-token', expiresAt: 1, stepUpScope: 'retained-scope' } } }
+  const revocation = revokeServerTokens('fixture', config, { preserveStepUpState: true })
+  for (let i = 0; !finishDiscovery && i < 50; i++) await Bun.sleep(5)
+  expect(finishDiscovery).toBeDefined()
+  finishDiscovery!()
+  expect(await revocation).toBe('cleared')
+  expect(data.mcpOAuth[key]).toMatchObject({ accessToken: '', stepUpScope: 'retained-scope' })
+})

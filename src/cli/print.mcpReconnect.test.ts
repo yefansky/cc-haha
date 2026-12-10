@@ -30,7 +30,7 @@ let resolveReconnect: ((result: ReturnType<typeof reconnectResult>) => void) | u
 const cleanup = mock(async () => {})
 const clearServerCache = mock(async () => {})
 const revokeServerCache = mock(async () => {})
-const revokeServerTokens = mock(async () => {})
+const revokeServerTokens = mock(async (): Promise<'cleared' | 'changed'> => 'cleared')
 let resolveOAuth: (() => void) | undefined
 const performMCPOAuthFlow = mock((_name: string, _config: unknown, onUrl: (url: string) => void) => {
   onUrl('http://127.0.0.1/fixture')
@@ -175,7 +175,7 @@ afterEach(() => {
   clearServerCache.mockClear()
   revokeServerCache.mockClear()
   revokeServerTokens.mockReset()
-  revokeServerTokens.mockImplementation(async () => {})
+  revokeServerTokens.mockImplementation(async () => 'cleared')
   cleanup.mockClear()
 })
 
@@ -449,7 +449,7 @@ test('clear auth reconnect cannot restore a server disabled while it was connect
 
 test('clear auth revokes the old connection before waiting for token removal', async () => {
   let finishTokens!: () => void
-  revokeServerTokens.mockImplementationOnce(() => new Promise<void>(resolve => { finishTokens = resolve }))
+  revokeServerTokens.mockImplementationOnce(() => new Promise<'cleared'>(resolve => { finishTokens = () => resolve('cleared') }))
   const input = new Stream<string>()
   const { output } = startHeadless(input, connectedClient())
   try {
@@ -488,10 +488,21 @@ test('slow connection cleanup does not delay clearing credentials', async () => 
   }
 })
 
+test('clear auth reports credentials changed instead of reconnecting', async () => {
+  revokeServerTokens.mockImplementationOnce(async () => 'changed')
+  const input = new Stream<string>()
+  const { output } = startHeadless(input, connectedClient())
+  try {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'changed-credentials', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
+    expect(await nextControlResponse(output)).toMatchObject({ response: { subtype: 'error', error: 'MCP credentials changed during clear auth' } })
+    expect(resolveReconnect).toBeUndefined()
+  } finally { input.done() }
+})
+
 test('clear auth does not reconnect an old config after a background plugin refresh', async () => {
   deferPluginInstall = true
   let finishTokens!: () => void
-  revokeServerTokens.mockImplementationOnce(() => new Promise<void>(resolve => { finishTokens = resolve }))
+  revokeServerTokens.mockImplementationOnce(() => new Promise<'cleared'>(resolve => { finishTokens = () => resolve('cleared') }))
   const input = new Stream<string>()
   const { output, getState } = startHeadless(input, connectedClient())
   try {
