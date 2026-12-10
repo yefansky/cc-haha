@@ -4538,7 +4538,7 @@ async function handleRewindFiles(
   }
 
   try {
-    await fileHistoryRewind(
+    const result = await fileHistoryRewind(
       updater =>
         setAppState(prev => ({
           ...prev,
@@ -4546,6 +4546,9 @@ async function handleRewindFiles(
         })),
       userMessageId,
     )
+    if (result.failedFiles.length > 0) {
+      return { canRewind: false, error: `Failed to rewind ${result.failedFiles.length} file(s); other files may have been restored.` }
+    }
   } catch (error) {
     return {
       canRewind: false,

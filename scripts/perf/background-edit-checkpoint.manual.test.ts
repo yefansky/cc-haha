@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
@@ -121,7 +121,16 @@ test('background Read/Edit remains recoverable in originating turn', async () =>
     expect(sourceStats.nlink).toBe(1); expect(forkStats.nlink).toBe(1)
     expect([sourceStats.dev, sourceStats.ino]).not.toEqual([forkStats.dev, forkStats.ino])
     expect(await readFile(join(forkDir, name!))).toEqual(await readFile(join(sourceDir, name!)))
+    const missingSample = process.env.CHECKPOINT_MISSING_FIXTURE === '1'
+    if (missingSample) await rename(join(forkDir, name!), join(forkDir, `${name}.held`))
     const [rewindOut, rewindErr, rewindExit] = await invoke(['-p', '--resume', forkId, '--rewind-files', prompt!.id])
+    if (missingSample) {
+      expect(rewindExit).not.toBe(0)
+      expect(rewindErr).toContain('Failed to rewind')
+      expect(rewindOut).not.toContain('Files rewound to state at message')
+      expect(await readFile(target)).toEqual(changed)
+      return
+    }
     if (rewindExit !== 0) throw new Error(`Fork rewind failed: ${rewindErr.slice(0, 300)}`)
     expect(rewindOut).toContain('Files rewound to state at message')
     expect(await readFile(target)).toEqual(original)

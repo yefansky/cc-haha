@@ -375,9 +375,9 @@ export async function fileHistoryRewind(
     updater: (prev: FileHistoryState) => FileHistoryState,
   ) => void,
   messageId: UUID,
-): Promise<void> {
+): Promise<{ filesChanged: string[]; failedFiles: string[] }> {
   if (!fileHistoryEnabled()) {
-    return
+    return { filesChanged: [], failedFiles: [] }
   }
 
   // Rewind is a pure filesystem side-effect and does not mutate
@@ -387,7 +387,7 @@ export async function fileHistoryRewind(
     captured = state
     return state
   })
-  if (!captured) return
+  if (!captured) throw new Error('File history state is unavailable')
 
   const targetSnapshot = captured.snapshots.findLast(
     snapshot => snapshot.messageId === messageId,
@@ -405,13 +405,21 @@ export async function fileHistoryRewind(
     logForDebugging(
       `FileHistory: [Rewind] Rewinding to snapshot for ${messageId}`,
     )
-    const filesChanged = await applySnapshot(captured, targetSnapshot)
+    const result = await applySnapshot(captured, targetSnapshot)
 
-    logForDebugging(`FileHistory: [Rewind] Finished rewinding to ${messageId}`)
-    logEvent('tengu_file_history_rewind_success', {
-      trackedFilesCount: captured.trackedFiles.size,
-      filesChangedCount: filesChanged.length,
-    })
+    if (result.failedFiles.length === 0) {
+      logForDebugging(`FileHistory: [Rewind] Finished rewinding to ${messageId}`)
+      logEvent('tengu_file_history_rewind_success', {
+        trackedFilesCount: captured.trackedFiles.size,
+        filesChangedCount: result.filesChanged.length,
+      })
+    } else {
+      logEvent('tengu_file_history_rewind_failed', {
+        trackedFilesCount: captured.trackedFiles.size,
+        snapshotFound: true,
+      })
+    }
+    return result
   } catch (error) {
     logError(error)
     logEvent('tengu_file_history_rewind_failed', {
@@ -575,8 +583,9 @@ export async function fileHistoryHasAnyChanges(
 async function applySnapshot(
   state: FileHistoryState,
   targetSnapshot: FileHistorySnapshot,
-): Promise<string[]> {
+): Promise<{ filesChanged: string[]; failedFiles: string[] }> {
   const filesChanged: string[] = []
+  const failedFiles: string[] = []
   for (const trackingPath of state.trackedFiles) {
     try {
       const filePath = maybeExpandFilePath(trackingPath)
@@ -594,6 +603,7 @@ async function applySnapshot(
         logEvent('tengu_file_history_rewind_restore_file_failed', {
           dryRun: false,
         })
+        failedFiles.push(filePath)
         continue
       }
 
@@ -611,6 +621,10 @@ async function applySnapshot(
         continue
       }
 
+      // An absent or unsafe backup must not become a successful no-op even
+      // when the destination is also absent or already appears unchanged.
+      const backupHandle = await openBackupFileSafely(backupFileName)
+      await backupHandle.close()
       // File should exist at a specific version. Restore only if it differs.
       if (await checkOriginFileChanged(filePath, backupFileName)) {
         if (
@@ -624,16 +638,19 @@ async function applySnapshot(
             `FileHistory: [Rewind] Restored ${filePath} from ${backupFileName}`,
           )
           filesChanged.push(filePath)
+        } else {
+          failedFiles.push(filePath)
         }
       }
     } catch (error) {
+      failedFiles.push(maybeExpandFilePath(trackingPath))
       logError(error)
       logEvent('tengu_file_history_rewind_restore_file_failed', {
         dryRun: false,
       })
     }
   }
-  return filesChanged
+  return { filesChanged, failedFiles }
 }
 
 /**
