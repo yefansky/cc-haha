@@ -443,6 +443,16 @@ export type SessionTurnCheckpoint = {
   prompt?: string
 }
 
+export type BackgroundEditOperation = {
+  operationId: string
+  agentId: string
+  parentToolUseId: string
+  userMessageId: string
+  filePath: string
+  status: 'captured'
+  kind: 'file_edit'
+}
+
 export type SessionTurnCheckpointsResponse = {
   checkpoints: SessionTurnCheckpoint[]
 }
@@ -638,6 +648,18 @@ export const sessionsApi = {
       encoding,
       comparisonEncodings,
     ))
+  },
+
+  getBackgroundOperations(sessionId: string) {
+    return api.get<{ operations: BackgroundEditOperation[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/background-operations`)
+  },
+
+  previewBackgroundOperation(sessionId: string, operationId: string) {
+    return api.get<{ operationId: string; filePath: string; userMessageId: string; restoreAvailable: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/background-operations/${encodeURIComponent(operationId)}`)
+  },
+
+  restoreBackgroundOperation(sessionId: string, operationId: string) {
+    return api.post<{ operationId: string; filePath: string; restored: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/background-operations/${encodeURIComponent(operationId)}`, {}, { timeout: 60_000 })
   },
 
   getTurnCheckpoints(sessionId: string) {

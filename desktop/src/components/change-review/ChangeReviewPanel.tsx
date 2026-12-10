@@ -11,9 +11,11 @@ import { ChevronDown, ChevronRight, Clock3, FileCode2, Pencil, RefreshCw, Rotate
 import {
   sessionsApi,
   type SessionTurnCheckpoint,
+  type BackgroundEditOperation,
   type WorkspaceDiffResult,
 } from '../../api/sessions'
 import { useTranslation } from '../../i18n'
+import { ApiError } from '../../api/client'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -153,6 +155,10 @@ function ReviewEditor({
 export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
   const t = useTranslation()
   const [checkpoints, setCheckpoints] = useState<SessionTurnCheckpoint[]>([])
+  const [backgroundOperations, setBackgroundOperations] = useState<BackgroundEditOperation[]>([])
+  const [operationIntent, setOperationIntent] = useState<BackgroundEditOperation | null>(null)
+  const [checkingOperationId, setCheckingOperationId] = useState<string | null>(null)
+  const [operationStatuses, setOperationStatuses] = useState<Record<string, 'conflict' | 'restored'>>({})
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
   const [active, setActive] = useState<ActiveReview | null>(null)
   const [loading, setLoading] = useState(true)
@@ -180,6 +186,13 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
         checkpoint.code.available && checkpoint.code.filesChanged.length > 0
       ))
       setCheckpoints(nextCheckpoints)
+      // Older servers do not provide this optional list. Keep the existing view.
+      try {
+        const operations = await sessionsApi.getBackgroundOperations(sessionId)
+        setBackgroundOperations(Array.isArray(operations.operations) ? operations.operations : [])
+      } catch {
+        setBackgroundOperations([])
+      }
       const latestId = nextCheckpoints.at(-1) ? checkpointId(nextCheckpoints.at(-1)!) : null
       setExpandedIds((current) => {
         const surviving = new Set([...current].filter((id) => (
@@ -199,6 +212,11 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
     }
   }, [sessionId, t])
 
+  useEffect(() => {
+    setBackgroundOperations([])
+    setOperationStatuses({})
+    setOperationIntent(null)
+  }, [sessionId])
   useEffect(() => { void refresh() }, [refresh])
 
   const filteredTimeline = useMemo(() => {
@@ -213,6 +231,11 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
       return [{ checkpoint, files, chronologicalNumber: checkpoints.length - reverseIndex }]
     })
   }, [checkpoints, filterQuery])
+
+  const filteredBackgroundOperations = useMemo(() => {
+    const query = filterQuery.trim().toLowerCase()
+    return backgroundOperations.filter((operation) => !query || operation.filePath.toLowerCase().includes(query))
+  }, [backgroundOperations, filterQuery])
 
   const uniqueFileCount = useMemo(() => new Set(
     checkpoints.flatMap((checkpoint) => checkpoint.code.filesChanged),
@@ -317,6 +340,57 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
       setRestoring(false)
     }
   }, [refresh, restoreIntent, sessionId, t])
+
+  const previewBackgroundOperation = useCallback(async (operation: BackgroundEditOperation) => {
+    setCheckingOperationId(operation.operationId)
+    setError(null)
+    try {
+      const preview = await sessionsApi.previewBackgroundOperation(sessionId, operation.operationId)
+      if (!preview.restoreAvailable || preview.operationId !== operation.operationId || preview.filePath !== operation.filePath || preview.userMessageId !== operation.userMessageId) throw new Error(t('review.backgroundUnavailable'))
+      setOperationStatuses((current) => {
+        const next = { ...current }
+        delete next[operation.operationId]
+        return next
+      })
+      setOperationIntent(operation)
+    } catch (nextError) {
+      if (nextError instanceof ApiError && nextError.status === 409) {
+        await refresh()
+        setOperationStatuses((current) => ({ ...current, [operation.operationId]: 'conflict' }))
+        setError(t('review.backgroundConflict'))
+      } else {
+        setError(t('review.backgroundUnavailable'))
+      }
+    } finally {
+      setCheckingOperationId(null)
+    }
+  }, [refresh, sessionId, t])
+
+  const confirmBackgroundRestore = useCallback(async () => {
+    if (!operationIntent) return
+    setRestoring(true)
+    setError(null)
+    try {
+      const result = await sessionsApi.restoreBackgroundOperation(sessionId, operationIntent.operationId)
+      if (!result.restored || result.operationId !== operationIntent.operationId) throw new Error(t('review.backgroundUnavailable'))
+      setOperationStatuses((current) => ({ ...current, [operationIntent.operationId]: 'restored' }))
+      setOperationIntent(null)
+      setActive(null)
+      setEditorContent(null)
+      await refresh()
+    } catch (nextError) {
+      if (nextError instanceof ApiError && nextError.status === 409) {
+        await refresh()
+        setOperationStatuses((current) => ({ ...current, [operationIntent.operationId]: 'conflict' }))
+        setError(t('review.backgroundConflict'))
+      } else {
+        setError(nextError instanceof Error ? nextError.message : t('review.backgroundUnavailable'))
+      }
+      setOperationIntent(null)
+    } finally {
+      setRestoring(false)
+    }
+  }, [operationIntent, refresh, sessionId, t])
 
   const getTimelineMaximumWidth = useCallback(() => {
     const layoutWidth = splitLayoutRef.current?.getBoundingClientRect().width ?? 0
@@ -464,9 +538,28 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
             />
           </div>
           <div className="min-h-0 flex-1 overflow-auto py-2">
+            {filteredBackgroundOperations.length > 0 && (
+              <section className="mx-2 mb-2 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)]">
+                <h3 className="px-3 py-2 text-[12px] font-semibold text-[var(--color-text-primary)]">{t('review.backgroundTitle')}</h3>
+                {filteredBackgroundOperations.map((operation) => (
+                  <div key={operation.operationId} className="border-t border-[var(--color-border)] px-3 py-2">
+                    <div className="truncate font-[var(--font-mono)] text-[12px] text-[var(--color-text-primary)]" title={operation.filePath}>{operation.filePath}</div>
+                    <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--color-text-tertiary)]">
+                      <span className="min-w-0 flex-1 truncate" title={operation.operationId}>{t('review.backgroundOperation', { id: operation.operationId.slice(0, 8) })}</span>
+                      {operationStatuses[operation.operationId] === 'restored' ? <span>{t('review.backgroundRestored')}</span> : (
+                        <Button variant="ghost" size="xs" disabled={checkingOperationId !== null || restoring} onClick={() => void previewBackgroundOperation(operation)}>
+                          {checkingOperationId === operation.operationId ? t('review.backgroundChecking') : t('review.backgroundPreview')}
+                        </Button>
+                      )}
+                    </div>
+                    {operationStatuses[operation.operationId] === 'conflict' && <p role="status" className="mt-1 text-[11px] text-[var(--color-error)]">{t('review.backgroundConflict')}</p>}
+                  </div>
+                ))}
+              </section>
+            )}
             {loading && checkpoints.length === 0 ? (
               <LoadingState label={t('review.loading')} size="sm" variant="block" />
-            ) : filteredTimeline.length === 0 ? (
+            ) : filteredTimeline.length === 0 ? (filteredBackgroundOperations.length > 0 ? null : (
               <EmptyState
                 icon={<Clock3 size={18} />}
                 title={t('review.emptyTitle')}
@@ -474,7 +567,7 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
                 size="sm"
                 variant="plain"
               />
-            ) : filteredTimeline.map(({ checkpoint, files, chronologicalNumber }) => {
+            )) : filteredTimeline.map(({ checkpoint, files, chronologicalNumber }) => {
               const id = checkpointId(checkpoint)
               const expanded = expandedIds.has(id)
               const time = formatCheckpointTime(checkpoint.createdAt)
@@ -641,6 +734,17 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={operationIntent !== null}
+        onClose={() => !restoring && setOperationIntent(null)}
+        onConfirm={confirmBackgroundRestore}
+        title={t('review.backgroundConfirmTitle')}
+        body={t('review.backgroundConfirmBody', { path: operationIntent?.filePath ?? '' })}
+        confirmLabel={t('review.restore')}
+        cancelLabel={t('common.cancel')}
+        loading={restoring}
+      />
 
       <ConfirmDialog
         open={restoreIntent !== null}
