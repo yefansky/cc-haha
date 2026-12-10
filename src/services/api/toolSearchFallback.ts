@@ -1,0 +1,33 @@
+import { APIUserAbortError } from '@anthropic-ai/sdk'
+
+// Internal control signal: callers must validate the rejection and dispatch
+// boundary before creating it. It does not establish remote idempotency.
+export class ToolSearchUnsupportedError extends Error {
+  constructor(readonly originalError: unknown) {
+    super('Tool search protocol rejected')
+  }
+}
+
+export async function* withToolSearchFallback<T, B extends { remaining: number }>(input: {
+  attempt: (forceStandard: boolean, budget: B | undefined) => AsyncGenerator<T, void>
+  signal: AbortSignal
+  retryBudgetRemaining: number
+  compactAttemptBudget?: B
+}): AsyncGenerator<T, void> {
+  if (input.signal.aborted) throw new APIUserAbortError()
+  let emitted = false
+  try {
+    for await (const item of input.attempt(false, input.compactAttemptBudget)) {
+      emitted = true
+      yield item
+    }
+    return
+  } catch (error) {
+    if (input.signal.aborted) throw new APIUserAbortError()
+    if (!(error instanceof ToolSearchUnsupportedError) || emitted ||
+        !Number.isFinite(input.retryBudgetRemaining) || input.retryBudgetRemaining < 1 ||
+        (input.compactAttemptBudget !== undefined && input.compactAttemptBudget.remaining <= 0)) throw error
+  }
+  if (input.signal.aborted) throw new APIUserAbortError()
+  yield* input.attempt(true, input.compactAttemptBudget)
+}
