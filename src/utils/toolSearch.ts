@@ -126,7 +126,7 @@ export function getAutoToolSearchCharThreshold(model: string): number {
  * Cache by the rendered schemas and counting context, never by tool names alone.
  * Returns null if the API is unavailable (caller should fall back to char heuristic).
  */
-const toolCountCache = new Map<string, { expiresAt: number; value: Promise<number | null> }>()
+const toolCountCache = new Map<string, { expiresAt: number; value: Promise<number | null>; settled?: number }>()
 const TOOL_COUNT_CACHE_LIMIT = 32
 const TOOL_COUNT_CACHE_TTL_MS = 60_000
 
@@ -168,6 +168,7 @@ async function getDeferredToolTokenCount(
   getToolPermissionContext: () => Promise<ToolPermissionContext>,
   agents: AgentDefinition[],
   model: string,
+  cacheOnly = false,
 ): Promise<number | null> {
   const deferredTools = tools.filter(t => isDeferredTool(t))
   if (deferredTools.length === 0) return 0
@@ -195,19 +196,24 @@ async function getDeferredToolTokenCount(
     if (cached && cached.expiresAt > now) {
       toolCountCache.delete(key)
       toolCountCache.set(key, cached)
-      return await cached.value
+      // UI estimates must neither trigger a count nor wait for one in flight.
+      return cacheOnly ? cached.settled ?? null : await cached.value
     }
     if (cached) toolCountCache.delete(key)
+    if (cacheOnly) return null
     const value = countToolSchemasTokens(thresholdSchemas, false, model).then(total => {
       if (jsonStringify(getToolCountContext(model)) !== contextSnapshot) return null
       return total === null || !Number.isFinite(total) || total <= 0 ? null : Math.max(0, total - TOOL_TOKEN_COUNT_OVERHEAD)
     }).catch(() => null)
-    const entry = { expiresAt: now + TOOL_COUNT_CACHE_TTL_MS, value }
+    const entry: { expiresAt: number; value: Promise<number | null>; settled?: number } = { expiresAt: now + TOOL_COUNT_CACHE_TTL_MS, value }
     toolCountCache.set(key, entry)
     if (toolCountCache.size > TOOL_COUNT_CACHE_LIMIT) toolCountCache.delete(toolCountCache.keys().next().value!)
     const result = await value
     // A failed count must not pin the character fallback for a later request.
-    if (result === null && toolCountCache.get(key) === entry) toolCountCache.delete(key)
+    if (toolCountCache.get(key) === entry) {
+      if (result === null) toolCountCache.delete(key)
+      else entry.settled = result
+    }
     return result
   } catch {
     return null // Fall back to char heuristic
@@ -452,6 +458,7 @@ export async function isToolSearchEnabled(
   getToolPermissionContext: () => Promise<ToolPermissionContext>,
   agents: AgentDefinition[],
   source?: string,
+  options?: { estimateOnly?: boolean },
 ): Promise<boolean> {
   const mcpToolCount = count(tools, t => t.isMcp)
 
@@ -511,6 +518,7 @@ export async function isToolSearchEnabled(
         getToolPermissionContext,
         agents,
         model,
+        options?.estimateOnly === true,
       )
 
       if (enabled) {
@@ -778,6 +786,7 @@ async function checkAutoThreshold(
   getToolPermissionContext: () => Promise<ToolPermissionContext>,
   agents: AgentDefinition[],
   model: string,
+  cacheOnly = false,
 ): Promise<{
   enabled: boolean
   debugDescription: string
@@ -789,6 +798,7 @@ async function checkAutoThreshold(
     getToolPermissionContext,
     agents,
     model,
+    cacheOnly,
   )
 
   if (deferredToolTokens !== null) {

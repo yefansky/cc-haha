@@ -396,6 +396,7 @@ async function countBuiltInToolTokens(
   model?: string,
   messages?: Message[],
   estimateOnly = false,
+  searchDecision?: Promise<boolean>,
 ): Promise<{
   builtInToolTokens: number
   deferredBuiltinDetails: DeferredBuiltinTool[]
@@ -415,13 +416,14 @@ async function countBuiltInToolTokens(
   // Check if tool search is enabled
   const { isToolSearchEnabled } = await import('./toolSearch.js')
   const { isDeferredTool } = await import('../tools/ToolSearchTool/prompt.js')
-  const isDeferred = await isToolSearchEnabled(
+  const isDeferred = await (searchDecision ?? isToolSearchEnabled(
     model ?? '',
     tools,
     getToolPermissionContext,
     agentInfo?.activeAgents ?? [],
     'analyzeBuiltIn',
-  )
+    { estimateOnly },
+  ))
 
   // Separate always-loaded and deferred builtin tools using dynamic isDeferredTool check
   const alwaysLoadedTools = builtInTools.filter(t => !isDeferredTool(t))
@@ -659,6 +661,7 @@ export async function countMcpToolTokens(
   model: string,
   messages?: Message[],
   estimateOnly = false,
+  searchDecision?: Promise<boolean>,
 ): Promise<{
   mcpToolTokens: number
   mcpToolDetails: McpTool[]
@@ -710,13 +713,14 @@ export async function countMcpToolTokens(
   const { isToolSearchEnabled } = await import('./toolSearch.js')
   const { isDeferredTool } = await import('../tools/ToolSearchTool/prompt.js')
 
-  const isDeferred = await isToolSearchEnabled(
+  const isDeferred = await (searchDecision ?? isToolSearchEnabled(
     model,
     tools,
     getToolPermissionContext,
     agentInfo?.activeAgents ?? [],
     'analyzeMcp',
-  )
+    { estimateOnly },
+  ))
 
   // Find MCP tools that have been used in messages (loaded via ToolSearchTool)
   const loadedMcpToolNames = new Set<string>()
@@ -995,6 +999,14 @@ export async function analyzeContextUsage(
     appendSystemPrompt: toolUseContext?.options.appendSystemPrompt,
   })
 
+  // Both categories must observe one decision even if a count completes while
+  // this context report is being assembled.
+  const { isToolSearchEnabled } = await import('./toolSearch.js')
+  const searchDecision = isToolSearchEnabled(
+    runtimeModel, tools, getToolPermissionContext, agentDefinitions?.activeAgents ?? [],
+    'analyzeContext', { estimateOnly },
+  )
+
   // Critical operations that should not fail due to skills
   const [
     { systemPromptTokens, systemPromptSections },
@@ -1019,6 +1031,7 @@ export async function analyzeContextUsage(
       runtimeModel,
       messages,
       estimateOnly,
+      searchDecision,
     ),
     countMcpToolTokens(
       tools,
@@ -1027,6 +1040,7 @@ export async function analyzeContextUsage(
       runtimeModel,
       messages,
       estimateOnly,
+      searchDecision,
     ),
     countCustomAgentTokens(agentDefinitions, estimateOnly),
     countSlashCommandTokens(

@@ -254,3 +254,51 @@ test('a pending count is discarded when the Foundry endpoint changes', async () 
     flags.forEach((flag, index) => { const value = previousFlags[index]; if (value === undefined) delete process.env[flag]; else process.env[flag] = value })
   }
 })
+
+test('estimate-only auto search uses local fallback without requesting remote counts', async () => {
+  const tools = makeTools(200, 'estimate-no-cache')
+  expect(await isToolSearchEnabled('model-a', tools, permissions, [], 'fixture', { estimateOnly: true })).toBe(false)
+  expect(countTokens).not.toHaveBeenCalled()
+})
+
+test('estimate-only auto search reuses completed counts without requesting again', async () => {
+  const tools = makeTools(200, 'estimate-cached')
+  expect(await isToolSearchEnabled('model-a', tools, permissions, [])).toBe(true)
+  expect(await isToolSearchEnabled('model-a', tools, permissions, [], 'fixture', { estimateOnly: true })).toBe(true)
+  expect(countTokens).toHaveBeenCalledTimes(1)
+})
+
+test('estimate-only auto search does not wait for a pending count', async () => {
+  let finish!: (value: number | null) => void
+  const tools = makeTools(200, 'estimate-inflight')
+  countTokens.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pending = isToolSearchEnabled('model-a', tools, permissions, [])
+  try {
+    for (let i = 0; !finish && i < 50; i++) await Bun.sleep(5)
+    expect(finish).toBeDefined()
+    const result = await Promise.race([
+      isToolSearchEnabled('model-a', tools, permissions, [], 'fixture', { estimateOnly: true }),
+      Bun.sleep(200).then(() => 'timeout'),
+    ])
+    expect(result).toBe(false)
+    expect(countTokens).toHaveBeenCalledTimes(1)
+  } finally {
+    finish?.(200)
+    await pending
+  }
+})
+
+test('estimate-only ignores expired and changed schemas without requesting counts', async () => {
+  const clock = spyOn(Date, 'now')
+  try {
+    clock.mockReturnValue(100000)
+    const tools = makeTools(200, 'estimate-expiry')
+    expect(await isToolSearchEnabled('model-a', tools, permissions, [])).toBe(true)
+    clock.mockReturnValue(160001)
+    expect(await isToolSearchEnabled('model-a', tools, permissions, [], 'fixture', { estimateOnly: true })).toBe(false)
+    expect(await isToolSearchEnabled('model-a', makeTools(201, 'estimate-expiry'), permissions, [], 'fixture', { estimateOnly: true })).toBe(false)
+    expect(countTokens).toHaveBeenCalledTimes(1)
+  } finally {
+    clock.mockRestore()
+  }
+})
