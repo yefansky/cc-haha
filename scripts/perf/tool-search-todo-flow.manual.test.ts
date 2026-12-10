@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { PROMPT } from '../../src/tools/TodoWriteTool/prompt.js'
 import { compactTodoPrompt } from '../../src/tools/TodoWriteTool/compactPrompt.js'
 import { FILE_CHANGE_TRACKING_INSTRUCTION } from '../../src/constants/fileChangeTracking.js'
@@ -37,7 +37,11 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
   const failAfterWrite = process.env.SHELL_EXIT_SAMPLE === '1'
   const streamOutput = process.env.STREAM_OUTPUT_SAMPLE === '1'
   const persistSession = process.env.PERSIST_SAMPLE === '1'
+  const checkpointSample = process.env.SHELL_CHECKPOINT_SAMPLE === '1'
   if (persistSession && (!streamOutput || !shell)) throw new Error('Persistence fixture requires stream output and a shell')
+  if (checkpointSample && !persistSession) throw new Error('Checkpoint fixture requires persistence')
+  const neighbor = join(workspace, 'untouched.txt')
+  if (checkpointSample) await writeFile(neighbor, 'unchanged fixture')
   const spoofStdout = process.env.SPOOF_SAMPLE === '1'
   const forgedArg = join(workspace, 'forged.txt').replaceAll('\\', '/')
   if (shell && (!python || /['\"]/.test(python) || /['\"]/.test(targetArg))) throw new Error('Unsafe fixture executable or path')
@@ -67,6 +71,7 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
     ANTHROPIC_API_KEY: 'fake-loopback-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`, ANTHROPIC_MODEL: 'claude-sonnet-4-5',
     CC_HAHA_EXPERIMENTAL_COMPACT_TODO: process.env.TODO_COMPACT_SAMPLE === '1' ? '1' : '0',
     CC_HAHA_EXPERIMENTAL_TRACKING_DEDUP: process.env.DEDUP_SAMPLE === '1' ? '1' : '0', CC_HAHA_TEST_PORT: String(server.port),
+    CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: checkpointSample ? '1' : '0',
     BUN_OPTIONS: `--preload=${resolve('scripts/perf/offline-network-guard.js')}`,
     ...(shell === 'Bash' && process.platform === 'win32' && Bun.which('git') ? { CLAUDE_CODE_SHELL: resolve(dirname(Bun.which('git')!), '../bin/bash.exe') } : {}),
   })
@@ -152,13 +157,24 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
           const url = new URL(`http://127.0.0.1/api/sessions/${sessionId}/turn-checkpoints`)
           const response = await handleSessionsApi(new Request(url), url, ['api', 'sessions', sessionId, 'turn-checkpoints'])
           expect(response.status).toBe(200)
-          const body = await response.json() as { checkpoints: Array<{ target: { targetUserMessageId: string }; reportedFiles: string[] }> }
+          const body = await response.json() as { checkpoints: Array<{ target: { targetUserMessageId: string }; reportedFiles: string[]; restoreAvailable: boolean }> }
           const prompt = persisted.messages.find(message => message.type === 'user' && message.content === 'Run the fixture.')
           expect(prompt).toBeDefined()
           const checkpoint = body.checkpoints.find(item => item.target.targetUserMessageId === prompt!.id)
           expect(checkpoint).toBeDefined()
           expect(checkpoint!.reportedFiles.map(path => path.toLowerCase())).toContain(targetArg.toLowerCase())
           if (spoofStdout) expect(body.checkpoints.flatMap(item => item.reportedFiles).map(path => path.toLowerCase())).not.toContain(forgedArg.toLowerCase())
+          if (checkpointSample) {
+            expect(checkpoint!.restoreAvailable).toBe(true)
+            expect(relative(workspace, target)).toBe('fixture-gbk.txt')
+            const rewindUrl = new URL(`http://127.0.0.1/api/sessions/${sessionId}/rewind`)
+            const rewind = await handleSessionsApi(new Request(rewindUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'files', targetUserMessageId: prompt!.id, paths: [targetArg] }) }), rewindUrl, ['api', 'sessions', sessionId, 'rewind'])
+            expect(rewind.status).toBe(200)
+            expect(await readFile(target)).toEqual(Buffer.from([0xd6, 0xd0]))
+            expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
+            const afterRestore = await sessionService.getSessionMessagesWithEvidence(sessionId)
+            expect(afterRestore.messages.map(message => message.id)).toEqual(persisted.messages.map(message => message.id))
+          }
         } finally {
           globalThis.fetch = previousFetch
           if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig

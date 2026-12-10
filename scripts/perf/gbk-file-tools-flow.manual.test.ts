@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 
 const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
 function reply(block: { type: 'tool_use'; id: string; name: string; input: object } | { type: 'text'; text: string }) {
@@ -21,7 +21,10 @@ test('CLI reads, edits and writes GBK while retaining turn file evidence', async
   await mkdir(home, { recursive: true }); await mkdir(workspace, { recursive: true })
   const target = join(workspace, '编码测试.txt'), targetArg = target.replaceAll('\\', '/')
   const rejectUnrepresentable = process.env.GBK_REJECT_SAMPLE === '1'
+  const checkpointSample = process.env.GBK_CHECKPOINT_SAMPLE === '1'
   await writeFile(target, Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]))
+  const neighbor = join(workspace, 'untouched.txt')
+  await writeFile(neighbor, 'unchanged fixture')
   const requests: any[] = []
   let afterEdit: Buffer | undefined
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
@@ -48,6 +51,7 @@ test('CLI reads, edits and writes GBK while retaining turn file evidence', async
     ANTHROPIC_API_KEY: 'fake-loopback-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`, ANTHROPIC_MODEL: 'claude-sonnet-4-5',
     CC_HAHA_EXPERIMENTAL_COMPACT_TODO: process.env.TODO_COMPACT_SAMPLE === '1' ? '1' : '0',
     CC_HAHA_EXPERIMENTAL_TRACKING_DEDUP: process.env.DEDUP_SAMPLE === '1' ? '1' : '0', CC_HAHA_TEST_PORT: String(server.port),
+    CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: checkpointSample ? '1' : '0',
     BUN_OPTIONS: `--preload=${resolve('scripts/perf/offline-network-guard.js')}`,
   })
   try {
@@ -90,11 +94,22 @@ test('CLI reads, edits and writes GBK while retaining turn file evidence', async
       const checkpoint = body.checkpoints.find(item => item.target.targetUserMessageId === prompt!.id)
       expect(checkpoint).toBeDefined()
       expect(checkpoint!.code.filesChanged.map(path => path.replaceAll('\\', '/').toLowerCase())).toContain(targetArg.toLowerCase())
-      expect(checkpoint!.restoreAvailable).toBe(false)
+      expect(checkpoint!.restoreAvailable).toBe(checkpointSample)
+      if (checkpointSample) {
+        const relativeTarget = relative(workspace, target)
+        expect(relativeTarget).toBe('编码测试.txt')
+        const rewindUrl = new URL(`http://127.0.0.1/api/sessions/${sessionId}/rewind`)
+        const rewind = await handleSessionsApi(new Request(rewindUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'files', targetUserMessageId: prompt!.id, paths: [targetArg] }) }), rewindUrl, ['api', 'sessions', sessionId, 'rewind'])
+        expect(rewind.status).toBe(200)
+        expect(await readFile(target)).toEqual(Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]))
+        expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
+        const afterRestore = await sessionService.getSessionMessagesWithEvidence(sessionId)
+        expect(afterRestore.messages.map(message => message.id)).toEqual(persisted.messages.map(message => message.id))
+      }
     } finally {
       globalThis.fetch = previousFetch
       if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig
     }
-    console.log(`Synthetic GBK fixture: ${requests.length} requests; compact=${process.env.TODO_COMPACT_SAMPLE === '1'}; rejectedWrite=${rejectUnrepresentable}`)
+    console.log(`Synthetic GBK fixture: ${requests.length} requests; compact=${process.env.TODO_COMPACT_SAMPLE === '1'}; rejectedWrite=${rejectUnrepresentable}; checkpoints=${checkpointSample}`)
   } finally { server.stop(true); console.log(`Isolated synthetic runtime retained at: ${root}`) }
 }, 60000)
