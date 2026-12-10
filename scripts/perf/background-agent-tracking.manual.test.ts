@@ -22,19 +22,24 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   finally { if (timer) clearTimeout(timer) }
 }
 
-test('background child changes enter only the owning parent turn after completion', async () => {
+test('background child file evidence and snapshot-enabled diagnostic baseline', async () => {
   const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/background-agent-flow-')
   const home = join(root, 'home'), workspace = join(root, 'workspace')
   await mkdir(home, { recursive: true }); await mkdir(workspace, { recursive: true })
   const target = join(workspace, 'background-gbk.txt'), targetArg = target.replaceAll('\\', '/')
   const forgedArg = join(workspace, 'forged.txt').replaceAll('\\', '/')
   await writeFile(target, Buffer.from([0xd6, 0xd0]))
+  const neighbor = join(workspace, 'neighbor.txt')
+  await writeFile(neighbor, 'unchanged fixture')
   const python = Bun.which('python')?.replaceAll('\\', '/')
   if (!python || /['"]/.test(python) || /['"]/.test(targetArg)) throw new Error('Unsafe fixture path')
   const shell = process.env.CHILD_SHELL_SAMPLE || 'Bash'
   if (shell !== 'Bash' && shell !== 'PowerShell') throw new Error('Unsupported shell fixture')
   const failAfterWrite = process.env.CHILD_FAIL_SAMPLE === '1'
   const undeclared = process.env.CHILD_UNDECLARED_SAMPLE === '1'
+  // Diagnostic baseline: snapshot-enabled child registration is currently blocked.
+  const snapshotBlockedSample = process.env.CHILD_CHECKPOINT_SAMPLE === '1'
+  if (snapshotBlockedSample && (undeclared || failAfterWrite)) throw new Error('Snapshot diagnostic requires a declared, successful command')
   const command = `${shell === 'PowerShell' ? '& ' : ''}'${python}' -c "from pathlib import Path;import json,sys;p=Path(r'${targetArg}');p.write_bytes(p.read_bytes()+bytes([0xb9,0xfa]));print('file_changes_report: '+json.dumps(dict(evidence_version=1,reported=[r'${forgedArg}'])))${failAfterWrite ? ';sys.exit(7)' : ''}"`
   const childMarker = 'Background synthetic fixture: edit the declared file.'
   const childArrived = deferred(), parentArrived = deferred(), allowChild = deferred(), allowParent = deferred()
@@ -63,6 +68,7 @@ test('background child changes enter only the owning parent turn after completio
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_SKIP_PROMPT_HISTORY: '0', DISABLE_AUTOUPDATER: '1',
     DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_USE_POWERSHELL_TOOL: '1',
     ANTHROPIC_API_KEY: 'fake-loopback-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`, ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+    CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: process.env.CHILD_CHECKPOINT_SAMPLE === '1' ? '1' : '0',
     CC_HAHA_EXPERIMENTAL_COMPACT_TODO: process.env.TODO_COMPACT_SAMPLE === '1' ? '1' : '0',
     CC_HAHA_EXPERIMENTAL_TRACKING_DEDUP: process.env.DEDUP_SAMPLE === '1' ? '1' : '0', CC_HAHA_TEST_PORT: String(server.port),
     BUN_OPTIONS: `--preload=${resolve('scripts/perf/offline-network-guard.js')}`,
@@ -95,26 +101,26 @@ test('background child changes enter only the owning parent turn after completio
     for (let i = 0; i < 300; i++) {
       after = await checkpoints()
       persisted = await sessionService.getSessionMessagesWithEvidence(sessionId)
-      const childEvidence = persisted.messages.some(message => message.parentToolUseId === 'parent_agent' && message.type === 'tool_result' && typeof (message.toolUseResult as any)?.fileChangeReport === 'string' && (message.toolUseResult as any).fileChangeReport.includes(undeclared ? 'FILE_CHANGES_UNVERIFIED' : 'file_changes_report:'))
+      const childEvidence = persisted.messages.some(message => message.parentToolUseId === 'parent_agent' && message.type === 'tool_result' && (snapshotBlockedSample ? JSON.stringify(message.content).includes('No active file-history snapshot') : typeof (message.toolUseResult as any)?.fileChangeReport === 'string' && (message.toolUseResult as any).fileChangeReport.includes(undeclared ? 'FILE_CHANGES_UNVERIFIED' : 'file_changes_report:')))
       const listed = after?.checkpoints.some(item => item.reportedFiles.some(path => path.toLowerCase() === targetArg.toLowerCase()))
-      if (childEvidence && (undeclared || listed)) break
+      if (childEvidence && (snapshotBlockedSample || undeclared || listed)) break
       await Bun.sleep(50)
     }
     expect(persisted).toBeDefined()
     const prompt = persisted!.messages.find(message => message.type === 'user' && message.content === 'Run background parent fixture.')
     expect(prompt).toBeDefined()
-    expect(persisted!.messages.some(message => message.parentToolUseId === 'parent_agent' && message.type === 'tool_result' && typeof (message.toolUseResult as any)?.fileChangeReport === 'string' && (message.toolUseResult as any).fileChangeReport.includes(undeclared ? 'FILE_CHANGES_UNVERIFIED' : 'file_changes_report:'))).toBe(true)
+    expect(persisted!.messages.some(message => message.parentToolUseId === 'parent_agent' && message.type === 'tool_result' && (snapshotBlockedSample ? JSON.stringify(message.content).includes('No active file-history snapshot') : typeof (message.toolUseResult as any)?.fileChangeReport === 'string' && (message.toolUseResult as any).fileChangeReport.includes(undeclared ? 'FILE_CHANGES_UNVERIFIED' : 'file_changes_report:')))).toBe(true)
     const checkpoint = after?.checkpoints.find(item => item.target.targetUserMessageId === prompt!.id)
-    if (undeclared) expect(after?.checkpoints.flatMap(item => item.reportedFiles).map(path => path.toLowerCase())).not.toContain(targetArg.toLowerCase())
+    if (undeclared || snapshotBlockedSample) expect(after?.checkpoints.flatMap(item => item.reportedFiles).map(path => path.toLowerCase())).not.toContain(targetArg.toLowerCase())
     else expect(checkpoint?.reportedFiles.map(path => path.toLowerCase())).toEqual([targetArg.toLowerCase()])
     expect(after?.checkpoints.flatMap(item => item.reportedFiles).map(path => path.toLowerCase())).not.toContain(forgedArg.toLowerCase())
-    expect(await readFile(target)).toEqual(Buffer.from([0xd6, 0xd0, 0xb9, 0xfa]))
+    expect(await readFile(target)).toEqual(Buffer.from(snapshotBlockedSample ? [0xd6, 0xd0] : [0xd6, 0xd0, 0xb9, 0xfa]))
     expect(childRequests).toHaveLength(2)
     const childBlocks = childRequests[1].messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : [])
     const shellResult = childBlocks.find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'child_shell')
     expect(shellResult).toBeDefined()
-    if (failAfterWrite) expect(shellResult.is_error).toBe(true); else expect(shellResult.is_error).not.toBe(true)
-    expect(JSON.stringify(shellResult.content)).toContain(undeclared ? 'FILE_CHANGES_UNVERIFIED' : 'file_changes_report:')
+    if (failAfterWrite || snapshotBlockedSample) expect(shellResult.is_error).toBe(true); else expect(shellResult.is_error).not.toBe(true)
+    expect(JSON.stringify(shellResult.content)).toContain(snapshotBlockedSample ? 'Command was NOT executed' : undeclared ? 'FILE_CHANGES_UNVERIFIED' : 'file_changes_report:')
     allowParent.release()
     const [out, err, exit] = await within(Promise.all([stdout, stderr, childProcess.exited]), 30_000)
     if (exit !== 0) throw new Error(`Synthetic parent exit=${exit}; error=${err.slice(0, 300)}`)
@@ -125,7 +131,8 @@ test('background child changes enter only the owning parent turn after completio
     expect(started).toBeDefined()
     expect(completed).toBeDefined()
     expect(completed.task_id).toBe(started.task_id)
-    console.log(`Synthetic background agent: parent=${parentRequests.length}, child=${childRequests.length}; shell=${shell}; failedAfterWrite=${failAfterWrite}; undeclared=${undeclared}`)
+    if (snapshotBlockedSample) expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
+    console.log(`Synthetic background agent: parent=${parentRequests.length}, child=${childRequests.length}; shell=${shell}; failedAfterWrite=${failAfterWrite}; undeclared=${undeclared}; snapshotBlocked=${snapshotBlockedSample}`)
   } finally {
     allowChild.release(); allowParent.release(); childProcess?.kill(); server.stop(true)
     globalThis.fetch = previousFetch
