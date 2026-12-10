@@ -454,7 +454,7 @@ async function countBuiltInToolTokens(
       const estimateTotal = estimates.reduce((s, e) => s + e, 0) || 1
       const distributable = Math.max(
         0,
-        alwaysLoadedTokens - TOOL_TOKEN_COUNT_OVERHEAD,
+        alwaysLoadedTokens - (estimateOnly ? 0 : TOOL_TOKEN_COUNT_OVERHEAD),
       )
       systemToolDetails = toolsForBreakdown
         .map((t, i) => ({
@@ -508,7 +508,7 @@ async function countBuiltInToolTokens(
     for (const [i, tool] of deferredBuiltinTools.entries()) {
       const tokens = Math.max(
         0,
-        (tokensByTool[i] || 0) - TOOL_TOKEN_COUNT_OVERHEAD,
+        (tokensByTool[i] || 0) - (estimateOnly ? 0 : TOOL_TOKEN_COUNT_OVERHEAD),
       )
       const isLoaded = loadedToolNames.has(tool.name)
       deferredBuiltinDetails.push({
@@ -675,10 +675,10 @@ export async function countMcpToolTokens(
     model,
     estimateOnly,
   )
-  // Subtract the single overhead since we made one bulk call
+  // Local estimates contain no API preamble; only subtract it from API counts.
   const totalTokens = Math.max(
     0,
-    (totalTokensRaw || 0) - TOOL_TOKEN_COUNT_OVERHEAD,
+    (totalTokensRaw || 0) - (estimateOnly ? 0 : TOOL_TOKEN_COUNT_OVERHEAD),
   )
 
   // Estimate per-tool proportions for display using local estimation.
