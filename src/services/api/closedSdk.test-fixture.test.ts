@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import Anthropic, { APIError, APIUserAbortError } from '@anthropic-ai/sdk'
 import { createClosedSdkFixture } from './closedSdk.test-fixture.js'
+import { isExplicitToolReferenceRejection } from './toolSearchRejectionPolicy.js'
 
 const params = { model: 'fixture', max_tokens: 64, messages: [{ role: 'user' as const, content: 'fixture' }] }
 
@@ -24,5 +25,18 @@ test('fixture aborts pending SDK fetch without dispatching elsewhere', async () 
   while (fixture.callCount === 0) await Bun.sleep(0)
   controller.abort()
   expect(await pending).toBeInstanceOf(APIUserAbortError)
+  expect(fixture.callCount).toBe(1)
+})
+
+
+test.each([
+  ['matching-reference-reject', true], ['reject-only', false],
+] as const)('structured 400 %s matches only the final request path', async (scenario, expected) => {
+  const fixture = createClosedSdkFixture(scenario)
+  const client = new Anthropic({ apiKey: 'fixture', maxRetries: 0, fetch: fixture.fetch })
+  let error: unknown
+  try { await client.beta.messages.create({ ...params, stream: true }) } catch (e) { error = e }
+  expect(error).toBeInstanceOf(APIError)
+  expect(isExplicitToolReferenceRejection({ error, requestToolReferencePaths: ['messages.3.content.0.content.0.type'], signalAborted: false, retryBudgetRemaining: 1 })).toBe(expected)
   expect(fixture.callCount).toBe(1)
 })

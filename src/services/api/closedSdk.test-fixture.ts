@@ -1,7 +1,8 @@
 /** Test support only. No production module imports this file. The fetch callback
  * ignores its URL and never calls another fetch, socket, or network client. */
-type Scenario = 'reject-then-stream' | 'reject-only' | 'stream-only' | 'wait-for-abort'
+type Scenario = 'reject-then-stream' | 'reject-only' | 'matching-reference-reject' | 'stream-only' | 'wait-for-abort'
 const referencePath = 'messages.1.content.0.content.0.type'
+const matchingReferencePath = 'messages.3.content.0.content.0.type'
 const events = [
   { type: 'message_start', message: { id: 'msg_fixture', type: 'message', role: 'assistant', content: [], model: 'fixture', stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } },
   { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
@@ -30,8 +31,9 @@ export function createClosedSdkFixture(scenario: Scenario) {
         else init?.signal?.addEventListener('abort', abort, { once: true })
       })
     }
-    if (calls === 1 && (scenario === 'reject-only' || scenario === 'reject-then-stream')) {
-      return Response.json({ type: 'error', error: { type: 'invalid_request_error', param: referencePath, message: `${referencePath}: tool_reference is not supported` } }, { status: 400 })
+    if (calls === 1 && (scenario === 'reject-only' || scenario === 'reject-then-stream' || scenario === 'matching-reference-reject')) {
+      const param = scenario === 'matching-reference-reject' ? matchingReferencePath : referencePath
+      return Response.json({ type: 'error', error: { type: 'invalid_request_error', param, message: `${param}: tool_reference is not supported` } }, { status: 400 })
     }
     if ((calls === 2 && scenario === 'reject-then-stream') || (calls === 1 && scenario === 'stream-only')) {
       return new Response(events, { status: 200, headers: { 'content-type': 'text/event-stream' } })

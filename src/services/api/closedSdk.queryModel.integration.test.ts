@@ -9,7 +9,7 @@ import { getToolReferencePaths } from './toolSearchRejectionPolicy.js'
 import { queryModelWithStreaming } from './claude.js'
 import { createClosedSdkFixture } from './closedSdk.test-fixture.js'
 
-async function run(kind: 'stream-only' | 'wait-for-abort', searchMode?: 'true' | 'false') {
+async function run(kind: 'stream-only' | 'wait-for-abort' | 'reject-only' | 'matching-reference-reject', searchMode?: 'true' | 'false') {
   const originalFetch = globalThis.fetch
   const globals = globalThis as typeof globalThis & { MACRO?: { BUILD_TIME: string } }
   const oldMacro = globals.MACRO
@@ -84,4 +84,17 @@ if (IS_SDK_FIXTURE_CHILD) test('real query strips historical references when sea
   expect(result.bodies[0].tools.some((tool: any) => tool.name === 'SyntheticDeferred' && !tool.defer_loading)).toBe(true)
 })
 
-registerIsolatedSdkFixture(import.meta.url, 4)
+if (IS_SDK_FIXTURE_CHILD) test.each([
+  ['matching-reference-reject', 'messages.3.content.0.content.0.type'],
+  ['reject-only', 'messages.1.content.0.content.0.type'],
+] as const)('real query surfaces %s without automatic replay', async (scenario, rejectedPath) => {
+  const result = await run(scenario, 'true')
+  expect(result.calls).toBe(1); expect(result.unexpectedFetches).toBe(0)
+  expect(getToolReferencePaths(result.bodies[0].messages)).toEqual(['messages.3.content.0.content.0.type'])
+  expect(result.seen).toHaveLength(1)
+  expect(result.seen[0].type).toBe('assistant')
+  expect(result.seen[0].isApiErrorMessage).toBe(true)
+  expect(JSON.stringify(result.seen[0])).toContain(rejectedPath)
+})
+
+registerIsolatedSdkFixture(import.meta.url, 6)
