@@ -1,6 +1,6 @@
 import type { ContextBreakdownRow } from '../../lib/contextBreakdown'
 
-export type ContextUsageDetailsStatus = 'ready' | 'pending' | 'loading' | 'unavailable'
+export type ContextUsageDetailsStatus = 'ready' | 'window' | 'pending' | 'loading' | 'unavailable'
 
 export type ContextUsageDetailsProps = {
   variant: 'popover' | 'sheet'
@@ -122,7 +122,11 @@ export function ContextUsageDetails({
           )}
         </div>
 
-        {status === 'ready' ? (
+        {status === 'window' ? (
+          <div className="mt-5 text-sm text-[var(--color-text-secondary)]">
+            {labels.used} / {labels.window}: -- / {formatTokens(maxTokens, true)} Tokens
+          </div>
+        ) : status === 'ready' ? (
           <div className="mt-5">
             <div className="mb-3 text-right font-mono text-xs text-[var(--color-text-secondary)]" title={`${exactTokens(usedTokens)} / ${exactTokens(maxTokens)}`}>
               ~{formatTokens(usedTokens)} / {maxTokens > 0 ? formatTokens(maxTokens, true) : '--'} Tokens
@@ -184,7 +188,12 @@ export function ContextUsageDetails({
         </div>
       </div>
 
-      {status === 'ready' ? (
+      {status === 'window' ? (
+        <div className="mt-3 flex items-baseline justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
+          <span>{labels.used} / {labels.window}</span>
+          <span className="font-mono tabular-nums">-- / {formatTokens(maxTokens, true)} Tokens</span>
+        </div>
+      ) : status === 'ready' ? (
         <>
           <div className="mt-3 flex items-baseline justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
             <span>{labels.used} / {labels.window}</span>

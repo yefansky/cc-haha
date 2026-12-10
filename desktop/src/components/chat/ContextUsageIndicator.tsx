@@ -2,6 +2,7 @@ import { buildContextBreakdown } from '../../lib/contextBreakdown'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { sessionsApi, type SessionContextSnapshot, type SessionContextStatus } from '../../api/sessions'
+import { modelsApi } from '../../api/models'
 import { useTranslation } from '../../i18n'
 import type { ChatState } from '../../types/chat'
 import { useMobileViewport } from '../../hooks/useMobileViewport'
@@ -15,6 +16,7 @@ type Props = {
   chatState: ChatState
   messageCount: number
   runtimeSelectionKey?: string
+  runtimeSelection?: { providerId: string; modelId: string }
   fallbackModelLabel?: string
   draft?: boolean
   compact?: boolean
@@ -35,6 +37,9 @@ const AUTO_REFRESH_MIN_INTERVAL_MS = 10_000
 // Right after a completed turn, compaction, or runtime restart the CLI can
 // still be settling, so retry the event-driven refresh once.
 const FORCED_REFRESH_RETRY_MS = 5_000
+// A transcript estimate may arrive while the server is still collecting the
+// richer live breakdown. Check again with bounded backoff; failures never spin.
+const LIVE_BREAKDOWN_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 8_000] as const
 
 const POPOVER_WIDTH = 400
 const POPOVER_GAP = 8
@@ -88,6 +93,7 @@ export function ContextUsageIndicator({
   chatState,
   messageCount,
   runtimeSelectionKey = '',
+  runtimeSelection,
   fallbackModelLabel,
   draft = false,
   compact = false,
@@ -102,6 +108,20 @@ export function ContextUsageIndicator({
   // presentation so the breakdown is never clipped by chat-column overflow.
   const preferSheet = compact || isMobileBrowser
   const contextEnabled = shouldFetchContext(sessionId, draft, messageCount, chatState)
+  const emptyIdentity = (sessionId || draft) && messageCount === 0 && chatState === 'idle' && runtimeSelection?.modelId
+    ? JSON.stringify([sessionId ?? 'draft', runtimeSelection.providerId, runtimeSelection.modelId]) : null
+  const [emptyWindow, setEmptyWindow] = useState<{ identity: string; value: number } | null>(null)
+  useEffect(() => {
+    if (!emptyIdentity || !runtimeSelection) return
+    let cancelled = false
+    setEmptyWindow(null)
+    void modelsApi.getContextWindow(runtimeSelection.providerId, runtimeSelection.modelId).then(result => {
+      if (!cancelled && result.modelId === runtimeSelection.modelId && typeof result.contextWindow === 'number' && Number.isSafeInteger(result.contextWindow) && result.contextWindow > 0) {
+        setEmptyWindow({ identity: emptyIdentity, value: result.contextWindow })
+      }
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [emptyIdentity, runtimeSelection?.providerId, runtimeSelection?.modelId])
   const [context, setContext] = useState<SessionContextSnapshot | null>(null)
   const [contextSource, setContextSource] = useState<'live' | 'estimate' | null>(null)
   const [contextStatus, setContextStatus] = useState<SessionContextStatus | null>(null)
@@ -217,6 +237,27 @@ export function ContextUsageIndicator({
     }
   }, [refresh])
 
+  const liveBreakdownRetryRef = useRef<{ identity: string; attempts: number }>({ identity: '', attempts: 0 })
+  useEffect(() => {
+    const identity = JSON.stringify([sessionId, runtimeSelectionKey])
+    if (liveBreakdownRetryRef.current.identity !== identity) {
+      liveBreakdownRetryRef.current = { identity, attempts: 0 }
+    }
+    if (contextStatus?.source === 'live') {
+      liveBreakdownRetryRef.current.attempts = 0
+      return
+    }
+    if (!contextEnabled || contextStatus?.source !== 'transcript' || !contextStatus.refreshing) return
+    const attempts = liveBreakdownRetryRef.current.attempts
+    if (attempts >= LIVE_BREAKDOWN_RETRY_DELAYS_MS.length) return
+    const timer = setTimeout(() => {
+      if (!isDocumentVisible() || inFlightRequestRef.current) return
+      liveBreakdownRetryRef.current.attempts += 1
+      void refresh('force')
+    }, LIVE_BREAKDOWN_RETRY_DELAYS_MS[attempts])
+    return () => clearTimeout(timer)
+  }, [contextEnabled, contextStatus, refresh, runtimeSelectionKey, sessionId])
+
   // Compaction and runtime replacement both change context outside the normal
   // message flow. Their completion signals bump this nonce so the meter reads
   // the authoritative process.
@@ -292,11 +333,18 @@ export function ContextUsageIndicator({
     if (typeof document === 'undefined') return
     const refreshIfVisible = () => {
       if (!isDocumentVisible()) return
+      if (contextStatus?.source === 'transcript' && contextStatus.refreshing &&
+        liveBreakdownRetryRef.current.attempts < LIVE_BREAKDOWN_RETRY_DELAYS_MS.length &&
+        !inFlightRequestRef.current) {
+        liveBreakdownRetryRef.current.attempts += 1
+        void refresh('force')
+        return
+      }
       void refresh('auto')
     }
     document.addEventListener('visibilitychange', refreshIfVisible)
     return () => document.removeEventListener('visibilitychange', refreshIfVisible)
-  }, [refresh])
+  }, [contextStatus, refresh])
 
   useEffect(() => {
     if (chatState === 'idle') return
@@ -332,7 +380,8 @@ export function ContextUsageIndicator({
         : 'unavailable'
   const percentage = displayContext ? Math.max(0, Math.min(100, displayContext.percentage)) : 0
   const usedTokens = displayContext?.totalTokens ?? 0
-  const maxTokens = displayContext?.rawMaxTokens ?? 0
+  const fallbackWindow = emptyIdentity && emptyWindow?.identity === emptyIdentity ? emptyWindow.value : undefined
+  const maxTokens = displayContext?.rawMaxTokens ?? fallbackWindow ?? 0
   const freeTokens = Math.max(0, maxTokens - usedTokens)
   const strokeColor = percentage >= 90
     ? 'var(--color-error)'
@@ -360,6 +409,8 @@ export function ContextUsageIndicator({
 
   const detailsStatus: ContextUsageDetailsStatus = displayContext
     ? 'ready'
+    : fallbackWindow !== undefined
+      ? 'window'
     : displayState === 'pending'
       ? 'pending'
       : displayState === 'initial-loading'

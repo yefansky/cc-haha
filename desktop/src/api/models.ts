@@ -6,6 +6,10 @@ type CurrentModelResponse = { model: ModelInfo }
 type EffortResponse = { level: EffortLevel; available: EffortLevel[] }
 
 export const modelsApi = {
+  getContextWindow(providerId: string, modelId: string) {
+    const query = new URLSearchParams({ providerId, modelId })
+    return api.get<{ modelId: string; contextWindow: number | null }>(`/api/models/context-window?${query}`)
+  },
   list() {
     return api.get<ModelsResponse>('/api/models')
   },

@@ -389,6 +389,22 @@ function getPresetModelContextWindows(presetId: string): Record<string, number> 
   return PROVIDER_PRESETS.find((preset) => preset.id === presetId)?.modelContextWindows ?? {}
 }
 
+export function getProviderModelContextWindows(
+  provider: Pick<SavedProvider, 'presetId' | 'baseUrl' | 'modelCatalog' | 'modelContextWindows'>,
+): Record<string, number> {
+  const isSeasunOfficialRoute = provider.presetId === 'seasun' &&
+    ['https://aihub.seasungame.com/aidirect', 'https://aihub.seasungame.com/airoute']
+      .includes(provider.baseUrl.replace(/\/+$/, ''))
+  return {
+    ...getPresetModelContextWindows(provider.presetId),
+    ...(isSeasunOfficialRoute ? SEASUN_OFFICIAL_MODEL_WINDOWS : {}),
+    ...Object.fromEntries((provider.modelCatalog ?? [])
+      .filter((model) => Number.isSafeInteger(model.contextWindow) && model.contextWindow! >= 16000 && model.contextWindow! <= 10000000)
+      .map((model) => [model.id, model.contextWindow!])),
+    ...(provider.modelContextWindows ?? {}),
+  }
+}
+
 function getProviderCapabilityEnv(
   provider: SavedProvider,
   models: SavedProvider['models'],
@@ -472,14 +488,7 @@ export function buildProviderManagedEnv(
   const isSeasunOfficialRoute = provider.presetId === 'seasun' &&
     ['https://aihub.seasungame.com/aidirect', 'https://aihub.seasungame.com/airoute']
       .includes(provider.baseUrl.replace(/\/+$/, ''))
-  const modelContextWindows = {
-    ...getPresetModelContextWindows(provider.presetId),
-    ...(isSeasunOfficialRoute ? SEASUN_OFFICIAL_MODEL_WINDOWS : {}),
-    ...Object.fromEntries((provider.modelCatalog ?? [])
-      .filter((model) => Number.isSafeInteger(model.contextWindow) && model.contextWindow! >= 16000 && model.contextWindow! <= 10000000)
-      .map((model) => [model.id, model.contextWindow!])),
-    ...(provider.modelContextWindows ?? {}),
-  }
+  const modelContextWindows = getProviderModelContextWindows(provider)
 
   const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
   const providerCapabilityEnv = getProviderCapabilityEnv(provider, models)

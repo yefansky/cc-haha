@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   getTasksForList: vi.fn(),
   resetTaskList: vi.fn(),
   getProviderAuthStatus: vi.fn(),
+  getContextWindow: vi.fn(),
   wsClearHandlers: vi.fn(),
   wsConnect: vi.fn(),
   wsOnMessage: vi.fn(),
@@ -26,6 +27,11 @@ const mocks = vi.hoisted(() => ({
   isMobile: false,
   isTauriRuntime: false,
 }))
+
+vi.mock('../api/models', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/models')>()
+  return { ...actual, modelsApi: { ...actual.modelsApi, getContextWindow: mocks.getContextWindow } }
+})
 
 vi.mock('../api/sessions', () => ({
   sessionsApi: {
@@ -233,6 +239,7 @@ describe('EmptySession', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.getContextWindow.mockImplementation(async (_providerId, modelId) => ({ modelId, contextWindow: 128_000 }))
     mocks.webviewDragHandlers.length = 0
     mocks.isMobile = false
     mocks.isTauriRuntime = false
@@ -276,6 +283,25 @@ describe('EmptySession', () => {
       hasAuth: true,
       source: 'cc-haha-provider',
     })
+  })
+
+  it('requests the selected draft model window before the first message', async () => {
+    useSessionRuntimeStore.getState().setSelection('__draft__', { providerId: 'selected', modelId: 'selected-model' })
+    render(<EmptySession />)
+    await waitFor(() => expect(mocks.getContextWindow).toHaveBeenCalledWith('selected', 'selected-model'))
+    fireEvent.click(screen.getByTestId('context-usage-indicator'))
+    expect(await screen.findByTestId('context-usage-popover')).toHaveTextContent('-- / 128K Tokens')
+    expect(mocks.createSession).not.toHaveBeenCalled()
+  })
+
+  it('uses the active provider and selected model for a draft without an explicit selection', async () => {
+    useSettingsStore.setState({ currentModel: { id: 'active-model', name: 'Active', description: '', context: '' } })
+    useProviderStore.setState({ activeId: 'active-provider' })
+    const { unmount } = render(<EmptySession />)
+    await waitFor(() => expect(mocks.getContextWindow).toHaveBeenCalledWith('active-provider', 'active-model'))
+    expect(mocks.createSession).not.toHaveBeenCalled()
+    unmount()
+    useSettingsStore.setState({ currentModel: null })
   })
 
   afterEach(() => {
