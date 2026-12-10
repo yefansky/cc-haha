@@ -35,6 +35,7 @@ import {
 import {
   executeSessionRewind,
   previewBackgroundEditRestore,
+  listBackgroundEditOperations,
   executeBackgroundEditRestore,
   getSessionTurnCheckpointDiff,
   listSessionTurnCheckpoints,
@@ -186,6 +187,9 @@ export async function handleSessionsApi(
 
     if (subResource === 'background-operations') {
       const operationId = segments[4]
+      if (!operationId && segments.length === 4 && req.method === 'GET') {
+        return Response.json({ operations: await listBackgroundEditOperations(sessionId) })
+      }
       if (!operationId || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(operationId) || segments.length !== 5) throw ApiError.badRequest('A valid operation ID is required')
       if (req.method === 'GET') return Response.json(await previewBackgroundEditRestore(sessionId, operationId))
       if (req.method === 'POST') return Response.json(await sessionMutationCoordinator.enqueue(sessionId, () => executeBackgroundEditRestore(sessionId, operationId)))

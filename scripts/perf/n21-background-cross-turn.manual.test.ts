@@ -110,6 +110,17 @@ test('background GBK Edit runs after an actual second user turn', async () => {
     expect(evidence.beforeSha256).toBe(createHash('sha256').update(original).digest('hex'))
     expect(evidence.afterSha256).toBe(createHash('sha256').update(changed).digest('hex'))
     expect(await readFile(join(home,'.claude','file-history',sessionId,evidence.backupFileName))).toEqual(original)
+    const listUrl = new URL(`http://127.0.0.1/api/sessions/${sessionId}/background-operations`)
+    const list = await handleSessionsApi(new Request(listUrl),listUrl,['api','sessions',sessionId,'background-operations'])
+    expect(list.status).toBe(200)
+    expect((await list.json() as any).operations).toEqual([{ operationId: evidence.operationId, agentId: evidence.agentId, parentToolUseId: 'n21-agent', userMessageId: second!.id, filePath: evidence.filePath, status: 'captured', kind: 'file_edit' }])
+    // A pre-feature transcript has no operation metadata and yields an empty list.
+    const loadEvidence = sessionService.getSessionMessagesWithEvidence
+    try {
+      ;(sessionService as any).getSessionMessagesWithEvidence = async () => ({ transcriptEvidenceComplete: true, messages: [{ type: 'user', id: 'legacy-user', content: 'legacy' }] })
+      const legacy = await handleSessionsApi(new Request(listUrl),listUrl,['api','sessions',sessionId,'background-operations'])
+      expect(legacy.status).toBe(200); expect((await legacy.json() as any).operations).toEqual([])
+    } finally { (sessionService as any).getSessionMessagesWithEvidence = loadEvidence }
     const operationUrl = new URL(`http://127.0.0.1/api/sessions/${sessionId}/background-operations/${evidence.operationId}`)
     const segments = ['api','sessions',sessionId,'background-operations',evidence.operationId]
     const preview = await handleSessionsApi(new Request(operationUrl),operationUrl,segments)

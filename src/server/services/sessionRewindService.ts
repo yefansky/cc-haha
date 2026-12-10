@@ -1474,10 +1474,13 @@ type BackgroundEditEvidence = {
   beforeExists?: boolean; backupFileName: string | null; beforeSha256: string | null; afterSha256: string;
 }
 
-async function findBackgroundEditEvidence(sessionId: string, operationId: string): Promise<BackgroundEditEvidence> {
+type ValidatedBackgroundEdit = { evidence: BackgroundEditEvidence; parentToolUseId: string }
+
+async function collectBackgroundEditEvidence(sessionId: string): Promise<ValidatedBackgroundEdit[]> {
   const { messages, transcriptEvidenceComplete } = await sessionService.getSessionMessagesWithEvidence(sessionId)
   if (!transcriptEvidenceComplete) throw ApiError.conflict('Session evidence is incomplete; operation cannot be restored.')
   const calls = new Map<string, { path: string; parent: string }>()
+  const userMessageIds = new Set(messages.filter(item => item.type === 'user').map(item => item.id))
   for (const message of messages) {
     if (message.type !== 'tool_use' || !message.parentToolUseId || !Array.isArray(message.content)) continue
     for (const block of message.content as any[]) {
@@ -1486,28 +1489,45 @@ async function findBackgroundEditEvidence(sessionId: string, operationId: string
       }
     }
   }
-  const matches: BackgroundEditEvidence[] = []
+  const matches: ValidatedBackgroundEdit[] = []
   for (const message of messages) {
     if (message.type !== 'tool_result' || !message.parentToolUseId || !Array.isArray(message.content)) continue
     const blocks = (message.content as any[]).filter(block => block?.type === 'tool_result')
     if (blocks.length !== 1 || blocks[0].is_error === true) continue
     const call = calls.get(blocks[0].tool_use_id)
     const value = (message.toolUseResult as any)?.backgroundOperation as BackgroundEditEvidence | undefined
-    if (!call || call.parent !== message.parentToolUseId || !value || value.operationId !== operationId) continue
+    if (!call || call.parent !== message.parentToolUseId || !value || typeof value.operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(value.operationId)) continue
     if (value.version !== 1 || value.kind !== 'file_edit' || value.status !== 'captured' || value.sessionId !== sessionId ||
         typeof value.filePath !== 'string' || !isAbsolute(value.filePath) || !isAbsolute(call.path) ||
         toFileIdentityPath(resolve(call.path)) !== toFileIdentityPath(value.filePath) ||
-        typeof value.userMessageId !== 'string' || !messages.some(item => item.type === 'user' && item.id === value.userMessageId) ||
+        typeof value.userMessageId !== 'string' || !userMessageIds.has(value.userMessageId) ||
         typeof value.agentId !== 'string' || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
     if (value.beforeExists === false) {
       if (value.backupFileName !== null || value.beforeSha256 !== null) continue
     } else if ((value.beforeExists !== undefined && value.beforeExists !== true) ||
         typeof value.backupFileName !== 'string' || !/^[0-9a-f]{16}@v1-[0-9a-f-]{36}$/i.test(value.backupFileName) ||
-        !value.backupFileName.endsWith(`-${operationId}`) || typeof value.beforeSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(value.beforeSha256)) continue
-    matches.push(value)
+        !value.backupFileName.endsWith(`-${value.operationId}`) || typeof value.beforeSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(value.beforeSha256)) continue
+    matches.push({ evidence: value, parentToolUseId: message.parentToolUseId })
   }
+  return matches
+}
+
+async function findBackgroundEditEvidence(sessionId: string, operationId: string): Promise<BackgroundEditEvidence> {
+  const matches = (await collectBackgroundEditEvidence(sessionId)).filter(item => item.evidence.operationId === operationId)
   if (matches.length !== 1) throw ApiError.notFound('Background operation evidence is unavailable or ambiguous.')
-  return matches[0]!
+  return matches[0]!.evidence
+}
+
+/** Captured describes persisted evidence, not the file's current restorability. */
+export async function listBackgroundEditOperations(sessionId: string) {
+  const items = await collectBackgroundEditEvidence(sessionId)
+  const counts = new Map<string, number>()
+  for (const item of items) counts.set(item.evidence.operationId, (counts.get(item.evidence.operationId) ?? 0) + 1)
+  return items.filter(item => counts.get(item.evidence.operationId) === 1).map(({ evidence, parentToolUseId }) => ({
+    operationId: evidence.operationId, agentId: evidence.agentId, parentToolUseId,
+    userMessageId: evidence.userMessageId, filePath: evidence.filePath, status: evidence.status,
+    kind: evidence.kind,
+  }))
 }
 
 async function prepareBackgroundEditRestore(sessionId: string, operationId: string) {
