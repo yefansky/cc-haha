@@ -1969,14 +1969,14 @@ function summarizeTokenUsageFromHistory(messages: MessageEntry[]): TokenUsage | 
 }
 
 async function fetchAndMapSessionHistory(sessionId: string) {
-  const { messages, taskNotifications } = await sessionsApi.getMessages(sessionId)
+  const { messages, taskNotifications, transcriptMessageCount } = await sessionsApi.getMessages(sessionId)
   const uiMessages = mapHistoryMessagesToUiMessages(messages)
   const restoredNotifications = {
     ...reconstructAgentNotifications(messages),
     ...agentNotificationRecordFromList(taskNotifications ?? []),
   }
   return {
-    rawMessages: messages,
+    transcriptMessageCount,
     uiMessages,
     activeGoal: deriveActiveGoalFromMessages(uiMessages),
     restoredNotifications,
@@ -2795,7 +2795,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           }
         })
         const {
-          rawMessages,
+          transcriptMessageCount,
           uiMessages,
           activeGoal,
           restoredNotifications,
@@ -2806,11 +2806,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         } = await fetchAndMapSessionHistory(sessionId)
         const expectedMessageCount = useSessionStore.getState().sessions
           .find((session) => session.id === sessionId)?.messageCount
-        if (expectedMessageCount !== undefined && rawMessages.length < expectedMessageCount) {
+        if (
+          expectedMessageCount !== undefined &&
+          transcriptMessageCount !== undefined &&
+          transcriptMessageCount < expectedMessageCount
+        ) {
           set((state) => ({
             sessions: updateSessionIn(state.sessions, sessionId, () => ({
               historyStatus: 'error',
-              historyError: `History snapshot incomplete (${rawMessages.length}/${expectedMessageCount})`,
+              historyError: `History snapshot incomplete (${transcriptMessageCount}/${expectedMessageCount})`,
             })),
           }))
           scheduleAbortedHistoryLoadRetry(get, sessionId)
