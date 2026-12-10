@@ -579,6 +579,7 @@ export async function loadMessagesFromJsonlPath(path: string): Promise<{
 export async function loadConversationForResume(
   source: string | LogOption | undefined,
   sourceJsonlFile: string | undefined,
+  fileHistoryCopyMode: 'legacy' | 'skip' | 'require' = 'legacy',
 ): Promise<{
   messages: Message[]
   turnInterruptionState: TurnInterruptionState
@@ -669,8 +670,16 @@ export async function loadConversationForResume(
         await copyPlanForResume(log, asSessionId(sessionId))
       }
 
-      // Copy file history for resume
-      void copyFileHistoryForResume(log)
+      // A fork needs its own backups before any rewind can use them. Normal
+      // CLI resume keeps the original session and must not copy to a transient ID.
+      if (fileHistoryCopyMode === 'require') {
+        const copyResult = await copyFileHistoryForResume(log)
+        if (copyResult.failedSnapshots > 0) {
+          throw new Error('Could not safely copy file checkpoints for the new session. No files were restored.')
+        }
+      } else if (fileHistoryCopyMode === 'legacy') {
+        void copyFileHistoryForResume(log)
+      }
 
       messages = recoverMalformedMessageBlocks(log.messages)
       checkResumeConsistency(messages)

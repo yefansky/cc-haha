@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 
@@ -108,6 +109,20 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
         if (!checkpointSample || process.env.EXPECT_CHILD_RESTORE !== '1') throw new Error('CLI rewind sample requires a restorable child checkpoint')
         const changedBytes = await readFile(target)
         const missingSample = process.env.CLI_MISSING_SAMPLE === '1'
+        const forkConflict = process.env.CLI_FORK_CONFLICT_SAMPLE === '1'
+        const forkSample = forkConflict || process.env.CLI_FORK_SAMPLE === '1'
+        const forkId = randomUUID()
+        let conflictingBackup: string | undefined
+        if (forkConflict) {
+          const matches = Array.from(new Bun.Glob(`**/${sessionId}.jsonl`).scanSync({ cwd: join(home, '.claude', 'projects'), absolute: true }))
+          const entries = (await readFile(matches[0]!, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+          const update = entries.find(entry => entry.type === 'file-history-snapshot' && entry.isSnapshotUpdate)
+          const backup = (Object.values(update.snapshot.trackedFileBackups) as any[])[0].backupFileName
+          const forkDir = join(home, '.claude', 'file-history', forkId)
+          await mkdir(forkDir, { recursive: true })
+          conflictingBackup = join(forkDir, backup)
+          await writeFile(conflictingBackup, 'conflicting fixture')
+        }
         if (missingSample) {
           const matches = Array.from(new Bun.Glob(`**/${sessionId}.jsonl`).scanSync({ cwd: join(home, '.claude', 'projects'), absolute: true }))
           expect(matches).toHaveLength(1)
@@ -117,9 +132,18 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
           for (const backup of Object.values(update.snapshot.trackedFileBackups) as any[]) backup.backupFileName = 'nonexistent-fixture@v1'
           await writeFile(matches[0]!, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n')
         }
-        const resumed = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '-p', '--resume', sessionId, '--rewind-files', prompt!.id], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
+        const resumed = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '-p', '--resume', sessionId, ...(forkSample ? ['--fork-session', '--session-id', forkId] : []), '--rewind-files', prompt!.id], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
         const timer = setTimeout(() => resumed.kill(), 45_000)
         const [resumeOut, resumeErr, resumeExit] = await Promise.all([new Response(resumed.stdout).text(), new Response(resumed.stderr).text(), resumed.exited]); clearTimeout(timer)
+        if (forkConflict) {
+          expect(resumeExit).not.toBe(0)
+          expect(resumeOut).not.toContain('Files rewound to state at message')
+          expect(resumeErr).toContain('Could not safely copy file checkpoints')
+          expect(await readFile(target)).toEqual(changedBytes)
+          expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
+          expect(await readFile(conflictingBackup!, 'utf8')).toBe('conflicting fixture')
+          return
+        }
         if (missingSample) {
           expect(resumeExit).not.toBe(0)
           expect(resumeErr).toContain('Failed to rewind')
