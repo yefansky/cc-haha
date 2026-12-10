@@ -36,6 +36,8 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
   const withManifest = process.env.MANIFEST_SAMPLE === '1'
   const failAfterWrite = process.env.SHELL_EXIT_SAMPLE === '1'
   const streamOutput = process.env.STREAM_OUTPUT_SAMPLE === '1'
+  const persistSession = process.env.PERSIST_SAMPLE === '1'
+  if (persistSession && (!streamOutput || !shell)) throw new Error('Persistence fixture requires stream output and a shell')
   const spoofStdout = process.env.SPOOF_SAMPLE === '1'
   const forgedArg = join(workspace, 'forged.txt').replaceAll('\\', '/')
   if (shell && (!python || /['\"]/.test(python) || /['\"]/.test(targetArg))) throw new Error('Unsafe fixture executable or path')
@@ -60,7 +62,7 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
     HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home,
     XDG_DATA_HOME: home, XDG_STATE_HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), TEMP: root, TMP: root, TMPDIR: root,
     CALLER_DIR: workspace, PWD: workspace, CI: '1', NODE_ENV: 'production', CC_HAHA_SKIP_DOTENV: '1',
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1', DISABLE_AUTOUPDATER: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_SKIP_PROMPT_HISTORY: persistSession ? '0' : '1', DISABLE_AUTOUPDATER: '1',
     DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_USE_POWERSHELL_TOOL: '1',
     ANTHROPIC_API_KEY: 'fake-loopback-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`, ANTHROPIC_MODEL: 'claude-sonnet-4-5',
     CC_HAHA_EXPERIMENTAL_COMPACT_TODO: process.env.TODO_COMPACT_SAMPLE === '1' ? '1' : '0',
@@ -134,6 +136,34 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
       const actualFiles = collectShellOutputFiles(entries, workspace).map(path => path.toLowerCase())
       expect(actualFiles).toEqual([targetArg.toLowerCase()])
       if (spoofStdout) expect(actualFiles).not.toContain(forgedArg.toLowerCase())
+      if (persistSession) {
+        const sessionId = events.find(event => typeof event.session_id === 'string')?.session_id
+        expect(sessionId).toMatch(/^[0-9a-f-]{36}$/i)
+        const previousConfig = process.env.CLAUDE_CONFIG_DIR
+        const previousFetch = globalThis.fetch
+        try {
+          process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
+          globalThis.fetch = (async () => { throw new Error('Network disabled in parent fixture') }) as unknown as typeof fetch
+          const { sessionService } = await import('../../src/server/services/sessionService.js')
+          const persisted = await sessionService.getSessionMessagesWithEvidence(sessionId)
+          expect(persisted.transcriptEvidenceComplete).toBe(true)
+          expect(collectShellOutputFiles(persisted.messages, workspace).map(path => path.toLowerCase())).toEqual([targetArg.toLowerCase()])
+          const { handleSessionsApi } = await import('../../src/server/api/sessions.js')
+          const url = new URL(`http://127.0.0.1/api/sessions/${sessionId}/turn-checkpoints`)
+          const response = await handleSessionsApi(new Request(url), url, ['api', 'sessions', sessionId, 'turn-checkpoints'])
+          expect(response.status).toBe(200)
+          const body = await response.json() as { checkpoints: Array<{ target: { targetUserMessageId: string }; reportedFiles: string[] }> }
+          const prompt = persisted.messages.find(message => message.type === 'user' && message.content === 'Run the fixture.')
+          expect(prompt).toBeDefined()
+          const checkpoint = body.checkpoints.find(item => item.target.targetUserMessageId === prompt!.id)
+          expect(checkpoint).toBeDefined()
+          expect(checkpoint!.reportedFiles.map(path => path.toLowerCase())).toContain(targetArg.toLowerCase())
+          if (spoofStdout) expect(body.checkpoints.flatMap(item => item.reportedFiles).map(path => path.toLowerCase())).not.toContain(forgedArg.toLowerCase())
+        } finally {
+          globalThis.fetch = previousFetch
+          if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig
+        }
+      }
     }
     console.log(`Synthetic search fixture: ${requests.length} requests; compact=${process.env.TODO_COMPACT_SAMPLE === '1'}; shell=${shell ?? 'none'}; failedAfterWrite=${failAfterWrite}`)
   } finally { server.stop(true); console.log(`Isolated synthetic runtime retained at: ${root}`) }
