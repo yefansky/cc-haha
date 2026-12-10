@@ -164,6 +164,13 @@ if (IS_SDK_FIXTURE_CHILD) test('a progressing Codex tool stall retries once and 
   expect(result.seen.filter(message => message.type === 'system' && message.subtype === 'streaming_fallback' && message.cause === 'stream_retry')).toHaveLength(1)
 }, 15_000)
 
+if (IS_SDK_FIXTURE_CHILD) test('an ordinary provider response cannot opt into Codex retries with a header', async () => {
+  const result = await runFixture('codex-recover')
+  expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(result.exists).toBe(false)
+}, 15_000)
+
 if (IS_SDK_FIXTURE_CHILD) test('a valid but unfinished Codex tool is discarded before recovery', async () => {
   const result = await runFixture('codex-valid-recover')
   expect(result.requests).toBe(2)
@@ -204,4 +211,4 @@ if (IS_SDK_FIXTURE_CHILD) test('Codex cancellation never triggers a stalled-inpu
   expect(result.exists).toBe(false)
 }, 15_000)
 
-registerIsolatedSdkFixture(import.meta.url, 20)
+registerIsolatedSdkFixture(import.meta.url, 21)
