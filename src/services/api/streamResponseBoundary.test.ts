@@ -16,6 +16,14 @@ function assistant(uuid: string): AssistantMessage {
 }
 
 describe('stream response boundary', () => {
+  test.each(['max_tokens', 'model_context_window_exceeded'] as const)('does not auto-continue %s after possible server activity', stopReason => {
+    for (const truncatedToolUse of [false, true]) {
+      const error = createOutputLimitErrorMessage({ stopReason, maxOutputTokens: 32000, truncatedToolUse, possibleServerActivity: true })
+      expect(error.apiError).toBeUndefined()
+      expect(JSON.stringify(error.message.content)).toContain('check the external state')
+      if (truncatedToolUse) expect(JSON.stringify(error.message.content)).toContain('not executed')
+    }
+  })
   test('drops a local tool block when max_tokens proves it was truncated', () => {
     const buffer = new StreamAssistantCommitBuffer<AssistantMessage>({
       deferToolUseCommit: true,

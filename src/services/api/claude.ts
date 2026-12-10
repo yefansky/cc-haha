@@ -2625,7 +2625,7 @@ async function* queryModel(
               logEvent("tengu_max_tokens_reached", {
                 max_tokens: maxOutputTokens,
               });
-              yield createOutputLimitErrorMessage({ stopReason, maxOutputTokens, truncatedToolUse: outputLimitCommit?.truncatedToolUse ?? false });
+              yield createOutputLimitErrorMessage({ stopReason, maxOutputTokens, truncatedToolUse: outputLimitCommit?.truncatedToolUse ?? false, possibleServerActivity: hasCodexServerActivity() });
             }
 
             if (stopReason === "model_context_window_exceeded") {
@@ -2636,7 +2636,7 @@ async function* queryModel(
               // Reuse the max_output_tokens recovery path — from the model's
               // perspective, both mean "response was cut off, continue from
               // where you left off."
-              yield createOutputLimitErrorMessage({ stopReason, maxOutputTokens, truncatedToolUse: outputLimitCommit?.truncatedToolUse ?? false });
+              yield createOutputLimitErrorMessage({ stopReason, maxOutputTokens, truncatedToolUse: outputLimitCommit?.truncatedToolUse ?? false, possibleServerActivity: hasCodexServerActivity() });
             }
             break;
           }

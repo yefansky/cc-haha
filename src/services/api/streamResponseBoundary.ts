@@ -32,12 +32,16 @@ export function createOutputLimitErrorMessage({
   stopReason,
   maxOutputTokens,
   truncatedToolUse,
+  possibleServerActivity = false,
 }: {
   stopReason: OutputLimitStopReason
   maxOutputTokens: number
   truncatedToolUse: boolean
+  possibleServerActivity?: boolean
 }): AssistantMessage {
-  const content = stopReason === 'max_tokens'
+  const content = possibleServerActivity
+    ? `${API_ERROR_MESSAGE_PREFIX}: The response reached its output limit after possible server-side tool activity. Automatic continuation was stopped; check the external state before retrying.${truncatedToolUse ? ' The incomplete local tool call was not executed.' : ''}`
+    : stopReason === 'max_tokens'
     ? truncatedToolUse
       ? `${API_ERROR_MESSAGE_PREFIX}: The model's tool call was truncated after reaching the ${maxOutputTokens} output token maximum, so it was not executed.`
       : `${API_ERROR_MESSAGE_PREFIX}: Claude's response exceeded the ${maxOutputTokens} output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.`
@@ -47,7 +51,7 @@ export function createOutputLimitErrorMessage({
 
   return createAssistantAPIErrorMessage({
     content,
-    ...(truncatedToolUse ? undefined : { apiError: 'max_output_tokens' }),
+    ...(truncatedToolUse || possibleServerActivity ? undefined : { apiError: 'max_output_tokens' }),
     error: 'max_output_tokens',
   })
 }
