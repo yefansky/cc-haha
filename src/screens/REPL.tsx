@@ -1,3 +1,4 @@
+import { createCurrentUserMessageIdGetter } from '../utils/currentUserMessageId.js';
 import { c as _c } from "react/compiler-runtime";
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { feature } from 'bun:bundle';
@@ -2440,6 +2441,7 @@ export function REPL({
       setAppState,
       messages,
       setMessages,
+      getCurrentUserMessageId: createCurrentUserMessageIdGetter(() => messagesRef.current),
       updateFileHistoryState(updater: (prev: FileHistoryState) => FileHistoryState) {
         // Perf: skip the setState when the updater returns the same reference
         // (e.g. fileHistoryTrackEdit returns `state` when the file is already
