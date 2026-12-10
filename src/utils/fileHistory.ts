@@ -899,6 +899,44 @@ export async function readBackupFileSafely(
   }
 }
 
+async function backupsMatchSafely(
+  backupFileName: string,
+  sourceSession: string,
+  destinationSession: string,
+): Promise<boolean> {
+  const source = await openBackupFileSafely(backupFileName, sourceSession)
+  try {
+    const destination = await openBackupFileSafely(backupFileName, destinationSession)
+    try {
+      const [sourceBefore, destBefore] = await Promise.all([source.stat(), destination.stat()])
+      if (sourceBefore.size !== destBefore.size || (sourceBefore.mode & 0o7777) !== (destBefore.mode & 0o7777)) return false
+      const sourceBuffer = Buffer.allocUnsafe(64 * 1024)
+      const destBuffer = Buffer.allocUnsafe(64 * 1024)
+      const readChunk = async (handle: FileHandle, buffer: Buffer, length: number, position: number) => {
+        let offset = 0
+        while (offset < length) {
+          const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset)
+          if (bytesRead === 0) return false
+          offset += bytesRead
+        }
+        return true
+      }
+      for (let position = 0; position < sourceBefore.size; position += sourceBuffer.length) {
+        const length = Math.min(sourceBuffer.length, sourceBefore.size - position)
+        if (!await readChunk(source, sourceBuffer, length, position) || !await readChunk(destination, destBuffer, length, position)) return false
+        if (!sourceBuffer.subarray(0, length).equals(destBuffer.subarray(0, length))) return false
+      }
+      const [sourceAfter, destAfter] = await Promise.all([source.stat(), destination.stat()])
+      const unchanged = (before: Stats, after: Stats) => sameFileIdentity(before, after) && before.size === after.size && before.mode === after.mode && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs
+      return unchanged(sourceBefore, sourceAfter) && unchanged(destBefore, destAfter)
+    } finally {
+      await destination.close()
+    }
+  } finally {
+    await source.close()
+  }
+}
+
 async function assertSafeDirectoryEntriesUnchanged(
   entries: SafeDirectoryEntry[],
 ): Promise<void> {
@@ -1437,11 +1475,7 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<{ failed
               } catch (e: unknown) {
                 const code = getErrnoCode(e)
                 if (code === 'EEXIST') {
-                  const [source, destination] = await Promise.all([
-                    readBackupFileSafely(backupFileName, previousSessionId),
-                    readBackupFileSafely(backupFileName, sessionId),
-                  ])
-                  if (!source.content.equals(destination.content) || (source.mode & 0o7777) !== (destination.mode & 0o7777)) {
+                  if (!await backupsMatchSafely(backupFileName, previousSessionId, sessionId)) {
                     throw new Error('FileHistory: Existing resume backup does not match source')
                   }
                   return

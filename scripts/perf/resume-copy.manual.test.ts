@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, mkdtemp, open, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { getIsInteractive, getSessionId, setIsInteractive, switchSession } from '../../src/bootstrap/state.js'
 import type { LogOption } from '../../src/types/logs.js'
@@ -24,6 +24,35 @@ test('resume copy rejects a conflicting existing backup without overwriting it',
     expect(await readFile(join(destDir, backup), 'utf8')).toBe('different contents')
     expect(await readFile(join(sourceDir, backup), 'utf8')).toBe('source contents')
     expect((await stat(join(sourceDir, backup))).nlink).toBe(1)
+  } finally {
+    switchSession(originalSession); setIsInteractive(previousInteractive)
+    if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig
+    console.log(`Synthetic resume-copy fixture retained: ${root}`)
+  }
+}, 30000)
+
+test.each(['hardlink', 'mode'] as const)('rejects an existing backup with unsafe %s', async scenario => {
+  const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/resume-copy-')
+  const previousConfig = process.env.CLAUDE_CONFIG_DIR, previousInteractive = getIsInteractive(), originalSession = getSessionId()
+  const source = randomUUID(), destination = randomUUID(), backup = 'fixture@v1'
+  try {
+    process.env.CLAUDE_CONFIG_DIR = root
+    setIsInteractive(true); switchSession(destination as typeof originalSession)
+    const sourceDir = join(root, 'file-history', source), destDir = join(root, 'file-history', destination)
+    await mkdir(sourceDir, { recursive: true }); await mkdir(destDir, { recursive: true })
+    await writeFile(join(sourceDir, backup), 'source contents')
+    if (scenario === 'hardlink') {
+      const other = join(root, 'other.txt')
+      await writeFile(other, 'source contents'); await link(other, join(destDir, backup))
+    } else {
+      await writeFile(join(destDir, backup), 'source contents')
+      await chmod(join(destDir, backup), 0o444)
+      expect((await stat(join(sourceDir, backup))).mode & 0o7777).not.toBe((await stat(join(destDir, backup))).mode & 0o7777)
+    }
+    const snapshot = { messageId: randomUUID(), timestamp: new Date(), trackedFileBackups: { 'fixture.txt': { backupFileName: backup, version: 1, backupTime: new Date() } } }
+    const result = await copyFileHistoryForResume({ messages: [{ sessionId: source }], fileHistorySnapshots: [snapshot] } as unknown as LogOption)
+    expect(result.failedSnapshots).toBe(1)
+    expect(await readFile(join(destDir, backup), 'utf8')).toBe('source contents')
   } finally {
     switchSession(originalSession); setIsInteractive(previousInteractive)
     if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig
@@ -60,3 +89,36 @@ test.each(['missing-destination', 'matching-destination', 'missing-source'] as c
     }
   }, 30000,
 )
+
+test.each(['equal', 'different-tail'] as const)('compares a large existing backup without whole-file reads: %s', async scenario => {
+  const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/resume-copy-')
+  const previousConfig = process.env.CLAUDE_CONFIG_DIR, previousInteractive = getIsInteractive(), originalSession = getSessionId()
+  const source = randomUUID(), destination = randomUUID(), backup = 'fixture@v1'
+  try {
+    process.env.CLAUDE_CONFIG_DIR = root
+    setIsInteractive(true); switchSession(destination as typeof originalSession)
+    const sourceDir = join(root, 'file-history', source), destDir = join(root, 'file-history', destination)
+    await mkdir(sourceDir, { recursive: true }); await mkdir(destDir, { recursive: true })
+    const bytes = Buffer.alloc(3 * 1024 * 1024 + 7, 0x61), dest = Buffer.from(bytes)
+    if (scenario === 'different-tail') dest[dest.length - 1] = 0x62
+    await writeFile(join(sourceDir, backup), bytes); await writeFile(join(destDir, backup), dest)
+    const snapshot = { messageId: randomUUID(), timestamp: new Date(), trackedFileBackups: { 'fixture.txt': { backupFileName: backup, version: 1, backupTime: new Date() } } }
+    const log = { messages: [{ sessionId: source }], fileHistorySnapshots: [snapshot] } as unknown as LogOption
+    const probe = await open(join(sourceDir, backup), 'r')
+    const prototype = Object.getPrototypeOf(probe) as { readFile: (...args: unknown[]) => Promise<unknown> }
+    await probe.close()
+    const originalReadFile = prototype.readFile
+    let wholeFileReads = 0
+    prototype.readFile = async function (...args: unknown[]) { wholeFileReads++; return Reflect.apply(originalReadFile, this, args) as Promise<unknown> }
+    try {
+      const result = await copyFileHistoryForResume(log)
+      expect(result.failedSnapshots).toBe(scenario === 'equal' ? 0 : 1)
+      expect(wholeFileReads).toBe(0)
+    } finally { prototype.readFile = originalReadFile }
+    expect(await readFile(join(destDir, backup))).toEqual(dest)
+  } finally {
+    switchSession(originalSession); setIsInteractive(previousInteractive)
+    if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig
+    console.log(`Synthetic resume-copy fixture retained: ${root}`)
+  }
+}, 30000)
