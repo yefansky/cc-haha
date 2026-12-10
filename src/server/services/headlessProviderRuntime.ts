@@ -10,11 +10,15 @@ export async function createHeadlessProviderRuntime(
   model: string,
   cwd: string,
   inherited: NodeJS.ProcessEnv = process.env,
+  options: { experimentalToolSearch?: boolean } = {},
 ) {
   if (provider.runtimeKind && provider.runtimeKind !== 'anthropic_compatible') {
     throw Object.assign(new Error('This provider runtime is not supported by the independent CLI'), { code: 'RUNTIME_UNSUPPORTED' })
   }
   const snapshot = structuredClone(provider)
+  if (options.experimentalToolSearch && snapshot.modelCatalog?.find(entry => entry.id === model)?.transport?.apiFormat !== 'anthropic') {
+    throw new Error('Experimental tool search requires an explicit anthropic model transport')
+  }
   snapshot.models = { ...snapshot.models, main: model }
   const env = { ...inherited }
   for (const key of [...getManagedEnvKeys(), ...providerIntegrations.managedEnvKeys(),
@@ -36,7 +40,7 @@ export async function createHeadlessProviderRuntime(
         fetch(req) {
           const url = new URL(req.url)
           if (url.pathname !== route || req.method !== 'POST') return new Response(null, { status: 404 })
-          return handleProxyRequest(req, url, { networkSettings: settings, traceCapture: false })
+          return handleProxyRequest(req, url, { networkSettings: settings, traceCapture: false, experimentalToolSearchModel: options.experimentalToolSearch ? model : undefined })
         },
       })
     }
@@ -58,6 +62,7 @@ export async function createHeadlessProviderRuntime(
       DEBUG: '0', DEBUG_SDK: '0',
       DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
     })
+    if (options.experimentalToolSearch) env.ENABLE_TOOL_SEARCH = 'true'
     return {
       env,
       // Used only for output redaction, never printed or persisted.

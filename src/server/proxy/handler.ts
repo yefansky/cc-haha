@@ -225,7 +225,7 @@ function proxyResponseHeaders(upstream: Response, contentType: string): Headers 
   return headers
 }
 
-export async function handleProxyRequest(req: Request, url: URL, options?: { networkSettings?: NetworkSettings; traceCapture?: boolean }): Promise<Response> {
+export async function handleProxyRequest(req: Request, url: URL, options?: { networkSettings?: NetworkSettings; traceCapture?: boolean; experimentalToolSearchModel?: string }): Promise<Response> {
   const providerMatch = url.pathname.match(/^\/proxy\/providers\/([^/]+)\/v1\/messages$/)
   const scopeMatch = url.pathname.match(/^\/proxy\/scopes\/([^/]+)\/v1\/messages$/)
   const providerId = providerMatch ? decodeURIComponent(providerMatch[1]!) : undefined
@@ -304,6 +304,8 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
         'content-type': 'application/json',
         'anthropic-version': '2023-06-01',
         Authorization: `Bearer ${config.apiKey}`,
+        ...(options?.experimentalToolSearchModel === body.model && req.headers.get('anthropic-beta')?.split(',').map(value => value.trim()).includes('advanced-tool-use-2025-11-20')
+          ? { 'anthropic-beta': 'advanced-tool-use-2025-11-20' } : {}),
       }
       let upstream: Response
       let traceCall: ProxyTraceCall | undefined

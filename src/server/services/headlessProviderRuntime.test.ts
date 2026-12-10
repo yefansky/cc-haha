@@ -48,6 +48,45 @@ test('host-managed explicit env defeats inherited routing without mutating GUI s
   } finally { runtime.dispose() }
 })
 
+test('experimental tool search is request-scoped and forwards only its beta on model-level anthropic transport', async () => {
+  const seen: Array<{ beta: string | null; unsafe: string | null; cache: unknown }> = []
+  const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(req) {
+    return req.json().then((body: any) => {
+      seen.push({ beta: req.headers.get('anthropic-beta'), unsafe: req.headers.get('x-unsafe'), cache: body.system?.[0]?.cache_control })
+      return body.model === 'bad' ? Response.json({ error: { message: 'unsupported' } }, { status: 400 }) : Response.json({ ok: true })
+    })
+  } })
+  const source = { ...provider('fixture', `http://127.0.0.1:${upstream.port}`, 'openai_responses'),
+    modelCatalog: [{ id: 'chosen', capabilities: [], transport: { apiFormat: 'anthropic', endpoint: `http://127.0.0.1:${upstream.port}/messages` } }] } as SavedProvider
+  const baseline = await createHeadlessProviderRuntime(source, 'chosen', configDir, { ENABLE_TOOL_SEARCH: 'true' })
+  const enabled = await createHeadlessProviderRuntime(source, 'chosen', configDir, {}, { experimentalToolSearch: true })
+  try {
+    expect(baseline.env.ENABLE_TOOL_SEARCH).toBeUndefined()
+    expect(enabled.env.ENABLE_TOOL_SEARCH).toBe('true')
+    for (const runtime of [baseline, enabled]) {
+      const r = await fetch(`${runtime.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-beta': 'advanced-tool-use-2025-11-20,unrelated-beta', 'x-unsafe': 'private' }, body: JSON.stringify({ model: 'chosen', max_tokens: 1, messages: [], system: [{ type: 'text', text: 'test', cache_control: { type: 'ephemeral' } }] }) })
+      expect(r.status).toBe(200)
+    }
+    expect(seen).toEqual([{ beta: null, unsafe: null, cache: { type: 'ephemeral' } }, { beta: 'advanced-tool-use-2025-11-20', unsafe: null, cache: { type: 'ephemeral' } }])
+  } finally { baseline.dispose(); enabled.dispose(); upstream.stop(true) }
+})
+
+test('experimental tool search rejects missing or non-anthropic model transports', async () => {
+  await expect(createHeadlessProviderRuntime(provider('bad', 'http://127.0.0.1:1', 'openai_responses'), 'missing', configDir, {}, { experimentalToolSearch: true })).rejects.toThrow('explicit anthropic model transport')
+})
+
+test('experimental unsupported upstream response passes through once without retry', async () => {
+  let requests = 0
+  const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() { requests++; return Response.json({ error: { type: 'invalid_request_error' } }, { status: 400 }) } })
+  const source = { ...provider('fixture', `http://127.0.0.1:${upstream.port}`, 'openai_responses'), modelCatalog: [{ id: 'chosen', capabilities: [], transport: { apiFormat: 'anthropic', endpoint: `http://127.0.0.1:${upstream.port}/messages` } }] } as SavedProvider
+  const runtime = await createHeadlessProviderRuntime(source, 'chosen', configDir, {}, { experimentalToolSearch: true })
+  try {
+    const r = await fetch(`${runtime.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-beta': 'advanced-tool-use-2025-11-20' }, body: JSON.stringify({ model: 'chosen', max_tokens: 1, messages: [] }) })
+    expect(r.status).toBe(400)
+    expect(requests).toBe(1)
+  } finally { runtime.dispose(); upstream.stop(true) }
+})
+
 test('isolated loopback proxy reuses real translation and rejects other scopes', async () => {
   const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
     const body = await req.json() as any
