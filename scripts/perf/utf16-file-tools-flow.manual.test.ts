@@ -37,7 +37,9 @@ for (const enabled of [false, true]) test(`CLI preserves UTF-16LE BOM through Re
         ? { type: 'tool_use' as const, id: 'edit_fixture', name: 'Edit', input: { file_path: targetArg, old_string: '中文', new_string: '中国' } }
         : requests.length === 3
           ? { type: 'tool_use' as const, id: 'write_fixture', name: 'Write', input: { file_path: targetArg, content: written } }
-          : { type: 'text' as const, text: 'Fixture finished.' }
+          : requests.length === 4
+            ? { type: 'tool_use' as const, id: 'reread_fixture', name: 'Read', input: { file_path: targetArg } }
+            : { type: 'text' as const, text: 'Fixture finished.' }
     return new Response(reply(block), { headers: { 'content-type': 'text/event-stream' } })
   } })
   const env: Record<string, string> = {}
@@ -58,7 +60,7 @@ for (const enabled of [false, true]) test(`CLI preserves UTF-16LE BOM through Re
     const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); clearTimeout(timer)
     const finalBytes = await readFile(target)
     console.log(`Fixture retained: ${root}; exit=${exit}; requests=${requests.length}; afterEdit=${afterEdit?.toString('hex')}; final=${finalBytes.toString('hex')}`)
-    if (exit !== 0 || requests.length !== 4) throw new Error(`fixture exit=${exit}; requests=${requests.length}; error=${err.slice(0, 300)}`)
+    if (exit !== 0 || requests.length !== 5) throw new Error(`fixture exit=${exit}; requests=${requests.length}; error=${err.slice(0, 300)}`)
     const blocks = (request: any) => request.messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : [])
     const readResult = blocks(requests[1]).find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'read_fixture')
     expect(readResult?.is_error).not.toBe(true); expect(JSON.stringify(readResult?.content)).toContain('中文测试')
@@ -68,6 +70,9 @@ for (const enabled of [false, true]) test(`CLI preserves UTF-16LE BOM through Re
     }
     expect(afterEdit).toEqual(encoded(edited))
     expect(finalBytes).toEqual(encoded(written))
+    const reread = blocks(requests[4]).find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'reread_fixture')
+    expect(reread?.is_error).not.toBe(true)
+    expect(JSON.stringify(reread?.content)).toContain('中国写入')
     expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
     expect(out.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)).some(event => event.type === 'result')).toBe(true)
   } finally { server.stop(true) }
