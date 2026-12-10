@@ -4903,6 +4903,7 @@ async function loadInitialMessages(
       const result = await loadConversationForResume(
         undefined /* sessionId */,
         undefined /* file path */,
+        options.forkSession ? 'require' : 'skip',
       )
       if (result) {
         // Match coordinator mode to the resumed session's mode
@@ -5066,6 +5067,7 @@ async function loadInitialMessages(
       const result = await loadConversationForResume(
         parsedSessionId.sessionId,
         parsedSessionId.jsonlFile || undefined,
+        options.forkSession ? 'require' : 'skip',
       )
 
       // hydrateFromCCRv2InternalEvents writes an empty transcript file for

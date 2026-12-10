@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
@@ -102,6 +102,29 @@ test('background Read/Edit remains recoverable in originating turn', async () =>
     if (exit !== 0) throw new Error(`fixture exit=${exit}; error=${err.slice(0, 300)}`)
     const events = out.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
     expect(events.some(item => item.type === 'system' && item.subtype === 'task_notification' && item.tool_use_id === 'parent_agent' && item.status === 'completed')).toBe(true)
+    // Fork/resume must copy the UUID-suffixed checkpoint independently before rewind.
+    await writeFile(target, changed)
+    const forkId = randomUUID()
+    const prefix = [process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use']
+    const invoke = async (args: string[]) => {
+      const child = Bun.spawn([...prefix, ...args], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
+      return await within(Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]), 45000)
+    }
+    const [forkOut, forkErr, forkExit] = await invoke(['--fork-session', '--session-id', forkId, '--resume', sessionId, '--output-format', 'stream-json', '--verbose', '-p', 'Fork continuation fixture.'])
+    if (forkExit !== 0) throw new Error(`Fork failed: ${forkErr.slice(0, 300)}`)
+    expect(forkOut).toContain('Parent finished.')
+    const sourceDir = join(home, '.claude', 'file-history', sessionId)
+    const forkDir = join(home, '.claude', 'file-history', forkId)
+    const name = (await readdir(sourceDir)).find(entry => entry.includes('@v1-'))
+    expect(name).toBeDefined()
+    const sourceStats = await stat(join(sourceDir, name!)), forkStats = await stat(join(forkDir, name!))
+    expect(sourceStats.nlink).toBe(1); expect(forkStats.nlink).toBe(1)
+    expect([sourceStats.dev, sourceStats.ino]).not.toEqual([forkStats.dev, forkStats.ino])
+    expect(await readFile(join(forkDir, name!))).toEqual(await readFile(join(sourceDir, name!)))
+    const [rewindOut, rewindErr, rewindExit] = await invoke(['-p', '--resume', forkId, '--rewind-files', prompt!.id])
+    if (rewindExit !== 0) throw new Error(`Fork rewind failed: ${rewindErr.slice(0, 300)}`)
+    expect(rewindOut).toContain('Files rewound to state at message')
+    expect(await readFile(target)).toEqual(original)
   } finally {
     allowParent.release(); processHandle?.kill(); server.stop(true)
     globalThis.fetch = previousFetch
