@@ -459,6 +459,27 @@ test('clear auth revokes the old connection before waiting for token removal', a
   }
 })
 
+test('slow connection cleanup does not delay clearing credentials', async () => {
+  let finishCache!: () => void
+  revokeServerCache.mockImplementationOnce(() => new Promise<void>(resolve => { finishCache = resolve }))
+  const input = new Stream<string>()
+  const { output } = startHeadless(input, connectedClient())
+  try {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'slow-cache', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
+    for (let i = 0; !finishCache && i < 50; i++) await Bun.sleep(5)
+    expect(finishCache).toBeDefined()
+    expect(revokeServerTokens).toHaveBeenCalledTimes(1)
+    finishCache()
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    resolveReconnect!(reconnectResult())
+    await nextControlResponse(output)
+  } finally {
+    finishCache?.()
+    input.done()
+  }
+})
+
 
 test('dynamic server tools disappear on disable and return after re-enable in the actual request pool', async () => {
   const input = new Stream<string>()

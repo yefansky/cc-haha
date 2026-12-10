@@ -3819,8 +3819,8 @@ function runHeadlessStreaming(
           } else {
             // Revoke synchronously before token removal can yield; old tool
             // handles must not remain usable while credentials are cleared.
-            await revokeServerCache(serverName, config)
-            await revokeServerTokens(serverName, config)
+            const cacheCleanup = revokeServerCache(serverName, config)
+            await Promise.all([cacheCleanup, revokeServerTokens(serverName, config)])
             if (isMcpServerDisabled(serverName)) {
               sendControlResponseSuccess(message, {})
               continue
