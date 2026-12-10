@@ -19,6 +19,9 @@ import {
   toolMatchesName,
 } from '../Tool.js'
 import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
+import { TODO_WRITE_TOOL_NAME } from '../tools/TodoWriteTool/constants.js'
+import { compactTodoPrompt } from '../tools/TodoWriteTool/compactPrompt.js'
+import { PROMPT as TODO_PROMPT } from '../tools/TodoWriteTool/prompt.js'
 import {
   formatDeferredToolLine,
   isDeferredTool,
@@ -127,6 +130,16 @@ const toolCountCache = new Map<string, { expiresAt: number; value: Promise<numbe
 const TOOL_COUNT_CACHE_LIMIT = 32
 const TOOL_COUNT_CACHE_TTL_MS = 60_000
 
+// A shorter TodoWrite description must not switch auto search off and cause
+// other deferred tools to become eager. Count the reviewed original only for
+// the threshold decision; never mutate the schema sent to the model.
+function thresholdDescription(tool: Tool, description: string, uniqueTodo: boolean): string {
+  if (!uniqueTodo || tool.name !== TODO_WRITE_TOOL_NAME || tool.isMcp || tool.mcpInfo ||
+      !isEnvTruthy(process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO)) return description
+  const compact = compactTodoPrompt(TODO_PROMPT)
+  return compact !== TODO_PROMPT && description === compact ? TODO_PROMPT : description
+}
+
 function getToolCountContext(model: string) {
   const mainLoopModel = getMainLoopModel()
   const fallbackModel = getSmallFastModel()
@@ -154,12 +167,19 @@ async function getDeferredToolTokenCount(
     const schemas = await Promise.all(deferredTools.map(tool => toolToAPISchema(tool, {
       getToolPermissionContext, tools: deferredTools, agents, model,
     })))
+    const uniqueTodo = deferredTools.filter(tool => tool.name === TODO_WRITE_TOOL_NAME).length === 1
+    const thresholdSchemas = schemas.map((schema, index) => {
+      const tool = deferredTools[index]!
+      if (!('name' in schema) || schema.name !== tool.name || !('description' in schema) || typeof schema.description !== 'string') return schema
+      const description = thresholdDescription(tool, schema.description, uniqueTodo)
+      return description === schema.description ? schema : { ...schema, description }
+    })
     const countContext = getToolCountContext(model)
     const contextSnapshot = jsonStringify(countContext)
     // Retain only a digest as the map key: schemas and endpoint strings may
     // contain sensitive values and must not be logged or kept as raw keys.
     const key = createHash('sha256').update(jsonStringify({
-      context: countContext, schemas,
+      context: countContext, schemas: thresholdSchemas,
     })).digest('hex')
     const now = Date.now()
     const cached = toolCountCache.get(key)
@@ -169,7 +189,7 @@ async function getDeferredToolTokenCount(
       return await cached.value
     }
     if (cached) toolCountCache.delete(key)
-    const value = countToolSchemasTokens(schemas, false, model).then(total => {
+    const value = countToolSchemasTokens(thresholdSchemas, false, model).then(total => {
       if (jsonStringify(getToolCountContext(model)) !== contextSnapshot) return null
       return total === null || !Number.isFinite(total) || total <= 0 ? null : Math.max(0, total - TOOL_TOKEN_COUNT_OVERHEAD)
     }).catch(() => null)
@@ -378,6 +398,7 @@ async function calculateDeferredToolDescriptionChars(
 ): Promise<number> {
   const deferredTools = tools.filter(t => isDeferredTool(t))
   if (deferredTools.length === 0) return 0
+  const uniqueTodo = deferredTools.filter(tool => tool.name === TODO_WRITE_TOOL_NAME).length === 1
 
   const sizes = await Promise.all(
     deferredTools.map(async tool => {
@@ -391,7 +412,7 @@ async function calculateDeferredToolDescriptionChars(
         : tool.inputSchema
           ? jsonStringify(zodToJsonSchema(tool.inputSchema))
           : ''
-      return tool.name.length + description.length + inputSchema.length
+      return tool.name.length + thresholdDescription(tool, description, uniqueTodo).length + inputSchema.length
     }),
   )
 
@@ -766,7 +787,7 @@ async function checkAutoThreshold(
     return {
       enabled: deferredToolTokens >= threshold,
       debugDescription:
-        `${deferredToolTokens} tokens (threshold: ${threshold}, ` +
+        `${deferredToolTokens} threshold-estimate tokens (threshold: ${threshold}, ` +
         `${getAutoToolSearchPercentage()}% of context)`,
       metrics: { deferredToolTokens, threshold },
     }
@@ -783,7 +804,7 @@ async function checkAutoThreshold(
   return {
     enabled: deferredToolDescriptionChars >= charThreshold,
     debugDescription:
-      `${deferredToolDescriptionChars} chars (threshold: ${charThreshold}, ` +
+      `${deferredToolDescriptionChars} threshold-estimate chars (threshold: ${charThreshold}, ` +
       `${getAutoToolSearchPercentage()}% of context) (char fallback)`,
     metrics: { deferredToolDescriptionChars, charThreshold },
   }

@@ -8,12 +8,16 @@ const context = { ...await import('./context.js') }
 const oldMode = process.env.ENABLE_TOOL_SEARCH
 const oldCompact = process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO
 const oldBetas = process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
-const countSchemas = mock(async (schemas: any[]) => schemas[0].description.includes('## Examples of When to Use the Todo List') ? 700 : 550)
+let contextWindow = 1000
+const countSchemas = mock(async (schemas: any[]): Promise<number | null> => schemas[0].description.includes('## Examples of When to Use the Todo List') ? 700 : 550)
 mock.module('./analyzeContext.js', () => ({ ...analyze, countToolSchemasTokens: countSchemas }))
-mock.module('./context.js', () => ({ ...context, getContextWindowForModel: () => 1000 }))
+mock.module('./context.js', () => ({ ...context, getContextWindowForModel: () => contextWindow }))
 const { clearToolSchemaCache } = await import('./toolSchemaCache.js')
 const { isToolSearchEnabled } = await import('./toolSearch.js')
 const { TodoWriteTool } = await import('../tools/TodoWriteTool/TodoWriteTool.js')
+const { PROMPT } = await import('../tools/TodoWriteTool/prompt.js')
+const { compactTodoPrompt } = await import('../tools/TodoWriteTool/compactPrompt.js')
+const { toolToAPISchema } = await import('./api.js')
 
 afterAll(() => {
   globalThis.fetch = oldFetch
@@ -24,7 +28,7 @@ afterAll(() => {
   clearToolSchemaCache()
 })
 
-test('auto-search recounts actual TodoWrite schema after the schema cache is cleared', async () => {
+test('compact TodoWrite does not disable auto deferral at the original threshold', async () => {
   process.env.ENABLE_TOOL_SEARCH = 'auto:10'
   delete process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
   delete process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO
@@ -34,8 +38,25 @@ test('auto-search recounts actual TodoWrite schema after the schema cache is cle
   expect(await isToolSearchEnabled('claude-sonnet-fixture', tools, permissions, [])).toBe(true)
   process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO = '1'
   clearToolSchemaCache()
-  // A smaller tool set can cross the auto threshold and disable deferral;
-  // compact text alone therefore cannot guarantee a smaller first request.
-  expect(await isToolSearchEnabled('claude-sonnet-fixture', tools, permissions, [])).toBe(false)
-  expect(countSchemas).toHaveBeenCalledTimes(2)
+  const actualSchema = await toolToAPISchema(TodoWriteTool, { getToolPermissionContext: permissions, tools, agents: [], model: 'claude-sonnet-fixture' }) as any
+  expect(actualSchema.description).toBe(compactTodoPrompt(PROMPT))
+  expect(await isToolSearchEnabled('claude-sonnet-fixture', tools, permissions, [])).toBe(true)
+  expect(countSchemas).toHaveBeenCalledTimes(1)
+})
+
+
+test('character fallback preserves deferral when compact Todo crosses the threshold', async () => {
+  process.env.ENABLE_TOOL_SEARCH = 'auto:10'
+  delete process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+  delete process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO
+  contextWindow = 20000
+  clearToolSchemaCache()
+  const tools = [{ name: 'ToolSearch' }, TodoWriteTool] as unknown as Tools
+  const permissions = async () => ({} as any)
+  countSchemas.mockImplementationOnce(async () => null).mockImplementationOnce(async () => null)
+  expect(await isToolSearchEnabled('claude-fallback-fixture', tools, permissions, [])).toBe(true)
+  process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO = '1'
+  clearToolSchemaCache()
+  expect(await isToolSearchEnabled('claude-fallback-fixture', tools, permissions, [])).toBe(true)
+  contextWindow = 1000
 })
