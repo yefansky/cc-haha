@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   OPENAI_CODEX_STREAM_MARKER_HEADER,
   canRetryOpenAICodexStreamWithBufferedContent,
+  markOpenAICodexStreamResponse,
   resolveOpenAICodexFirstTokenTimeoutMs,
 } from './streamPolicy.js'
 
@@ -14,18 +15,18 @@ describe('resolveOpenAICodexFirstTokenTimeoutMs', () => {
   })
 
   test('gives OpenAI OAuth reasoning a five-minute minimum', () => {
-    const response = new Response(null, {
+    const response = markOpenAICodexStreamResponse(new Response(null, {
       headers: { [OPENAI_CODEX_STREAM_MARKER_HEADER]: '1' },
-    })
+    }))
 
     expect(resolveOpenAICodexFirstTokenTimeoutMs(response, 120_000)).toBe(300_000)
     expect(resolveOpenAICodexFirstTokenTimeoutMs(response, 600_000)).toBe(600_000)
   })
 
   test('supports a dedicated OpenAI OAuth override', () => {
-    const response = new Response(null, {
+    const response = markOpenAICodexStreamResponse(new Response(null, {
       headers: { [OPENAI_CODEX_STREAM_MARKER_HEADER]: '1' },
-    })
+    }))
 
     expect(resolveOpenAICodexFirstTokenTimeoutMs(
       response,
@@ -36,9 +37,9 @@ describe('resolveOpenAICodexFirstTokenTimeoutMs', () => {
 })
 
 describe('canRetryOpenAICodexStreamWithBufferedContent', () => {
-  const oauthResponse = new Response(null, {
+  const oauthResponse = markOpenAICodexStreamResponse(new Response(null, {
     headers: { [OPENAI_CODEX_STREAM_MARKER_HEADER]: '1' },
-  })
+  }))
 
   test('allows buffered OAuth reasoning to retry before tool side effects', () => {
     expect(canRetryOpenAICodexStreamWithBufferedContent(oauthResponse, false)).toBe(true)
@@ -47,5 +48,7 @@ describe('canRetryOpenAICodexStreamWithBufferedContent', () => {
 
   test('does not expand retries for third-party streams', () => {
     expect(canRetryOpenAICodexStreamWithBufferedContent(new Response(null), false)).toBe(false)
+    expect(canRetryOpenAICodexStreamWithBufferedContent(new Response(null, { headers: { [OPENAI_CODEX_STREAM_MARKER_HEADER]: '1' } }), false)).toBe(false)
+    expect(canRetryOpenAICodexStreamWithBufferedContent(oauthResponse.clone(), false)).toBe(false)
   })
 })

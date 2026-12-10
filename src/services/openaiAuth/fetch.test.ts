@@ -7,6 +7,8 @@ import { OPENAI_CODEX_API_ENDPOINT } from './client.js'
 import { buildOpenAICodexFetch } from './fetch.js'
 import { OPENAI_CODEX_REASONING_EFFORT_ENV_KEY } from './models.js'
 import { clearOpenAIOAuthTokenCache } from './storage.js'
+import Anthropic from '@anthropic-ai/sdk'
+import { canRetryOpenAICodexStreamWithBufferedContent } from './streamPolicy.js'
 
 describe('buildOpenAICodexFetch', () => {
   let tmpDir: string
@@ -184,6 +186,30 @@ describe('buildOpenAICodexFetch', () => {
     expect(upstreamBodies[0].include).toEqual(['reasoning.encrypted_content'])
     expect(body).toContain('redacted_thinking')
     expect(body).toContain('opaque')
+  })
+
+  test('SDK preserves the trusted local adapter response identity', async () => {
+    const upstream: typeof fetch = async () => new Response([
+      'event: response.created',
+      'data: {"response":{"id":"resp_sdk","model":"gpt-5.5","status":"in_progress"}}',
+      '',
+      'event: response.completed',
+      'data: {"response":{"id":"resp_sdk","object":"response","created_at":1779118000,"model":"gpt-5.5","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":0,"total_tokens":1}}}',
+      '',
+    ].join('\n'), { headers: { 'Content-Type': 'text/event-stream' } })
+    const localFetch = buildOpenAICodexFetch(upstream, 'test')!
+    let created: Response | undefined
+    const client = new Anthropic({ apiKey: 'fixture', maxRetries: 0, fetch: async (...args) => {
+      created = await localFetch(...args)
+      return created
+    } })
+    const { data, response } = await client.messages.create({ model: 'gpt-5.5', max_tokens: 64, stream: true, messages: [{ role: 'user', content: 'fixture' }] }).withResponse()
+    expect(response).toBe(created)
+    expect(canRetryOpenAICodexStreamWithBufferedContent(response, false)).toBe(true)
+    const ordinary = new Response(null, { headers: { 'x-cc-haha-openai-codex-stream': '1' } })
+    expect(canRetryOpenAICodexStreamWithBufferedContent(ordinary, false)).toBe(false)
+    expect(canRetryOpenAICodexStreamWithBufferedContent(response.clone(), false)).toBe(false)
+    for await (const _event of data) { /* drain the synthetic stream */ }
   })
 
   test('does not propagate SDK cleanup abort after response.completed', async () => {

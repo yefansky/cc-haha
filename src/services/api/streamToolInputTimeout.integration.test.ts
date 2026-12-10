@@ -10,6 +10,7 @@ import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { queryModelWithStreaming } from './claude.js'
 import { StreamingToolExecutor } from '../tools/StreamingToolExecutor.js'
+import { markOpenAICodexStreamResponse } from '../openaiAuth/streamPolicy.js'
 
 function event(type: string, data: object) { return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n` }
 const begin = [
@@ -21,7 +22,7 @@ const end = [event('content_block_stop', { type: 'content_block_stop', index: 0 
 
 type FixtureKind =
   | 'slow' | 'stall' | 'cancel' | 'change' | 'server' | 'zero' | 'invalid'
-  | 'generic-stall' | 'codex-recover' | 'codex-valid-recover' | 'codex-stall'
+  | 'generic-stall' | 'spoof-recover' | 'codex-recover' | 'codex-valid-recover' | 'codex-stall'
   | 'codex-empty' | 'codex-server' | 'codex-cancel' | 'codex-mixed'
   | 'codex-completed' | 'codex-disabled' | 'codex-empty-fallback'
   | 'codex-server-fallback' | 'codex-stall-fallback'
@@ -32,6 +33,7 @@ async function runFixture(kind: FixtureKind) {
   const old = Object.fromEntries(keys.map(k => [k, process.env[k]]))
   const globals = globalThis as typeof globalThis & { MACRO?: { BUILD_TIME: string } }
   const oldMacro = globals.MACRO
+  const originalFetch = globalThis.fetch
   const abort = new AbortController()
   let requests = 0
   let executions = 0
@@ -49,7 +51,7 @@ async function runFixture(kind: FixtureKind) {
     const encoder = new TextEncoder()
     return new Response(new ReadableStream({ start(controller) {
       const send = (data: string) => { try { controller.enqueue(encoder.encode(data)) } catch {} }
-      if ((kind === 'codex-recover' || kind === 'codex-valid-recover') && requests > 1) {
+      if ((kind === 'codex-recover' || kind === 'codex-valid-recover' || kind === 'spoof-recover') && requests > 1) {
         send(begin + delta(0, '{"value":"recovered"}') + end)
         controller.close()
         return
@@ -77,7 +79,7 @@ async function runFixture(kind: FixtureKind) {
         if (kind === 'change') timers.push(setTimeout(() => { process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '1000' }, 100))
         timers.push(setTimeout(() => { try { controller.close() } catch {} }, 800))
       }
-    } }), { headers: { 'content-type': 'text/event-stream', ...(kind.startsWith('codex-') ? { 'x-cc-haha-openai-codex-stream': '1' } : {}) } })
+    } }), { headers: { 'content-type': 'text/event-stream', ...(kind.startsWith('codex-') || kind === 'spoof-recover' ? { 'x-cc-haha-openai-codex-stream': '1' } : {}) } })
   } })
   try {
     globals.MACRO = { BUILD_TIME: '' }; process.env.NODE_ENV = 'production'; process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
@@ -87,7 +89,10 @@ async function runFixture(kind: FixtureKind) {
     process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '350'; process.env.CLAUDE_STREAM_MAX_DURATION_MS = '3000'
     if (kind === 'zero') process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '0'
     if (kind === 'invalid') process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = 'invalid'
-    process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = kind.endsWith('-fallback') ? '0' : '1'; process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = kind !== 'codex-disabled' && (kind.startsWith('codex-') || kind === 'generic-stall') ? '3' : '0'
+    process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = kind.endsWith('-fallback') ? '0' : '1'; process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = kind !== 'codex-disabled' && (kind.startsWith('codex-') || kind === 'generic-stall' || kind === 'spoof-recover') ? '3' : '0'
+    if (kind.startsWith('codex-')) {
+      globalThis.fetch = (async (...args: Parameters<typeof fetch>) => markOpenAICodexStreamResponse(await originalFetch(...args))) as typeof fetch
+    }
     enableConfigs()
     const seen = []
     const executor = new StreamingToolExecutor([tool], async (_tool, input) => ({ behavior: 'allow', updatedInput: input }), context)
@@ -106,6 +111,7 @@ async function runFixture(kind: FixtureKind) {
     for (const timer of timers) clearTimeout(timer)
     for (const key of keys) { if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key] }
     if (oldMacro === undefined) delete globals.MACRO; else globals.MACRO = oldMacro
+    globalThis.fetch = originalFetch
     server.stop(true); await rm(root, { recursive: true, force: true })
   }
 }
@@ -165,7 +171,7 @@ if (IS_SDK_FIXTURE_CHILD) test('a progressing Codex tool stall retries once and 
 }, 15_000)
 
 if (IS_SDK_FIXTURE_CHILD) test('an ordinary provider response cannot opt into Codex retries with a header', async () => {
-  const result = await runFixture('codex-recover')
+  const result = await runFixture('spoof-recover')
   expect(result.requests).toBe(1)
   expect(result.executions).toBe(0)
   expect(result.exists).toBe(false)

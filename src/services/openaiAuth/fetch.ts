@@ -19,7 +19,7 @@ import { openaiResponsesStreamToAnthropic } from '../../server/proxy/streaming/o
 import { openaiResponsesStreamToAnthropicResponse } from '../../server/proxy/streaming/openaiResponsesStreamToAnthropicResponse.js'
 import type { AnthropicRequest } from '../../server/proxy/transform/types.js'
 import { logForDebugging } from '../../utils/debug.js'
-import { OPENAI_CODEX_STREAM_MARKER_HEADER } from './streamPolicy.js'
+import { OPENAI_CODEX_STREAM_MARKER_HEADER, markOpenAICodexStreamResponse } from './streamPolicy.js'
 
 export const OPENAI_OAUTH_DUMMY_KEY = 'openai-oauth-dummy-key'
 
@@ -146,7 +146,7 @@ export function buildOpenAICodexFetch(
         )
       }
 
-      return new Response(
+      return markOpenAICodexStreamResponse(new Response(
         openaiResponsesStreamToAnthropic(
           upstream.body,
           mappedModel,
@@ -169,7 +169,7 @@ export function buildOpenAICodexFetch(
               : {}),
           },
         },
-      )
+      ))
     }
 
     if (upstream.body && isEventStreamResponse(upstream)) {
