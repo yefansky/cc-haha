@@ -104,8 +104,8 @@ export async function fileHistoryTrackEdit(
   const trackingPath = maybeShortenFilePath(filePath)
 
   // Phase 1: check if backup is needed. Speculative writes would overwrite
-  // the deterministic {hash}@v1 backup on every repeat call — a second
-  // trackEdit after an edit would corrupt v1 with post-edit content.
+  // an existing snapshot baseline on every repeat call — a second
+  // trackEdit after an edit must not replace the original snapshot.
   let captured: FileHistoryState | undefined
   updateFileHistoryState(state => {
     captured = state
@@ -921,7 +921,8 @@ async function createBackup(
     return { backupFileName: null, version, backupTime: new Date() }
   }
 
-  const backupFileName = getBackupFileName(filePath, version)
+  const baseName = getBackupFileName(filePath, version)
+  const backupFileName = exclusive ? `${baseName}-${randomUUID()}` : baseName
   const backupPath = resolveBackupPath(backupFileName)
 
   let pathStats: Stats
