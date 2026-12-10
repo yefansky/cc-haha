@@ -304,6 +304,7 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
         'content-type': 'application/json',
         'anthropic-version': '2023-06-01',
         Authorization: `Bearer ${config.apiKey}`,
+        ...(config.modelTransportToolSearchEnabled === true && config.toolSearchEnabled !== false && config.disableExperimentalBetas !== true && req.headers.get('anthropic-beta')?.split(',').map(value => value.trim()).includes('advanced-tool-use-2025-11-20') ? { 'anthropic-beta': 'advanced-tool-use-2025-11-20' } : {}),
       }
       let upstream: Response
       let traceCall: ProxyTraceCall | undefined

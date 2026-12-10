@@ -452,6 +452,14 @@ async function calculateDeferredToolDescriptionChars(
  * @param source Optional identifier for the caller (for debugging)
  * @returns true if tool search should be enabled for this request
  */
+export function isToolSearchModelAllowed(model: string, allowedModels = process.env.CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST): boolean {
+  if (allowedModels === undefined) return true
+  try {
+    const ids: unknown = JSON.parse(allowedModels)
+    return Array.isArray(ids) && ids.includes(model.replace(/\[(1|2)m\]/gi, ''))
+  } catch { return false }
+}
+
 export async function isToolSearchEnabled(
   model: string,
   tools: Tools,
@@ -485,6 +493,8 @@ export async function isToolSearchEnabled(
       ...extraProps,
     })
   }
+
+  if (!isToolSearchModelAllowed(model)) return false
 
   // Check if model supports tool_reference
   if (!modelSupportsToolReference(model)) {

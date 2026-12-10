@@ -2604,6 +2604,26 @@ describe('Settings > Providers tab', () => {
     }))
   })
 
+  it('requires explicit opt-in for tool search on model-level Anthropic routes', async () => {
+    setCustomPreset()
+    providerStoreState.providers = [{
+      id: 'saved-provider', presetId: 'custom', name: 'Saved', apiKey: 'fake',
+      baseUrl: 'https://api.example.com', apiFormat: 'openai_responses', toolSearchEnabled: true,
+      models: { main: 'custom-main', haiku: '', sonnet: '', opus: '' },
+      modelCatalog: [{ id: 'custom-main', capabilities: [], transport: { apiFormat: 'anthropic', endpoint: 'https://api.example.com/messages' } }],
+    }]
+    providerStoreState.providerOrder = ['saved-provider']
+    render(<Settings />)
+    fireEvent.click(within(screen.getByTestId('provider-saved-provider')).getByRole('button', { name: /Edit/i }))
+    const dialog = screen.getByRole('dialog')
+    const checkbox = within(dialog).getByRole('checkbox', { name: 'Enable Tool Search for Anthropic models' })
+    expect(checkbox).not.toBeChecked()
+    fireEvent.click(checkbox)
+    expect(checkbox).toBeChecked()
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save|保存/i }))
+    await waitFor(() => expect(providerStoreState.updateProvider).toHaveBeenCalledWith('saved-provider', expect.objectContaining({ modelTransportToolSearchEnabled: true })))
+  })
+
   it('opens the cc-switch import dialog from the providers header', async () => {
     providerStoreState.scanCcSwitch = vi.fn().mockResolvedValue({
       available: false,

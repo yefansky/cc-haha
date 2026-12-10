@@ -45,6 +45,7 @@ export const MANAGED_PROVIDER_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'ENABLE_TOOL_SEARCH',
+  'CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST',
   'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS',
   'ANTHROPIC_MODEL',
   'CC_HAHA_PROVIDER_MODEL_CAPABILITIES',
@@ -508,6 +509,10 @@ export function buildProviderManagedEnv(
     }),
     ...(apiFormat === 'anthropic' && {
       ENABLE_TOOL_SEARCH: provider.toolSearchEnabled === false ? 'false' : 'true',
+    }),
+    ...(apiFormat !== 'anthropic' && provider.modelTransportToolSearchEnabled === true && provider.toolSearchEnabled !== false && provider.disableExperimentalBetas !== true && provider.modelCatalog?.some(entry => entry.transport?.apiFormat === 'anthropic') && {
+      ENABLE_TOOL_SEARCH: 'true',
+      CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST: JSON.stringify(provider.modelCatalog.filter(entry => entry.transport?.apiFormat === 'anthropic').map(entry => entry.id)),
     }),
     ...(provider.disableExperimentalBetas === true && {
       CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',

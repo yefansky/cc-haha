@@ -71,6 +71,7 @@ export type SavedProvider = {
   autoCompactWindow?: number
   modelContextWindows?: ModelContextWindows
   toolSearchEnabled?: boolean
+  modelTransportToolSearchEnabled?: boolean
   disableExperimentalBetas?: boolean
   imageGeneration?: ImageGenerationConfig
   notes?: string
@@ -90,6 +91,7 @@ export type CreateProviderInput = {
   autoCompactWindow?: number
   modelContextWindows?: ModelContextWindows
   toolSearchEnabled?: boolean
+  modelTransportToolSearchEnabled?: boolean
   disableExperimentalBetas?: boolean
   imageGeneration?: ImageGenerationConfig
   notes?: string
@@ -108,6 +110,7 @@ export type UpdateProviderInput = {
   autoCompactWindow?: number | null
   modelContextWindows?: ModelContextWindows | null
   toolSearchEnabled?: boolean
+  modelTransportToolSearchEnabled?: boolean
   disableExperimentalBetas?: boolean
   imageGeneration?: ImageGenerationConfig | null
   notes?: string

@@ -1024,6 +1024,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
       : getPresetAutoCompactWindow(initialPreset),
   )
   const [toolSearchEnabled, setToolSearchEnabled] = useState(provider?.toolSearchEnabled ?? true)
+  const [modelTransportToolSearchEnabled, setModelTransportToolSearchEnabled] = useState(provider?.modelTransportToolSearchEnabled === true)
   const [disableExperimentalBetas, setDisableExperimentalBetas] = useState(provider?.disableExperimentalBetas ?? false)
   const [imageGeneration, setImageGeneration] = useState<ImageGenerationFormValue>({
     enabled: Boolean(provider?.imageGeneration),
@@ -1481,6 +1482,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
           ...(parsedAutoCompactWindow !== undefined && { autoCompactWindow: parsedAutoCompactWindow }),
           ...(Object.keys(parsedModelContextWindows).length > 0 && { modelContextWindows: parsedModelContextWindows }),
           toolSearchEnabled,
+          modelTransportToolSearchEnabled,
           ...(disableExperimentalBetas && { disableExperimentalBetas }),
           ...(storedImageGeneration !== undefined && { imageGeneration: storedImageGeneration }),
           notes: notes.trim() || undefined,
@@ -1499,6 +1501,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
             ? parsedModelContextWindows
             : null,
           toolSearchEnabled,
+          modelTransportToolSearchEnabled,
           disableExperimentalBetas,
           imageGeneration: storedImageGeneration ?? null,
           notes: notes.trim() || undefined,
@@ -1676,6 +1679,14 @@ function ProviderFormModal({ open, onClose, mode, provider, presets }: ProviderF
               }
             />
           </div>
+        )}
+
+        {apiFormat !== 'anthropic' && (provider?.modelCatalog ?? []).some(model => model.transport?.apiFormat === 'anthropic') && (
+          <label className="relative flex items-start gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] px-3 py-3">
+            <input type="checkbox" aria-label={t('settings.providers.modelTransportToolSearch')} checked={modelTransportToolSearchEnabled && toolSearchEnabled} onChange={(e) => { setModelTransportToolSearchEnabled(e.target.checked); if (e.target.checked) setToolSearchEnabled(true) }} className={SETTINGS_CHECKBOX_INPUT_CLASS} />
+            <SettingsCheckboxMark checked={modelTransportToolSearchEnabled && toolSearchEnabled} />
+            <div><div className="text-sm font-medium">{t('settings.providers.modelTransportToolSearch')}</div><div className="mt-1 text-xs">{t('settings.providers.modelTransportToolSearchDesc')}</div></div>
+          </label>
         )}
 
         <label

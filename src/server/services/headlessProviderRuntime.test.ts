@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHeadlessProviderRuntime } from './headlessProviderRuntime.js'
 import type { SavedProvider } from '../types/provider.js'
+import { isToolSearchModelAllowed } from '../../utils/toolSearch.js'
 import { loadNetworkSettings } from './networkSettings.js'
 
 let configDir: string
@@ -66,6 +67,28 @@ test('isolated loopback proxy reuses real translation and rejects other scopes',
     const origin = new URL(runtime.env.ANTHROPIC_BASE_URL!).origin
     expect((await fetch(`${origin}/proxy/v1/messages`, { method: 'POST' })).status).toBe(404)
   } finally { runtime.dispose(); upstream.stop(true) }
+})
+
+test('model transport tool search is opt-in, preserves explicit off and scopes its beta header', async () => {
+  const betas: Array<string | null> = []
+  const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(req) { betas.push(req.headers.get('anthropic-beta')); return Response.json({ ok: true }) } })
+  const url = `http://127.0.0.1:${upstream.port}`
+  const source = { ...provider('fixture', url, 'openai_responses'), modelCatalog: [{ id: 'chosen', capabilities: [], transport: { apiFormat: 'anthropic', endpoint: `${url}/messages` } }] } as SavedProvider
+  try {
+    for (const [optIn, enabled, betasDisabled, expected] of [[undefined, true, false, false], [true, false, false, false], [true, true, true, false], [true, true, false, true]] as const) {
+      const runtime = await createHeadlessProviderRuntime({ ...source, modelTransportToolSearchEnabled: optIn, toolSearchEnabled: enabled, disableExperimentalBetas: betasDisabled }, 'chosen', configDir, {})
+      try {
+        expect(runtime.env.ENABLE_TOOL_SEARCH === 'true').toBe(expected)
+        if (expected) {
+          expect(isToolSearchModelAllowed('chosen', runtime.env.CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST)).toBe(true)
+          expect(isToolSearchModelAllowed('other', runtime.env.CC_HAHA_TOOL_SEARCH_MODEL_ALLOWLIST)).toBe(false)
+        }
+        const response = await fetch(`${runtime.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-beta': 'advanced-tool-use-2025-11-20,other' }, body: JSON.stringify({ model: 'chosen', max_tokens: 1, messages: [] }) })
+        expect(response.status).toBe(200)
+      } finally { runtime.dispose() }
+    }
+    expect(betas).toEqual([null, null, null, 'advanced-tool-use-2025-11-20'])
+  } finally { upstream.stop(true) }
 })
 
 test('read-only network snapshot preserves legacy index bytes while ordinary GUI load retains upgrade behavior', async () => {

@@ -1095,6 +1095,8 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'settings.providers.authStrategyDualSameTokenDesc': 'Services such as Hugging Face Router that check both variables.',
   'settings.providers.authStrategyDualDummy': 'Write dummy to both variables',
   'settings.providers.authStrategyDualDummyDesc': 'Local vLLM-compatible services that only need placeholder auth values.',
+  'settings.providers.modelTransportToolSearch': 'Enable Tool Search for Anthropic models',
+  'settings.providers.modelTransportToolSearchDesc': 'Only applies to Anthropic model routes for this provider. Requires provider support. Off by default.',
   'settings.providers.toolSearchEnabled': 'Enable Tool Search',
   'settings.providers.toolSearchDesc': 'Load MCP and deferred tools on demand to reduce initial tool schema tokens. Disable it for weak models or providers that reject tool references.',
   'settings.providers.toolSearchUnsupported': 'Only Anthropic Messages providers support Tool Search here. OpenAI proxy formats keep full tool schemas available.',
