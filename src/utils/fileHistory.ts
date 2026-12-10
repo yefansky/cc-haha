@@ -1370,14 +1370,14 @@ export function fileHistoryRestoreStateFromLog(
 /**
  * Copy file history snapshots for a given log option.
  */
-export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
+export async function copyFileHistoryForResume(log: LogOption): Promise<{ failedSnapshots: number }> {
   if (!fileHistoryEnabled()) {
-    return
+    return { failedSnapshots: 0 }
   }
 
   const fileHistorySnapshots = log.fileHistorySnapshots
   if (!fileHistorySnapshots || log.messages.length === 0) {
-    return
+    return { failedSnapshots: 0 }
   }
   const lastMessage = log.messages[log.messages.length - 1]
   const previousSessionId = lastMessage?.sessionId
@@ -1387,7 +1387,7 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
         `FileHistory: Failed to copy backups on restore (no previous session id)`,
       ),
     )
-    return
+    return { failedSnapshots: fileHistorySnapshots.length }
   }
 
   const sessionId = getSessionId()
@@ -1395,7 +1395,7 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
     logForDebugging(
       `FileHistory: No need to copy file history for resuming with same session id: ${sessionId}`,
     )
-    return
+    return { failedSnapshots: 0 }
   }
 
   try {
@@ -1409,8 +1409,9 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
     await mkdir(newBackupDir, { recursive: true })
 
     // Migrate all backup files from the previous session to current session.
-    // Process all snapshots in parallel; within each snapshot, links also run in parallel.
+    // Shared names must share the in-flight copy, not observe an incomplete file.
     let failedSnapshots = 0
+    const copies = new Map<string, Promise<void>>()
     await Promise.allSettled(
       fileHistorySnapshots.map(async snapshot => {
         const backupEntries = Object.values(snapshot.trackedFileBackups).filter(
@@ -1419,38 +1420,50 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
         )
 
         const results = await Promise.allSettled(
-          backupEntries.map(async ({ backupFileName }) => {
-            const oldBackupPath = resolveBackupPath(
-              backupFileName,
-              previousSessionId,
-            )
-            const newBackupPath = join(newBackupDir, backupFileName)
+          backupEntries.map(({ backupFileName }) => {
+            const existingCopy = copies.get(backupFileName)
+            if (existingCopy) return existingCopy
+            const copy = (async () => {
+              const oldBackupPath = resolveBackupPath(
+                backupFileName,
+                previousSessionId,
+              )
+              const newBackupPath = join(newBackupDir, backupFileName)
 
-            try {
-              // A hard link makes both backups fail the single-link safety check
-              // used when restoring. Keep resumed copies independent instead.
-              await copyFile(oldBackupPath, newBackupPath, fsConstants.COPYFILE_EXCL)
-            } catch (e: unknown) {
-              const code = getErrnoCode(e)
-              if (code === 'EEXIST') {
-                // Already migrated, skip
-                return
-              }
-              if (code === 'ENOENT') {
-                logError(
-                  new Error(
-                    `FileHistory: Failed to copy backup ${backupFileName} on restore (backup file does not exist in ${previousSessionId})`,
-                  ),
-                )
+              try {
+                // A hard link makes both backups fail the single-link safety check
+                // used when restoring. Keep resumed copies independent instead.
+                await copyFile(oldBackupPath, newBackupPath, fsConstants.COPYFILE_EXCL)
+              } catch (e: unknown) {
+                const code = getErrnoCode(e)
+                if (code === 'EEXIST') {
+                  const [source, destination] = await Promise.all([
+                    readBackupFileSafely(backupFileName, previousSessionId),
+                    readBackupFileSafely(backupFileName, sessionId),
+                  ])
+                  if (!source.content.equals(destination.content) || (source.mode & 0o7777) !== (destination.mode & 0o7777)) {
+                    throw new Error('FileHistory: Existing resume backup does not match source')
+                  }
+                  return
+                }
+                if (code === 'ENOENT') {
+                  logError(
+                    new Error(
+                      `FileHistory: Failed to copy backup ${backupFileName} on restore (backup file does not exist in ${previousSessionId})`,
+                    ),
+                  )
+                  throw e
+                }
+                logError(new Error('FileHistory: Error copying backup from previous session'))
                 throw e
               }
-              logError(new Error('FileHistory: Error copying backup from previous session'))
-              throw e
-            }
 
-            logForDebugging(
-              `FileHistory: Copied backup ${backupFileName} from session ${previousSessionId} to ${sessionId}`,
-            )
+              logForDebugging(
+                `FileHistory: Copied backup ${backupFileName} from session ${previousSessionId} to ${sessionId}`,
+              )
+            })()
+            copies.set(backupFileName, copy)
+            return copy
           }),
         )
 
@@ -1458,7 +1471,7 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
 
         // Record the snapshot only if we have successfully migrated the backup files
         if (!copyFailed) {
-          void recordFileHistorySnapshot(
+          await recordFileHistorySnapshot(
             snapshot.messageId,
             snapshot,
             false, // isSnapshotUpdate
@@ -1479,8 +1492,10 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<void> {
         failedSnapshots,
       })
     }
+    return { failedSnapshots }
   } catch (error) {
     logError(error)
+    return { failedSnapshots: fileHistorySnapshots.length }
   }
 }
 
