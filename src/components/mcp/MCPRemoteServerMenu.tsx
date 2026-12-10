@@ -263,9 +263,12 @@ export function MCPRemoteServerMenu({
       // Revoke existing tokens if re-authenticating, but preserve step-up
       // auth state so the next OAuth flow can reuse cached scope/discovery.
       if (server.isAuthenticated && server.config) {
-        await revokeServerTokens(server.name, server.config, {
+        const revocation = await revokeServerTokens(server.name, server.config, {
           preserveStepUpState: true
         });
+        if (revocation === 'changed') {
+          throw new Error('MCP credentials changed during authentication. Please try again.');
+        }
       }
       if (server.config) {
         await performMCPOAuthFlow(server.name, server.config, setAuthorizationUrl, controller.signal, {
@@ -303,8 +306,13 @@ export function MCPRemoteServerMenu({
   const handleClearAuth = async () => {
     if (server.config.type === 'claudeai-proxy') return;
     if (server.config) {
+      setError(null);
       // First revoke the authentication tokens and clear all auth state
-      await revokeServerTokens(server.name, server.config);
+      const revocation = await revokeServerTokens(server.name, server.config);
+      if (revocation === 'changed') {
+        setError('MCP credentials changed during clear authentication. Please try again.');
+        return;
+      }
       logEvent('tengu_mcp_auth_config_clear', {});
 
       // Disconnect the client and clear the cache
