@@ -10,6 +10,7 @@ import { _setGlobalConfigCacheForTesting, getProjectPathForConfig } from '../../
 import { getGlobalClaudeFile } from '../../utils/env.js'
 import { normalizePathForConfigKey } from '../../utils/path.js'
 import * as mcpHostPreflight from '../services/mcpHostPreflight.js'
+import * as settingsSources from '../../utils/settings/constants.js'
 import { handleMcpApi } from '../api/mcp.js'
 import { conversationService } from '../services/conversationService.js'
 
@@ -978,6 +979,23 @@ describe('MCP API', () => {
       expect(clearTokens).not.toHaveBeenCalled()
       expect(revoke).not.toHaveBeenCalled()
     } finally { scopes.mockRestore(); clearTokens.mockRestore(); revoke.mockRestore() }
+  })
+
+  it('preserves credentials when a settings source hides potential references', async () => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'hidden-ref', scope: 'user', config: { type: 'http', url: 'https://fixture.invalid/' } })
+    expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    const realEnabled = settingsSources.isSettingSourceEnabled
+    const enabled = spyOn(settingsSources, 'isSettingSourceEnabled').mockImplementation(source => source === 'localSettings' ? false : realEnabled(source))
+    const clearTokens = spyOn(mcpAuth, 'clearServerTokensFromLocalStorage').mockReturnValue(true)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/hidden-ref?scope=user&cwd=${encodeURIComponent(projectRoot)}`)
+      const response = await handleMcpApi(remove.req, remove.url, remove.segments)
+      expect(response.status).toBe(500)
+      expect(await response.json()).toMatchObject({ error: 'MCP_REFERENCE_CHECK_FAILED' })
+      expect(clearTokens).not.toHaveBeenCalled()
+      expect(revoke).not.toHaveBeenCalled()
+    } finally { enabled.mockRestore(); clearTokens.mockRestore(); revoke.mockRestore() }
   })
 
   it.each(['tokens', 'client'])('reports partial deletion when %s storage cannot be cleared and still retires the connection', async failedPart => {

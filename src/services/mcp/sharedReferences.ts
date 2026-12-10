@@ -1,5 +1,6 @@
 import { getGlobalConfig } from '../../utils/config.js'
 import { getCwd, runWithCwdOverride } from '../../utils/cwd.js'
+import { isSettingSourceEnabled } from '../../utils/settings/constants.js'
 import { getServerKey } from './auth.js'
 import { getServerCacheKey } from './client.js'
 import { getMcpConfigsByScope } from './config.js'
@@ -11,7 +12,9 @@ import type { ScopedMcpServerConfig } from './types.js'
 export function getKnownSharedReferences(name: string, removed: ScopedMcpServerConfig) {
   let credentialsShared = false
   let connectionShared = false
-  let uncertain = false
+  // Disabled sources are omitted by getMcpConfigsByScope, not proven empty.
+  let uncertain = (['localSettings', 'projectSettings', 'userSettings'] as const)
+    .some(source => !isSettingSourceEnabled(source))
   const credentialKey = removed.type === 'sse' || removed.type === 'http' ? getServerKey(name, removed) : undefined
   const connectionKey = getServerCacheKey(name, removed)
   const projects = new Set([getCwd(), ...Object.keys(getGlobalConfig().projects ?? {})])
