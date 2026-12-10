@@ -1471,7 +1471,7 @@ async function buildRestorePlan(
 type BackgroundEditEvidence = {
   version: 1; kind: 'file_edit' | 'file_write' | 'shell_file'; status: 'captured'; operationId: string;
   sessionId: string; agentId: string; filePath: string; userMessageId: string;
-  executionCwd?: string; beforeExists?: boolean; backupFileName: string | null; beforeSha256: string | null; afterSha256: string;
+  executionCwd?: string; beforeExists?: boolean; backupFileName: string | null; beforeSha256: string | null; afterExists?: false; afterSha256: string | null;
 }
 
 type ValidatedBackgroundEdit = { evidence: BackgroundEditEvidence; parentToolUseId: string }
@@ -1515,7 +1515,10 @@ async function collectBackgroundEditEvidence(sessionId: string): Promise<Validat
           return toFileIdentityPath(resolve(value.executionCwd, path.trim()).normalize('NFC')) === toFileIdentityPath(value.filePath)
         }) ||
           typeof value.userMessageId !== 'string' || !userMessageIds.has(value.userMessageId) ||
-          typeof value.agentId !== 'string' || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
+          typeof value.agentId !== 'string') continue
+      if (value.afterExists === false) {
+        if (!shell || value.beforeExists === false || value.afterSha256 !== null) continue
+      } else if (value.afterExists !== undefined || typeof value.afterSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
       if (value.beforeExists === false) {
         if (value.backupFileName !== null || value.beforeSha256 !== null) continue
       } else if ((value.beforeExists !== undefined && value.beforeExists !== true) ||
@@ -1550,7 +1553,7 @@ async function prepareBackgroundEditRestore(sessionId: string, operationId: stri
   const workDir = await resolveSessionWorkDir(sessionId)
   if (!await isSafeTrackedPath(workDir, evidence.filePath)) throw ApiError.conflict('Operation target is not safe to restore.')
   const current = await readRestorableFileState(evidence.filePath)
-  if (!current.exists || createHash('sha256').update(current.content).digest('hex') !== evidence.afterSha256) {
+  if (evidence.afterExists === false ? current.exists : !current.exists || createHash('sha256').update(current.content).digest('hex') !== evidence.afterSha256) {
     throw ApiError.conflict('The file changed after this background operation; restore was not applied.')
   }
   let targetState: RestorableFileState
@@ -1575,7 +1578,20 @@ export async function executeBackgroundEditRestore(sessionId: string, operationI
   await prepareBackgroundEditRestore(sessionId, operationId)
   await conversationService.stopSessionAndWait(sessionId)
   const { evidence, workDir, current, targetState } = await prepareBackgroundEditRestore(sessionId, operationId)
-  await applyRestorePlan(workDir, [{ trackingPath: evidence.filePath, absolutePath: evidence.filePath, originalState: current, targetState }])
+  if (evidence.afterExists === false && targetState.exists) {
+    // Atomically refuse a user-created replacement even after preflight.
+    if (!await isSafeTrackedPath(workDir, evidence.filePath)) throw ApiError.conflict('Operation target is not safe to restore.')
+    let handle: FileHandle
+    try {
+      handle = await open(evidence.filePath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, targetState.mode)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw ApiError.conflict('The file was recreated after this background operation; restore was not applied.')
+      throw error
+    }
+    try { await handle.writeFile(targetState.content); await handle.chmod(targetState.mode) } finally { await handle.close() }
+  } else {
+    await applyRestorePlan(workDir, [{ trackingPath: evidence.filePath, absolutePath: evidence.filePath, originalState: current, targetState }])
+  }
   return { operationId, filePath: evidence.filePath, userMessageId: evidence.userMessageId, restored: true }
 }
 

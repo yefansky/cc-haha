@@ -11,7 +11,7 @@ export type ShellChangeScan = {
   finishedAt?: string
   executionCwd?: string
   backgroundCandidates?: Map<string, { operationId: string; sessionId: string; agentId: string; beforeExists?: false; backupFileName: string | null; beforeSha256: string | null }>
-  backgroundOperations?: Array<{ version: 1; kind: 'shell_file'; status: 'captured'; operationId: string; sessionId: string; agentId: string; filePath: string; userMessageId: string; executionCwd?: string; beforeExists?: false; backupFileName: string | null; beforeSha256: string | null; afterSha256: string }>
+  backgroundOperations?: Array<{ version: 1; kind: 'shell_file'; status: 'captured'; operationId: string; sessionId: string; agentId: string; filePath: string; userMessageId: string; executionCwd?: string; beforeExists?: false; backupFileName: string | null; beforeSha256: string | null; afterExists?: false; afterSha256: string | null }>
 }
 
 // Internal handoff avoids a second traversal/hash pass when the shell has just
@@ -70,12 +70,12 @@ export async function finishShellChangeScan(scan: ShellChangeScan | undefined, b
         if ((after?.digest ?? null) !== (before?.digest ?? null)) {
           reported.push(path)
           const candidate = scan.backgroundCandidates?.get(path)
-          if (candidate && after && ((before && candidate.beforeSha256 === before.digest) || (before === null && candidate.beforeExists === false))) {
+          if (candidate && ((before && candidate.beforeSha256 === before.digest) || (before === null && candidate.beforeExists === false && after))) {
             try {
               const userMessageId = context.getCurrentUserMessageId?.()
               const snapshotId = context.getAppState().fileHistory.snapshots.at(-1)?.messageId
               if (candidate.sessionId === getSessionId() && userMessageId && userMessageId === snapshotId) {
-                ;(scan.backgroundOperations ??= []).push({ version: 1, kind: 'shell_file', status: 'captured', ...candidate, filePath: path, userMessageId, executionCwd: scan.executionCwd, afterSha256: after.digest })
+                ;(scan.backgroundOperations ??= []).push({ version: 1, kind: 'shell_file', status: 'captured', ...candidate, filePath: path, userMessageId, executionCwd: scan.executionCwd, ...(after ? { afterSha256: after.digest } : { afterExists: false as const, afterSha256: null }) })
               }
             } catch { /* Reporting remains available without operation evidence. */ }
           }
