@@ -60,3 +60,21 @@ test('character fallback preserves deferral when compact Todo crosses the thresh
   expect(await isToolSearchEnabled('claude-fallback-fixture', tools, permissions, [])).toBe(true)
   contextWindow = 1000
 })
+
+
+test('threshold counting copies the compact schema without changing the cached model schema', async () => {
+  process.env.ENABLE_TOOL_SEARCH = 'auto:10'
+  delete process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+  process.env.CC_HAHA_EXPERIMENTAL_COMPACT_TODO = '1'
+  clearToolSchemaCache()
+  countSchemas.mockClear()
+  const tools = [{ name: 'ToolSearch' }, TodoWriteTool] as unknown as Tools
+  const permissions = async () => ({} as any)
+  const options = { getToolPermissionContext: permissions, tools, agents: [], model: 'claude-copy-fixture' }
+  const schema = await toolToAPISchema(TodoWriteTool, options) as any
+  expect(schema.description).toBe(compactTodoPrompt(PROMPT))
+  expect(await isToolSearchEnabled(options.model, tools, permissions, [])).toBe(true)
+  expect(countSchemas.mock.calls[0]![0][0].description).toBe(PROMPT)
+  expect(schema.description).toBe(compactTodoPrompt(PROMPT))
+  expect((await toolToAPISchema(TodoWriteTool, options) as any).description).toBe(compactTodoPrompt(PROMPT))
+})
