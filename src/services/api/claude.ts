@@ -2177,6 +2177,7 @@ async function* queryModel(
       // abort against a freshly advanced per-tool deadline.
       if (toolInputDurationGuard.hasActiveInput()) return;
       streamIdleTimer = setTimeout(() => {
+        if (streamIdleAborted || signal.aborted) return;
         streamIdleAborted = true;
         streamAbortReason = "idle";
         streamWatchdogFiredAt = performance.now();
@@ -2215,6 +2216,7 @@ async function* queryModel(
     // keep the request alive forever (#766).
     if (streamWatchdogEnabled && STREAM_MAX_DURATION_MS > 0) {
       streamMaxDurationTimer = setTimeout(() => {
+        if (streamIdleAborted || signal.aborted) return;
         streamIdleAborted = true;
         streamAbortReason = "max_duration";
         streamWatchdogFiredAt = performance.now();
