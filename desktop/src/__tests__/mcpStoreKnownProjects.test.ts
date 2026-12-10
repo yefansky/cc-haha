@@ -23,11 +23,13 @@ vi.mock('../api/mcp', async (importOriginal) => {
       toggle: vi.fn(),
       reconnect: vi.fn(),
       status: vi.fn(),
+      remove: vi.fn(),
     },
   }
 })
 
 import { mcpApi } from '../api/mcp'
+import { ApiError } from '../api/client'
 import { sessionsApi } from '../api/sessions'
 import { useMcpStore } from '../stores/mcpStore'
 import type { McpServerRecord } from '../types/mcp'
@@ -63,6 +65,7 @@ describe('fetchServersForKnownProjects', () => {
     vi.mocked(mcpApi.toggle).mockReset()
     vi.mocked(mcpApi.reconnect).mockReset()
     vi.mocked(mcpApi.status).mockReset()
+    vi.mocked(mcpApi.remove).mockReset()
   })
 
   it('queries the union of current cwd, recent projects, and configured MCP paths', async () => {
@@ -216,5 +219,25 @@ describe('fetchServersForKnownProjects', () => {
     expect(reconnected.activeInCurrentContext).toBe(false)
     expect(refreshed.activeInCurrentContext).toBe(false)
     expect(useMcpStore.getState().selectedServer?.activeInCurrentContext).toBe(false)
+  })
+
+  it('removes only the deleted server on a credential cleanup partial failure', async () => {
+    const deleted = record('server', 'project', { projectPath: '/a' })
+    const other = record('server', 'project', { projectPath: '/b' })
+    useMcpStore.setState({ servers: [deleted, other], selectedServer: deleted })
+    const error = new ApiError(500, { error: 'MCP_CREDENTIAL_CLEANUP_FAILED', message: 'configuration was removed; credentials remain' })
+    vi.mocked(mcpApi.remove).mockRejectedValue(error)
+    await expect(useMcpStore.getState().deleteServer(deleted, '/a')).rejects.toBe(error)
+    expect(useMcpStore.getState().servers).toEqual([other])
+    expect(useMcpStore.getState().selectedServer).toBeNull()
+  })
+
+  it('keeps the server visible when deletion failed before removal', async () => {
+    const server = record('server', 'user')
+    useMcpStore.setState({ servers: [server], selectedServer: server })
+    vi.mocked(mcpApi.remove).mockRejectedValue(new ApiError(500, { error: 'INTERNAL_ERROR' }))
+    await expect(useMcpStore.getState().deleteServer(server)).rejects.toThrow()
+    expect(useMcpStore.getState().servers).toEqual([server])
+    expect(useMcpStore.getState().selectedServer).toEqual(server)
   })
 })

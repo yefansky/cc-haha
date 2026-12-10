@@ -894,7 +894,7 @@ describe('MCP API', () => {
       const remove = makeRequest('DELETE', `/api/mcp/delete-auth-fail?scope=local&cwd=${encodeURIComponent(projectRoot)}`)
       const response = await handleMcpApi(remove.req, remove.url, remove.segments)
       expect(response.status).toBe(500)
-      expect(await response.json()).toMatchObject({ message: expect.stringContaining('configuration was removed') })
+      expect(await response.json()).toMatchObject({ error: 'MCP_CREDENTIAL_CLEANUP_FAILED', message: expect.stringContaining('configuration was removed') })
       expect(clearTokens).toHaveBeenCalledTimes(1)
       expect(clearClient).toHaveBeenCalledTimes(1)
       expect(revoke).toHaveBeenCalledWith('delete-auth-fail', expect.objectContaining({ type: 'http' }))

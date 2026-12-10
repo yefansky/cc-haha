@@ -5,6 +5,8 @@ import '@testing-library/jest-dom'
 import { McpSettings } from '../pages/McpSettings'
 import { sessionsApi } from '../api/sessions'
 import { mcpApi } from '../api/mcp'
+import { ApiError } from '../api/client'
+import { useUIStore } from '../stores/uiStore'
 import { useMcpStore } from '../stores/mcpStore'
 import { useSessionStore } from '../stores/sessionStore'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -508,6 +510,31 @@ describe('McpSettings', () => {
     })
 
     expect(deleteServer).toHaveBeenCalledWith(server, '/workspace/project')
+  })
+
+  it('closes the deleted server view and reports remaining credentials after partial deletion', async () => {
+    const server = {
+      name: 'partial-server', scope: 'user', transport: 'http', enabled: true,
+      status: 'connected', statusLabel: 'Connected', configLocation: '/tmp/config',
+      summary: 'https://example.com/mcp', canEdit: true, canRemove: true,
+      canReconnect: true, canToggle: true, config: { type: 'http', url: 'https://example.com/mcp', headers: {} },
+    } as const
+    const message = 'MCP server configuration was removed, but credential storage could not be cleared'
+    const error = new ApiError(500, { error: 'MCP_CREDENTIAL_CLEANUP_FAILED', message })
+    const selectServer = vi.fn()
+    const addToast = vi.fn()
+    const originalAddToast = useUIStore.getState().addToast
+    useUIStore.setState({ addToast })
+    try {
+      useMcpStore.setState({ servers: [server], deleteServer: vi.fn().mockRejectedValue(error), selectServer })
+      await renderLoadedMcpSettings()
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open partial-server' })) })
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /uninstall/i })) })
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete' })) })
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(selectServer).toHaveBeenCalledWith(null)
+      expect(addToast).toHaveBeenCalledWith({ type: 'error', message })
+    } finally { act(() => { useUIStore.setState({ addToast: originalAddToast }) }) }
   })
 
   it('uses a neutral title when configuring an editable MCP server', async () => {

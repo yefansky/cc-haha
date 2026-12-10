@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { mcpApi } from '../api/mcp'
+import { isMcpCredentialCleanupFailure, mcpApi } from '../api/mcp'
 import { sessionsApi } from '../api/sessions'
 import {
   dedupeMcpProjectPaths,
@@ -192,7 +192,13 @@ export const useMcpStore = create<McpStore>((set, get) => ({
   },
 
   deleteServer: async (server, cwd) => {
-    await mcpApi.remove(server.name, server.scope, cwd)
+    let partialError: unknown
+    try {
+      await mcpApi.remove(server.name, server.scope, cwd)
+    } catch (error) {
+      if (!isMcpCredentialCleanupFailure(error)) throw error
+      partialError = error
+    }
     set((state) => ({
       servers: state.servers.filter((item) => !isSameMcpServer(item, server)),
       selectedServer:
@@ -201,6 +207,7 @@ export const useMcpStore = create<McpStore>((set, get) => ({
           : state.selectedServer,
       error: null,
     }))
+    if (partialError) throw partialError
   },
 
   toggleServer: async (server, cwd, sessionId) => {
