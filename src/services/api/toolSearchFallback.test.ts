@@ -51,13 +51,14 @@ test('second rejection is propagated without a third attempt', async () => {
 
 test('does not fallback after an attempt has yielded any event', async () => {
   const calls: boolean[] = []
-  const rejection = new ToolSearchUnsupportedError(new Error('too late'))
+  const original = new Error('too late')
+  const rejection = new ToolSearchUnsupportedError(original)
   const emitted: string[] = []
   const generator = withToolSearchFallback({
     signal: new AbortController().signal, retryBudgetRemaining: 1,
     attempt: async function* (forceStandard: boolean) { calls.push(forceStandard); yield 'visible'; throw rejection },
   })
-  await expect((async () => { for await (const item of generator) emitted.push(item) })()).rejects.toBe(rejection)
+  await expect((async () => { for await (const item of generator) emitted.push(item) })()).rejects.toBe(original)
   expect(emitted).toEqual(['visible'])
   expect(calls).toEqual([false])
 })
@@ -82,12 +83,13 @@ test.each(['before', 'during'] as const)('honors cancellation %s the first attem
 
 test('zero retry budget leaves the first rejection untouched', async () => {
   const calls: boolean[] = []
-  const rejection = new ToolSearchUnsupportedError(new Error('rejection'))
+  const original = new Error('rejection')
+  const rejection = new ToolSearchUnsupportedError(original)
   const result = collect(withToolSearchFallback({
     signal: new AbortController().signal, retryBudgetRemaining: 0,
     attempt: async function* (forceStandard: boolean) { calls.push(forceStandard); throw rejection },
   }))
-  await expect(result).rejects.toBe(rejection)
+  await expect(result).rejects.toBe(original)
   expect(calls).toEqual([false])
 })
 
@@ -112,7 +114,8 @@ test('preserves the same compact budget object across attempts', async () => {
 test('does not rebuild after the shared compact budget is consumed', async () => {
   const budget = { remaining: 1 }
   const calls: boolean[] = []
-  const rejection = new ToolSearchUnsupportedError(new Error('rejection'))
+  const original = new Error('rejection')
+  const rejection = new ToolSearchUnsupportedError(original)
   const result = collect(withToolSearchFallback({
     signal: new AbortController().signal, retryBudgetRemaining: 1, compactAttemptBudget: budget,
     attempt: async function* (forceStandard: boolean, sharedBudget: typeof budget | undefined) {
@@ -121,7 +124,7 @@ test('does not rebuild after the shared compact budget is consumed', async () =>
       throw rejection
     },
   }))
-  await expect(result).rejects.toBe(rejection)
+  await expect(result).rejects.toBe(original)
   expect(calls).toEqual([false])
 })
 

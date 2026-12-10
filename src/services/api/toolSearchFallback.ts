@@ -24,9 +24,9 @@ export async function* withToolSearchFallback<T, B extends { remaining: number }
     return
   } catch (error) {
     if (input.signal.aborted) throw new APIUserAbortError()
-    if (!(error instanceof ToolSearchUnsupportedError) || emitted ||
-        !Number.isFinite(input.retryBudgetRemaining) || input.retryBudgetRemaining < 1 ||
-        (input.compactAttemptBudget !== undefined && input.compactAttemptBudget.remaining <= 0)) throw error
+    if (!(error instanceof ToolSearchUnsupportedError)) throw error
+    if (emitted || !Number.isFinite(input.retryBudgetRemaining) || input.retryBudgetRemaining < 1 ||
+        (input.compactAttemptBudget !== undefined && input.compactAttemptBudget.remaining <= 0)) throw error.originalError
   }
   if (input.signal.aborted) throw new APIUserAbortError()
   yield* input.attempt(true, input.compactAttemptBudget)
