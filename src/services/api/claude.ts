@@ -78,6 +78,7 @@ import { errorMessage } from "../../utils/errors.js";
 import { computeFingerprintFromMessages } from "../../utils/fingerprint.js";
 import { captureAPIRequest, logError } from "../../utils/log.js";
 import {
+  createAssistantAPIErrorMessage,
   createSystemStreamingFallbackMessage,
   createUserMessage,
   ensureToolResultPairing,
@@ -1687,6 +1688,7 @@ async function* queryModel(
   let clientRequestId: string | undefined = undefined;
   // eslint-disable-next-line eslint-plugin-n/no-unsupported-features/node-builtins -- Response is available in Node 18+ and is used by the SDK
   let streamResponse: Response | undefined = undefined;
+  let codexReplayStateUnknown = false;
 
   // Release all stream resources to prevent native memory leaks.
   // The Response object holds native TLS/socket buffers that live outside the
@@ -2831,13 +2833,20 @@ async function* queryModel(
       // A cancelled transformer may still be processing a queued upstream event.
       // Do not re-send until it has stopped; failure to settle is not evidence
       // that the upstream performed no action.
-      if (codexStreamState && !signal.aborted) {
+      if (codexStreamState && signal.aborted) throw new APIUserAbortError();
+      if (codexStreamState) {
         releaseStreamResources();
         const settled = await waitForCodexStreamSettlement(codexStreamState, signal);
         if (signal.aborted) throw new APIUserAbortError();
         if (!settled) {
+          codexReplayStateUnknown = true;
           if (streamingError instanceof RetriableStreamError) throw streamingError.originalError;
           throw streamingError;
+        }
+        if (hasCodexServerActivity()) {
+          codexReplayStateUnknown = true;
+          if (streamingError instanceof RetriableStreamError) throw streamingError.originalError;
+          throw streamWatchdogTimeoutError ?? streamingError;
         }
       }
 
@@ -3366,10 +3375,12 @@ async function* queryModel(
       }
 
       yield* assistantCommitBuffer.flushWithoutToolUse();
-      yield getAssistantMessageFromError(error, errorModel, {
-        messages,
-        messagesForAPI,
-      });
+      yield codexReplayStateUnknown
+        ? createAssistantAPIErrorMessage({ content: "API Error: The request was interrupted and the external state may have changed. Automatic retry was stopped; check the external state before retrying.", error: "unknown" })
+        : getAssistantMessageFromError(error, errorModel, {
+            messages,
+            messagesForAPI,
+          });
       releaseStreamResources();
       return;
     }

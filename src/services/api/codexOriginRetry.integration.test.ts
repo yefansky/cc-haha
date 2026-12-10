@@ -15,7 +15,7 @@ import { StreamingToolExecutor } from '../tools/StreamingToolExecutor.js'
 
 const event = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
 
-async function runFixture(kind: 'recovery' | 'cancel' | 'control-disconnect' | 'control-fallback' | 'server' | 'server-disconnect' | 'server-fallback' | 'server-empty' | 'server-malformed') {
+async function runFixture(kind: 'recovery' | 'cancel' | 'control-stall' | 'control-disconnect' | 'control-sensitive' | 'control-fallback' | 'server' | 'server-disconnect' | 'server-sensitive' | 'server-fallback' | 'server-empty' | 'server-malformed') {
   const root = await mkdtemp(join(tmpdir(), 'codex-origin-retry-'))
   const previousFetch = globalThis.fetch
   const envKeys = ['NODE_ENV', 'CLAUDE_CONFIG_DIR', 'OPENAI_CODEX_OAUTH_FILE', 'CC_HAHA_OPENAI_OAUTH_PROVIDER', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_ENABLE_STREAM_WATCHDOG', 'CLAUDE_STREAM_IDLE_TIMEOUT_MS', 'CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS', 'CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS', 'CLAUDE_STREAM_MAX_DURATION_MS', 'CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK', 'CLAUDE_STREAM_TRANSIENT_RETRY_MAX'] as const
@@ -52,8 +52,8 @@ async function runFixture(kind: 'recovery' | 'cancel' | 'control-disconnect' | '
           timers.push(setTimeout(() => controller.error(new Error('fixture nonretryable failure')), 100))
           return
         }
-        if (currentRequest === 1 && (kind === 'control-disconnect' || kind === 'server-disconnect')) {
-          timers.push(setTimeout(() => controller.error(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })), 100))
+        if (currentRequest === 1 && (kind === 'control-disconnect' || kind === 'control-sensitive' || kind === 'server-disconnect' || kind === 'server-sensitive')) {
+          timers.push(setTimeout(() => controller.error(Object.assign(new Error(kind.endsWith('-sensitive') ? 'socket hang up fixture-sensitive-identifier-4e3b' : 'socket hang up'), { code: 'ECONNRESET' })), 100))
           return
         }
         if (currentRequest === 1 && kind === 'server-empty') {
@@ -94,7 +94,7 @@ async function runFixture(kind: 'recovery' | 'cancel' | 'control-disconnect' | '
     process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '350'
     process.env.CLAUDE_STREAM_MAX_DURATION_MS = '3000'
     process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = kind.endsWith('-fallback') ? '0' : '1'
-    process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = '3'
+    process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = kind === 'control-stall' || kind === 'control-sensitive' ? '0' : '3'
     globalThis.fetch = (async () => { unexpectedFetches++; throw new Error('unexpected global network access') }) as typeof fetch
     enableConfigs()
     const seen = []
@@ -113,7 +113,9 @@ async function runFixture(kind: 'recovery' | 'cancel' | 'control-disconnect' | '
       if (!abort.signal.aborted) throw error
     }
     for await (const _ of executor.getRemainingResults()) { /* wait */ }
-    return { requests, unexpectedFetches, executions, exists: await Bun.file(target).exists(), content: await Bun.file(target).exists() ? await readFile(target, 'utf8') : null, retries: seen.filter(message => message.type === 'system' && message.subtype === 'streaming_fallback' && message.cause === 'stream_retry').length, fallbackEvents: seen.filter(message => message.type === 'system' && message.subtype === 'streaming_fallback' && message.cause === 'stream_error').length, fallbacks, cancelled: abort.signal.aborted, threw }
+    const errors = seen.filter(message => message.type === 'assistant' && 'isApiErrorMessage' in message && message.isApiErrorMessage).flatMap(message => message.message.content).filter(block => block.type === 'text').map(block => block.text).join('\n')
+    const errorDetails = seen.filter(message => message.type === 'assistant' && 'isApiErrorMessage' in message && message.isApiErrorMessage).map(message => message.errorDetails ?? '').join('\n')
+    return { requests, unexpectedFetches, executions, exists: await Bun.file(target).exists(), content: await Bun.file(target).exists() ? await readFile(target, 'utf8') : null, retries: seen.filter(message => message.type === 'system' && message.subtype === 'streaming_fallback' && message.cause === 'stream_retry').length, fallbackEvents: seen.filter(message => message.type === 'system' && message.subtype === 'streaming_fallback' && message.cause === 'stream_error').length, fallbacks, cancelled: abort.signal.aborted, threw, errors, errorDetails }
   } finally {
     for (const timer of timers) clearTimeout(timer)
     globalThis.fetch = previousFetch
@@ -178,4 +180,36 @@ if (IS_SDK_FIXTURE_CHILD) test.each(['server-disconnect', 'server-fallback', 'se
   expect(result.fallbackEvents).toBe(0)
 }, 20_000)
 
-registerIsolatedSdkFixture(import.meta.url, 9)
+if (IS_SDK_FIXTURE_CHILD) test.each(['server', 'server-disconnect'] as const)('%s warns that external state may have changed and should be checked before retry', async kind => {
+  const result = await runFixture(kind)
+  expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(result.errors).toMatch(/external state may have changed/i)
+  expect(result.errors).toMatch(/check.*before.*retry/i)
+}, 20_000)
+
+if (IS_SDK_FIXTURE_CHILD) test('ordinary stalled input keeps its original error without external state warning', async () => {
+  const result = await runFixture('control-stall')
+  expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(result.errors).toMatch(/Tool input generation exceeded/i)
+  expect(result.errors).not.toMatch(/external state may have changed/i)
+}, 20_000)
+
+if (IS_SDK_FIXTURE_CHILD) test('server activity warning excludes sensitive upstream error details', async () => {
+  const result = await runFixture('server-sensitive')
+  expect(result.requests).toBe(1)
+  expect(result.executions).toBe(0)
+  expect(result.errors).toMatch(/external state may have changed/i)
+  expect(result.errors).toMatch(/check.*before.*retry/i)
+  expect(result.errors).not.toContain('fixture-sensitive-identifier-4e3b')
+  expect(result.errorDetails).not.toContain('fixture-sensitive-identifier-4e3b')
+}, 20_000)
+
+if (IS_SDK_FIXTURE_CHILD) test('control confirms the synthetic upstream identifier reaches the ordinary error path', async () => {
+  const result = await runFixture('control-sensitive')
+  expect(result.requests).toBe(1)
+  expect(result.errors).toContain('fixture-sensitive-identifier-4e3b')
+}, 20_000)
+
+registerIsolatedSdkFixture(import.meta.url, 14)
