@@ -110,6 +110,19 @@ test('background GBK Edit runs after an actual second user turn', async () => {
     expect(evidence.beforeSha256).toBe(createHash('sha256').update(original).digest('hex'))
     expect(evidence.afterSha256).toBe(createHash('sha256').update(changed).digest('hex'))
     expect(await readFile(join(home,'.claude','file-history',sessionId,evidence.backupFileName))).toEqual(original)
+    const operationUrl = new URL(`http://127.0.0.1/api/sessions/${sessionId}/background-operations/${evidence.operationId}`)
+    const segments = ['api','sessions',sessionId,'background-operations',evidence.operationId]
+    const preview = await handleSessionsApi(new Request(operationUrl),operationUrl,segments)
+    expect(preview.status).toBe(200)
+    expect((await preview.json() as any).restoreAvailable).toBe(true)
+    const userChanged = Buffer.from([0xd6,0xd0,0xb9,0xfa,0x21])
+    await writeFile(target,userChanged)
+    const conflict = await handleSessionsApi(new Request(operationUrl,{method:'POST'}),operationUrl,segments)
+    expect(conflict.status).toBe(409); expect(await readFile(target)).toEqual(userChanged)
+    await writeFile(target,changed)
+    const restored = await handleSessionsApi(new Request(operationUrl,{method:'POST'}),operationUrl,segments)
+    expect(restored.status).toBe(200); expect((await restored.json() as any).restored).toBe(true)
+    expect(await readFile(target)).toEqual(original); expect(await readFile(neighbor,'utf8')).toBe('fixture-neighbor')
   } finally {
     releaseEdit.release(); processHandle?.kill(); server.stop(true); globalThis.fetch=oldFetch
     if (oldConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR=oldConfig

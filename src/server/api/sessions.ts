@@ -34,6 +34,8 @@ import {
 } from '../services/repositoryLaunchService.js'
 import {
   executeSessionRewind,
+  previewBackgroundEditRestore,
+  executeBackgroundEditRestore,
   getSessionTurnCheckpointDiff,
   listSessionTurnCheckpoints,
   parseSessionRewindMode,
@@ -180,6 +182,14 @@ export async function handleSessionsApi(
         )
       }
       return await getGitInfo(sessionId)
+    }
+
+    if (subResource === 'background-operations') {
+      const operationId = segments[4]
+      if (!operationId || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(operationId) || segments.length !== 5) throw ApiError.badRequest('A valid operation ID is required')
+      if (req.method === 'GET') return Response.json(await previewBackgroundEditRestore(sessionId, operationId))
+      if (req.method === 'POST') return Response.json(await sessionMutationCoordinator.enqueue(sessionId, () => executeBackgroundEditRestore(sessionId, operationId)))
+      return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
     }
 
     if (subResource === 'rewind') {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { decodeTextFile } from '../../utils/textEncoding.js'
 import { collectShellOutputFiles } from './shellOutputFiles.js'
 import type { UUID } from 'crypto'
@@ -1465,6 +1466,71 @@ async function buildRestorePlan(
   }
 
   return plan
+}
+
+type BackgroundEditEvidence = {
+  version: 1; kind: 'file_edit'; status: 'captured'; operationId: string;
+  sessionId: string; agentId: string; filePath: string; userMessageId: string;
+  backupFileName: string; beforeSha256: string; afterSha256: string;
+}
+
+async function findBackgroundEditEvidence(sessionId: string, operationId: string): Promise<BackgroundEditEvidence> {
+  const { messages, transcriptEvidenceComplete } = await sessionService.getSessionMessagesWithEvidence(sessionId)
+  if (!transcriptEvidenceComplete) throw ApiError.conflict('Session evidence is incomplete; operation cannot be restored.')
+  const calls = new Map<string, { path: string; parent: string }>()
+  for (const message of messages) {
+    if (message.type !== 'tool_use' || !message.parentToolUseId || !Array.isArray(message.content)) continue
+    for (const block of message.content as any[]) {
+      if (block?.type === 'tool_use' && block.name === 'Edit' && typeof block.id === 'string' && typeof block.input?.file_path === 'string') {
+        calls.set(block.id, { path: block.input.file_path, parent: message.parentToolUseId })
+      }
+    }
+  }
+  const matches: BackgroundEditEvidence[] = []
+  for (const message of messages) {
+    if (message.type !== 'tool_result' || !message.parentToolUseId || !Array.isArray(message.content)) continue
+    const blocks = (message.content as any[]).filter(block => block?.type === 'tool_result')
+    if (blocks.length !== 1 || blocks[0].is_error === true) continue
+    const call = calls.get(blocks[0].tool_use_id)
+    const value = (message.toolUseResult as any)?.backgroundOperation as BackgroundEditEvidence | undefined
+    if (!call || call.parent !== message.parentToolUseId || !value || value.operationId !== operationId) continue
+    if (value.version !== 1 || value.kind !== 'file_edit' || value.status !== 'captured' || value.sessionId !== sessionId ||
+        typeof value.filePath !== 'string' || !isAbsolute(value.filePath) || !isAbsolute(call.path) ||
+        toFileIdentityPath(resolve(call.path)) !== toFileIdentityPath(value.filePath) ||
+        typeof value.userMessageId !== 'string' || !messages.some(item => item.type === 'user' && item.id === value.userMessageId) ||
+        typeof value.agentId !== 'string' || !/^[0-9a-f]{16}@v1-[0-9a-f-]{36}$/i.test(value.backupFileName) || !value.backupFileName.endsWith(`-${operationId}`) ||
+        !/^[0-9a-f]{64}$/i.test(value.beforeSha256) || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
+    matches.push(value)
+  }
+  if (matches.length !== 1) throw ApiError.notFound('Background operation evidence is unavailable or ambiguous.')
+  return matches[0]!
+}
+
+async function prepareBackgroundEditRestore(sessionId: string, operationId: string) {
+  const evidence = await findBackgroundEditEvidence(sessionId, operationId)
+  const workDir = await resolveSessionWorkDir(sessionId)
+  if (!await isSafeTrackedPath(workDir, evidence.filePath)) throw ApiError.conflict('Operation target is not safe to restore.')
+  const current = await readRestorableFileState(evidence.filePath)
+  if (!current.exists || createHash('sha256').update(current.content).digest('hex') !== evidence.afterSha256) {
+    throw ApiError.conflict('The file changed after this background operation; restore was not applied.')
+  }
+  const backup = await readBackupFileSafely(evidence.backupFileName, sessionId)
+  if (createHash('sha256').update(backup.content).digest('hex') !== evidence.beforeSha256) throw ApiError.conflict('The operation backup does not match its evidence.')
+  const targetState = { exists: true as const, ...backup }
+  await assertRestoreTargetWritable(evidence.filePath, current, targetState)
+  return { evidence, workDir, current, targetState }
+}
+
+/** Preview and restore are scoped to trusted, persisted background Edit evidence. */
+export async function previewBackgroundEditRestore(sessionId: string, operationId: string) {
+  const { evidence } = await prepareBackgroundEditRestore(sessionId, operationId)
+  return { operationId, filePath: evidence.filePath, userMessageId: evidence.userMessageId, restoreAvailable: true }
+}
+export async function executeBackgroundEditRestore(sessionId: string, operationId: string) {
+  await conversationService.stopSessionAndWait(sessionId)
+  const { evidence, workDir, current, targetState } = await prepareBackgroundEditRestore(sessionId, operationId)
+  await applyRestorePlan(workDir, [{ trackingPath: evidence.filePath, absolutePath: evidence.filePath, originalState: current, targetState }])
+  return { operationId, filePath: evidence.filePath, userMessageId: evidence.userMessageId, restored: true }
 }
 
 function collectTargetTrackedPathIdentities(
