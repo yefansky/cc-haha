@@ -242,3 +242,21 @@ test.each(executableTools)('$name automatically rescans globs, catches new/delet
   // Only pre-existing targets have backups; the new match remains report-only.
   expect((await fileHistoryGetDiffStats(state, id))?.filesChanged).toHaveLength(2)
 })
+
+test.each(executableTools)('$name keeps an earlier tracked file outside the current manifest evidence', async tool => {
+  const earlier = join(root, 'files', 'earlier.txt'), current = join(root, 'files', 'current.txt'), manifest = join(root, 'files', 'current-manifest.json')
+  await writeFile(earlier, 'old'); await writeFile(current, 'before')
+  const python = Bun.which('python')!.replaceAll('\\', '/')
+  const posix = (path: string) => path.replaceAll('\\', '/')
+  const prefix = `${tool.name === 'PowerShell' ? '& ' : ''}'${python}' -c `
+  const first = `${prefix}"from pathlib import Path;Path(r'${posix(earlier)}').write_text('changed earlier')"`
+  await tool.call({ command: first, file_changes: { file_paths: [earlier] } }, context, undefined, parent)
+  const script = `from pathlib import Path;import json;p=Path(r'${posix(current)}');p.write_text('after');Path(r'${posix(manifest)}').write_text(json.dumps([str(p),r'${posix(earlier)}']),encoding='utf-8')`
+  const second = await tool.call({ command: `${prefix}"${script}"`, file_changes: { file_paths: [current] }, file_changes_manifest: manifest }, context, undefined, parent)
+  const lines = (second.data.fileChangeReport ?? '').split(/\r?\n/).filter(line => line.startsWith('file_changes_report: '))
+  expect(lines).toHaveLength(2)
+  const report = JSON.parse(lines[0]!.slice('file_changes_report: '.length))
+  expect(report.reported).toEqual([current])
+  expect(report.unverified.map((item: { path: string }) => item.path)).toEqual([earlier])
+  expect(second.data.fileChangeReport).toContain('FILE_CHANGES_REPORT_INCOMPLETE')
+})

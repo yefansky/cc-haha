@@ -146,13 +146,13 @@ export async function verifyReportedPaths(paths: string[], context: ToolUseConte
         before = baselineForPath(commandBaseline, actualPath)
       }
       const backup = backups.get(normalized)
-      if (before === undefined && backup) {
+      if (!commandBaseline && before === undefined && backup) {
         if (backup.backupFileName === null) before = null
         else {
           before = await fingerprint(resolveBackupPath(backup.backupFileName))
           if (before === null) throw new Error('The pre-write backup is missing; cannot verify the reported change')
         }
-      } else if (before === undefined) {
+      } else if (!commandBaseline && before === undefined) {
         // Use the filesystem spelling for case-sensitive glob matching, just
         // like the directory walker, even on a case-insensitive filesystem.
         let actualPath = path
@@ -165,7 +165,9 @@ export async function verifyReportedPaths(paths: string[], context: ToolUseConte
         }
       }
       if (before === undefined) {
-        result.unverified.push({ path, reason: 'No pre-write baseline for this session and turn. Scope evidence may have been lost on restart; a post-write claim alone cannot verify a change.' })
+        result.unverified.push({ path, reason: commandBaseline
+          ? 'No pre-write baseline within this command scope; a manifest alone cannot verify this path.'
+          : 'No pre-write baseline for this session and turn. Scope evidence may have been lost on restart; a post-write claim alone cannot verify a change.' })
         continue
       }
       const after = await fingerprint(path)
