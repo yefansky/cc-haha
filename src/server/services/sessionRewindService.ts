@@ -1535,6 +1535,9 @@ export async function previewBackgroundEditRestore(sessionId: string, operationI
   return { operationId, filePath: evidence.filePath, userMessageId: evidence.userMessageId, restoreAvailable: true }
 }
 export async function executeBackgroundEditRestore(sessionId: string, operationId: string) {
+  // Reject invalid and conflicting requests before disturbing a live session.
+  // Stop/drain can itself change the evidence or file, so check again below.
+  await prepareBackgroundEditRestore(sessionId, operationId)
   await conversationService.stopSessionAndWait(sessionId)
   const { evidence, workDir, current, targetState } = await prepareBackgroundEditRestore(sessionId, operationId)
   await applyRestorePlan(workDir, [{ trackingPath: evidence.filePath, absolutePath: evidence.filePath, originalState: current, targetState }])
