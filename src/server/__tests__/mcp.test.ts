@@ -886,6 +886,100 @@ describe('MCP API', () => {
     } finally { revoke.mockRestore() }
   })
 
+  it('deletes and retires the requested scope instead of a higher-precedence namesake', async () => {
+    for (const [scope, url] of [['user', 'https://user.fixture.invalid/'], ['local', 'https://local.fixture.invalid/']]) {
+      const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'scope-fixture', scope, config: { type: 'http', url } })
+      expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    }
+    const clearTokens = spyOn(mcpAuth, 'clearServerTokensFromLocalStorage').mockReturnValue(true)
+    const clearClient = spyOn(mcpAuth, 'clearMcpClientConfig').mockReturnValue(true)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/scope-fixture?scope=user&cwd=${encodeURIComponent(projectRoot)}`)
+      expect((await handleMcpApi(remove.req, remove.url, remove.segments)).status).toBe(200)
+      expect(clearTokens).toHaveBeenCalledWith('scope-fixture', expect.objectContaining({ scope: 'user', url: 'https://user.fixture.invalid/' }))
+      expect(clearClient).toHaveBeenCalledWith('scope-fixture', expect.objectContaining({ scope: 'user' }))
+      expect(revoke).toHaveBeenCalledWith('scope-fixture', expect.objectContaining({ scope: 'user' }))
+      const list = makeRequest('GET', `/api/mcp?cwd=${encodeURIComponent(projectRoot)}`)
+      const body = await (await handleMcpApi(list.req, list.url, list.segments)).json()
+      expect(body.servers).toContainEqual(expect.objectContaining({ name: 'scope-fixture', scope: 'local' }))
+    } finally { clearTokens.mockRestore(); clearClient.mockRestore(); revoke.mockRestore() }
+  })
+
+  it('preserves shared credentials while retiring only the removed scope connection', async () => {
+    for (const scope of ['user', 'local']) {
+      const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'shared-scope', scope, config: { type: 'http', url: 'https://shared.fixture.invalid/' } })
+      expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    }
+    const clearTokens = spyOn(mcpAuth, 'clearServerTokensFromLocalStorage').mockReturnValue(true)
+    const clearClient = spyOn(mcpAuth, 'clearMcpClientConfig').mockReturnValue(true)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/shared-scope?scope=user&cwd=${encodeURIComponent(projectRoot)}`)
+      expect((await handleMcpApi(remove.req, remove.url, remove.segments)).status).toBe(200)
+      expect(clearTokens).not.toHaveBeenCalled()
+      expect(clearClient).not.toHaveBeenCalled()
+      expect(revoke).toHaveBeenCalledWith('shared-scope', expect.objectContaining({ scope: 'user' }))
+      expect(revoke).toHaveBeenCalledTimes(1)
+    } finally { clearTokens.mockRestore(); clearClient.mockRestore(); revoke.mockRestore() }
+  })
+
+  it('preserves credentials and connection shared by another registered project', async () => {
+    const previousNodeEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'development'
+    clearConfigPathCaches()
+    const projectA = path.join(tmpDir, 'shared-a')
+    const projectB = path.join(tmpDir, 'shared-b')
+    await fs.mkdir(projectA, { recursive: true })
+    await fs.mkdir(projectB, { recursive: true })
+    let clearTokens: ReturnType<typeof spyOn> | undefined
+    let clearClient: ReturnType<typeof spyOn> | undefined
+    let revoke: ReturnType<typeof spyOn> | undefined
+    try {
+    for (const cwd of [projectA, projectB]) {
+      const create = makeRequest('POST', '/api/mcp', { cwd, name: 'cross-project', scope: 'local', config: { type: 'http', url: 'https://shared.fixture.invalid/' } })
+      expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    }
+    clearTokens = spyOn(mcpAuth, 'clearServerTokensFromLocalStorage').mockReturnValue(true)
+    clearClient = spyOn(mcpAuth, 'clearMcpClientConfig').mockReturnValue(true)
+    revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+      const remove = makeRequest('DELETE', `/api/mcp/cross-project?scope=local&cwd=${encodeURIComponent(projectA)}`)
+      expect((await handleMcpApi(remove.req, remove.url, remove.segments)).status).toBe(200)
+      expect(clearTokens).not.toHaveBeenCalled()
+      expect(clearClient).not.toHaveBeenCalled()
+      expect(revoke).not.toHaveBeenCalled()
+      const list = makeRequest('GET', `/api/mcp?cwd=${encodeURIComponent(projectB)}`)
+      const body = await (await handleMcpApi(list.req, list.url, list.segments)).json()
+      expect(body.servers).toContainEqual(expect.objectContaining({ name: 'cross-project', scope: 'local' }))
+    } finally {
+      clearTokens?.mockRestore(); clearClient?.mockRestore(); revoke?.mockRestore()
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = previousNodeEnv
+      clearConfigPathCaches()
+    }
+  })
+
+  it.each(['invalid', 'throw'])('reports an incomplete reference check (%s) and preserves state after deletion', async failure => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'uncertain-ref', scope: 'user', config: { type: 'http', url: 'https://fixture.invalid/' } })
+    expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    const realGetScopes = mcpConfig.getMcpConfigsByScope
+    const scopes = spyOn(mcpConfig, 'getMcpConfigsByScope').mockImplementation(scope => {
+      if (scope === 'project' && failure === 'throw') throw new Error('fixture read failure')
+      const result = realGetScopes(scope)
+      return scope === 'project' ? { ...result, errors: [...result.errors, { path: 'mcpServers.uncertain-ref', message: 'fixture config unavailable' }] } : result
+    })
+    const clearTokens = spyOn(mcpAuth, 'clearServerTokensFromLocalStorage').mockReturnValue(true)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/uncertain-ref?scope=user&cwd=${encodeURIComponent(projectRoot)}`)
+      const response = await handleMcpApi(remove.req, remove.url, remove.segments)
+      expect(response.status).toBe(500)
+      expect(await response.json()).toMatchObject({ error: 'MCP_REFERENCE_CHECK_FAILED', message: expect.stringContaining('configuration was removed') })
+      expect(clearTokens).not.toHaveBeenCalled()
+      expect(revoke).not.toHaveBeenCalled()
+    } finally { scopes.mockRestore(); clearTokens.mockRestore(); revoke.mockRestore() }
+  })
+
   it.each(['tokens', 'client'])('reports partial deletion when %s storage cannot be cleared and still retires the connection', async failedPart => {
     const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'delete-auth-fail', scope: 'local', config: { type: 'http', url: 'https://fixture.invalid/' } })
     expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)

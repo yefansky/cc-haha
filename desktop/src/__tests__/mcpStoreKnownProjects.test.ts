@@ -221,7 +221,7 @@ describe('fetchServersForKnownProjects', () => {
     expect(useMcpStore.getState().selectedServer?.activeInCurrentContext).toBe(false)
   })
 
-  it.each(['MCP_CREDENTIAL_CLEANUP_FAILED', 'MCP_CONNECTION_CLEANUP_FAILED'])('removes only the deleted server on %s', async code => {
+  it.each(['MCP_CREDENTIAL_CLEANUP_FAILED', 'MCP_CONNECTION_CLEANUP_FAILED', 'MCP_REFERENCE_CHECK_FAILED'])('removes only the deleted server on %s', async code => {
     const deleted = record('server', 'project', { projectPath: '/a' })
     const other = record('server', 'project', { projectPath: '/b' })
     useMcpStore.setState({ servers: [deleted, other], selectedServer: deleted })

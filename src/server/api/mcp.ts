@@ -2,6 +2,7 @@ import { dirname } from 'path'
 import {
   clearMcpClientConfig,
   clearServerTokensFromLocalStorage,
+  getServerKey,
 } from '../../services/mcp/auth.js'
 import {
   clearServerCache,
@@ -9,12 +10,14 @@ import {
   areMcpConfigsEqual,
   connectToServer,
   reconnectMcpServerImpl,
+  getServerCacheKey,
 } from '../../services/mcp/client.js'
 import {
   addMcpConfig,
   findProjectMcpConfigPath,
   getAllMcpConfigs,
   getMcpConfigByName,
+  getMcpConfigsByScope,
   isMcpServerDisabled,
   projectDirDeclaresMcpServers,
   registerCwdProjectIfDeclaresMcpServers,
@@ -501,6 +504,35 @@ function cleanupSecureStorage(name: string, config: ScopedMcpServerConfig) {
   return tokensCleared && clientConfigCleared
 }
 
+// Credentials and cached connections have different identities. Inspect the
+// current and registered projects after removal, preserving shared state when
+// a known configuration still points at it. This does not cover unregistered
+// projects or dynamic/plugin connections.
+function getKnownSharedReferences(name: string, removed: ScopedMcpServerConfig) {
+  let credentialsShared = false
+  let connectionShared = false
+  let uncertain = false
+  const credentialKey = removed.type === 'sse' || removed.type === 'http' ? getServerKey(name, removed) : undefined
+  const connectionKey = getServerCacheKey(name, removed)
+  const projects = new Set([getCwd(), ...Object.keys(getGlobalConfig().projects ?? {})])
+  for (const project of projects) {
+    runWithCwdOverride(project, () => {
+      for (const scope of ['local', 'project', 'user', 'enterprise'] as const) {
+        const result = getMcpConfigsByScope(scope)
+        const prefix = `mcpServers.${name}`
+        if (result.errors.some(error => !error.path?.startsWith('mcpServers.') || error.path === prefix || error.path.startsWith(`${prefix}.`))) {
+          uncertain = true
+        }
+        const other = result.servers[name]
+        if (!other) continue
+        if (getServerCacheKey(name, other) === connectionKey) connectionShared = true
+        if (credentialKey && (other.type === 'sse' || other.type === 'http') && getServerKey(name, other) === credentialKey) credentialsShared = true
+      }
+    })
+  }
+  return { credentialsShared, connectionShared, uncertain }
+}
+
 async function listServers(): Promise<Response> {
   // Self-heal the project registry: .mcp.json files written before target
   // registration existed (pre-GH#1126 desktop builds, hand-edited files)
@@ -636,13 +668,16 @@ async function updateServer(name: string, body: Record<string, unknown>): Promis
 
 async function deleteServer(name: string, url: URL): Promise<Response> {
   const scope = parseScopeParam(url.searchParams.get('scope'))
-  const existing = getMcpConfigByName(name)
-  if (!existing) {
-    throw ApiError.notFound(`MCP server not found: ${name}`)
-  }
-
   if (!EDITABLE_SCOPES.has(scope)) {
     throw ApiError.badRequest(`MCP server "${name}" cannot be removed from scope "${scope}"`)
+  }
+  const existing = getMcpConfigsByScope(scope as 'local' | 'project' | 'user').servers[name]
+  if (!existing) {
+    if (getMcpConfigByName(name)) {
+      const scopeLabel = scope === 'local' ? 'project-local' : scope === 'user' ? 'user-scoped' : 'project-scoped'
+      throw ApiError.badRequest(`No ${scopeLabel} MCP server found with name: ${name}`)
+    }
+    throw ApiError.notFound(`MCP server not found: ${name} in scope ${scope}`)
   }
 
   try {
@@ -653,9 +688,20 @@ async function deleteServer(name: string, url: URL): Promise<Response> {
     throw ApiError.badRequest(error instanceof Error ? error.message : String(error))
   }
 
-  const storageCleared = cleanupSecureStorage(name, existing)
+  let shared: ReturnType<typeof getKnownSharedReferences>
+  try {
+    shared = getKnownSharedReferences(name, existing)
+  } catch {
+    throw new ApiError(500, 'MCP server configuration was removed, but shared references could not be checked; credentials and connection were retained', 'MCP_REFERENCE_CHECK_FAILED')
+  }
+  if (shared.uncertain) {
+    throw new ApiError(500, 'MCP server configuration was removed, but shared references could not be checked; credentials and connection were retained', 'MCP_REFERENCE_CHECK_FAILED')
+  }
+  const storageCleared = shared.credentialsShared || cleanupSecureStorage(name, existing)
   let connectionCleared = true
-  try { await revokeServerCache(name, existing) } catch { connectionCleared = false }
+  if (!shared.connectionShared) {
+    try { await revokeServerCache(name, existing) } catch { connectionCleared = false }
+  }
   if (!connectionCleared) {
     const storageMessage = storageCleared ? '' : '; credential storage could not be cleared'
     throw new ApiError(500, `MCP server configuration was removed, but connection cleanup failed${storageMessage}`, 'MCP_CONNECTION_CLEANUP_FAILED')

@@ -512,7 +512,7 @@ describe('McpSettings', () => {
     expect(deleteServer).toHaveBeenCalledWith(server, '/workspace/project')
   })
 
-  it.each(['MCP_CREDENTIAL_CLEANUP_FAILED', 'MCP_CONNECTION_CLEANUP_FAILED'])('closes the deleted server view and reports %s', async code => {
+  it.each(['MCP_CREDENTIAL_CLEANUP_FAILED', 'MCP_CONNECTION_CLEANUP_FAILED', 'MCP_REFERENCE_CHECK_FAILED'])('closes the deleted server view and reports %s', async code => {
     const server = {
       name: 'partial-server', scope: 'user', transport: 'http', enabled: true,
       status: 'connected', statusLabel: 'Connected', configLocation: '/tmp/config',
