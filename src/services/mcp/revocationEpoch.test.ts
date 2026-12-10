@@ -47,3 +47,25 @@ test('live clients retain their epoch through garbage collection and isolate con
   expect(() => registerClientEpoch({}, 'wrong-key', firstEpoch)).toThrow('does not match')
   revokeEpoch('second-fixture')
 })
+
+test('collecting a retired epoch does not remove the replacement epoch', async () => {
+  const key = 'replacement-fixture'
+  function startRetiredEpoch() {
+    const old = currentRevocationEpoch(key)
+    revokeEpoch(key)
+    return new WeakRef(old)
+  }
+  const retired = startRetiredEpoch()
+  const replacement = currentRevocationEpoch(key)
+  const client = {}
+  registerClientEpoch(client, key, replacement)
+  for (let i = 0; i < 40 && retired.deref(); i++) {
+    await Bun.sleep(10)
+    Bun.gc(true)
+  }
+  expect(retired.deref()).toBeUndefined()
+  await Bun.sleep(50)
+  expect(isClientRevoked(client)).toBe(false)
+  revokeEpoch(key)
+  expect(isClientRevoked(client)).toBe(true)
+}, 5000)

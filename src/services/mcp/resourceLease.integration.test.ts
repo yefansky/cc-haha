@@ -154,6 +154,9 @@ test('revoking a pending HTTP connection cannot invalidate a later re-enabled co
     const oldPromise = connectToServer(name, config)
     for (let i = 0; initializations === 0 && i < 100; i++) await Bun.sleep(5)
     expect(initializations).toBe(1)
+    // The pending connection must keep its revocation epoch alive before a
+    // client has been published, even when a collection happens here.
+    Bun.gc(true)
     const revoke = revokeServerCache(name, config)
     const newPromise = connectToServer(name, config)
     const fresh = await newPromise
