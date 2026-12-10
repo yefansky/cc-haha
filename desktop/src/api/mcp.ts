@@ -1,9 +1,9 @@
 import { api, ApiError } from './client'
 import type { McpServerRecord, McpUpsertPayload } from '../types/mcp'
 
-export function isMcpCredentialCleanupFailure(error: unknown): error is ApiError {
+export function isMcpPartialDeletionFailure(error: unknown): error is ApiError {
   return error instanceof ApiError && error.body !== null && typeof error.body === 'object' &&
-    'error' in error.body && error.body.error === 'MCP_CREDENTIAL_CLEANUP_FAILED'
+    'error' in error.body && (error.body.error === 'MCP_CREDENTIAL_CLEANUP_FAILED' || error.body.error === 'MCP_CONNECTION_CLEANUP_FAILED')
 }
 
 export const mcpApi = {

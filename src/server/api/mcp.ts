@@ -494,8 +494,10 @@ function buildServerConfig(config: unknown): McpServerConfig {
 
 function cleanupSecureStorage(name: string, config: ScopedMcpServerConfig) {
   if (config.type !== 'sse' && config.type !== 'http') return true
-  const tokensCleared = clearServerTokensFromLocalStorage(name, config)
-  const clientConfigCleared = clearMcpClientConfig(name, config)
+  let tokensCleared = false
+  let clientConfigCleared = false
+  try { tokensCleared = clearServerTokensFromLocalStorage(name, config) } catch { /* report partial removal below */ }
+  try { clientConfigCleared = clearMcpClientConfig(name, config) } catch { /* report partial removal below */ }
   return tokensCleared && clientConfigCleared
 }
 
@@ -652,7 +654,12 @@ async function deleteServer(name: string, url: URL): Promise<Response> {
   }
 
   const storageCleared = cleanupSecureStorage(name, existing)
-  await revokeServerCache(name, existing).catch(() => {})
+  let connectionCleared = true
+  try { await revokeServerCache(name, existing) } catch { connectionCleared = false }
+  if (!connectionCleared) {
+    const storageMessage = storageCleared ? '' : '; credential storage could not be cleared'
+    throw new ApiError(500, `MCP server configuration was removed, but connection cleanup failed${storageMessage}`, 'MCP_CONNECTION_CLEANUP_FAILED')
+  }
   if (!storageCleared) {
     throw new ApiError(500, 'MCP server configuration was removed, but credential storage could not be cleared', 'MCP_CREDENTIAL_CLEANUP_FAILED')
   }

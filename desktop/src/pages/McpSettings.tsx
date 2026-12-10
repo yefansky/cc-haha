@@ -1,5 +1,5 @@
 import { useMobileBack } from '../hooks/useMobileBack'
-import { isMcpCredentialCleanupFailure } from '../api/mcp'
+import { isMcpPartialDeletionFailure } from '../api/mcp'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -678,7 +678,7 @@ export function McpSettings() {
         type: 'error',
         message: error instanceof Error ? error.message : t('settings.mcp.toast.deleteFailed'),
       })
-      if (isMcpCredentialCleanupFailure(error)) {
+      if (isMcpPartialDeletionFailure(error)) {
         setView({ type: 'list' })
         selectServer(null)
         setPendingDeleteServer(null)

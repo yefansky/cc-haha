@@ -512,7 +512,7 @@ describe('McpSettings', () => {
     expect(deleteServer).toHaveBeenCalledWith(server, '/workspace/project')
   })
 
-  it('closes the deleted server view and reports remaining credentials after partial deletion', async () => {
+  it.each(['MCP_CREDENTIAL_CLEANUP_FAILED', 'MCP_CONNECTION_CLEANUP_FAILED'])('closes the deleted server view and reports %s', async code => {
     const server = {
       name: 'partial-server', scope: 'user', transport: 'http', enabled: true,
       status: 'connected', statusLabel: 'Connected', configLocation: '/tmp/config',
@@ -520,7 +520,7 @@ describe('McpSettings', () => {
       canReconnect: true, canToggle: true, config: { type: 'http', url: 'https://example.com/mcp', headers: {} },
     } as const
     const message = 'MCP server configuration was removed, but credential storage could not be cleared'
-    const error = new ApiError(500, { error: 'MCP_CREDENTIAL_CLEANUP_FAILED', message })
+    const error = new ApiError(500, { error: code, message })
     const selectServer = vi.fn()
     const addToast = vi.fn()
     const originalAddToast = useUIStore.getState().addToast

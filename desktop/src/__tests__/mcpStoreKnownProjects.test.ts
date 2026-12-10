@@ -221,11 +221,11 @@ describe('fetchServersForKnownProjects', () => {
     expect(useMcpStore.getState().selectedServer?.activeInCurrentContext).toBe(false)
   })
 
-  it('removes only the deleted server on a credential cleanup partial failure', async () => {
+  it.each(['MCP_CREDENTIAL_CLEANUP_FAILED', 'MCP_CONNECTION_CLEANUP_FAILED'])('removes only the deleted server on %s', async code => {
     const deleted = record('server', 'project', { projectPath: '/a' })
     const other = record('server', 'project', { projectPath: '/b' })
     useMcpStore.setState({ servers: [deleted, other], selectedServer: deleted })
-    const error = new ApiError(500, { error: 'MCP_CREDENTIAL_CLEANUP_FAILED', message: 'configuration was removed; credentials remain' })
+    const error = new ApiError(500, { error: code, message: 'configuration was removed; cleanup failed' })
     vi.mocked(mcpApi.remove).mockRejectedValue(error)
     await expect(useMcpStore.getState().deleteServer(deleted, '/a')).rejects.toBe(error)
     expect(useMcpStore.getState().servers).toEqual([other])

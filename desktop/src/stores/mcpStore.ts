@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { isMcpCredentialCleanupFailure, mcpApi } from '../api/mcp'
+import { isMcpPartialDeletionFailure, mcpApi } from '../api/mcp'
 import { sessionsApi } from '../api/sessions'
 import {
   dedupeMcpProjectPaths,
@@ -196,7 +196,7 @@ export const useMcpStore = create<McpStore>((set, get) => ({
     try {
       await mcpApi.remove(server.name, server.scope, cwd)
     } catch (error) {
-      if (!isMcpCredentialCleanupFailure(error)) throw error
+      if (!isMcpPartialDeletionFailure(error)) throw error
       partialError = error
     }
     set((state) => ({

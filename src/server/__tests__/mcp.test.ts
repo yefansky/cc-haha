@@ -84,6 +84,7 @@ describe('MCP API', () => {
     originalHasSession = conversationService.hasSession.bind(conversationService)
     originalGetSessionWorkDir = conversationService.getSessionWorkDir.bind(conversationService)
 
+    const connectionCache = mcpClient.connectToServer.cache
     connectSpy = spyOn(mcpClient, 'connectToServer').mockImplementation(async (name, config) => ({
       name,
       type: 'connected',
@@ -92,6 +93,7 @@ describe('MCP API', () => {
       config,
       cleanup: mock(async () => {}),
     }))
+    Object.assign(connectSpy, { cache: connectionCache })
   })
 
   afterEach(async () => {
@@ -902,6 +904,51 @@ describe('MCP API', () => {
       const body = await (await handleMcpApi(list.req, list.url, list.segments)).json()
       expect(body.servers.some((server: { name: string }) => server.name === 'delete-auth-fail')).toBe(false)
     } finally { clearTokens.mockRestore(); clearClient.mockRestore(); revoke.mockRestore() }
+  })
+
+  it.each(['tokens', 'client'])('still retires the connection when %s cleanup throws after deletion', async failedPart => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'delete-auth-throw', scope: 'local', config: { type: 'http', url: 'https://fixture.invalid/' } })
+    expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    const clearTokens = spyOn(mcpAuth, 'clearServerTokensFromLocalStorage').mockImplementation(() => { if (failedPart === 'tokens') throw new Error('fixture write failure'); return true })
+    const clearClient = spyOn(mcpAuth, 'clearMcpClientConfig').mockImplementation(() => { if (failedPart === 'client') throw new Error('fixture write failure'); return true })
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/delete-auth-throw?scope=local&cwd=${encodeURIComponent(projectRoot)}`)
+      const response = await handleMcpApi(remove.req, remove.url, remove.segments)
+      expect(response.status).toBe(500)
+      expect(await response.json()).toMatchObject({ error: 'MCP_CREDENTIAL_CLEANUP_FAILED' })
+      expect(clearTokens).toHaveBeenCalledTimes(1)
+      expect(clearClient).toHaveBeenCalledTimes(1)
+      expect(revoke).toHaveBeenCalledTimes(1)
+    } finally { clearTokens.mockRestore(); clearClient.mockRestore(); revoke.mockRestore() }
+  })
+
+  it('reports an uncertain connection when cache revocation fails after deletion', async () => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'delete-revoke-fail', scope: 'local', config: { type: 'stdio', command: 'npx', args: ['fixture'], env: {} } })
+    expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockRejectedValue(new Error('fixture cleanup failure'))
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/delete-revoke-fail?scope=local&cwd=${encodeURIComponent(projectRoot)}`)
+      const response = await handleMcpApi(remove.req, remove.url, remove.segments)
+      expect(response.status).toBe(500)
+      expect(await response.json()).toMatchObject({ error: 'MCP_CONNECTION_CLEANUP_FAILED', message: expect.stringContaining('configuration was removed') })
+    } finally { revoke.mockRestore() }
+  })
+
+  it('reports both failures when credential and connection cleanup fail', async () => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'delete-both-fail', scope: 'local', config: { type: 'http', url: 'https://fixture.invalid/' } })
+    expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    const clearTokens = spyOn(mcpAuth, 'clearServerTokensFromLocalStorage').mockReturnValue(false)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockRejectedValue(new Error('fixture cleanup failure'))
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/delete-both-fail?scope=local&cwd=${encodeURIComponent(projectRoot)}`)
+      const response = await handleMcpApi(remove.req, remove.url, remove.segments)
+      const body = await response.json()
+      expect(response.status).toBe(500)
+      expect(body.error).toBe('MCP_CONNECTION_CLEANUP_FAILED')
+      expect(body.message).toContain('connection cleanup failed')
+      expect(body.message).toContain('credential storage could not be cleared')
+    } finally { clearTokens.mockRestore(); revoke.mockRestore() }
   })
 
   it('revokes the old host configuration after a successful server replacement', async () => {
