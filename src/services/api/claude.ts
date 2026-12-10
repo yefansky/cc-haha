@@ -2833,7 +2833,9 @@ async function* queryModel(
       // that the upstream performed no action.
       if (codexStreamState && !signal.aborted) {
         releaseStreamResources();
-        if (!await waitForCodexStreamSettlement(codexStreamState, signal)) {
+        const settled = await waitForCodexStreamSettlement(codexStreamState, signal);
+        if (signal.aborted) throw new APIUserAbortError();
+        if (!settled) {
           if (streamingError instanceof RetriableStreamError) throw streamingError.originalError;
           throw streamingError;
         }
