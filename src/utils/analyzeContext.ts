@@ -262,7 +262,7 @@ export async function countToolDefinitionTokens(
       }),
     ),
   )
-  const result = await countTokensWithFallback([], toolSchemas, estimateOnly)
+  const result = await countToolSchemasTokens(toolSchemas, estimateOnly)
   if (result === null || result === 0) {
     const toolNames = tools.map(t => t.name).join(', ')
     logForDebugging(
@@ -270,6 +270,14 @@ export async function countToolDefinitionTokens(
     )
   }
   return result ?? 0
+}
+
+/** Count an already-rendered tool set without rendering dynamic prompts twice. */
+export async function countToolSchemasTokens(
+  toolSchemas: Anthropic.Beta.Messages.BetaToolUnion[],
+  estimateOnly = false,
+): Promise<number | null> {
+  return countTokensWithFallback([], toolSchemas, estimateOnly)
 }
 
 /** Extract a human-readable name from a system prompt section's content */

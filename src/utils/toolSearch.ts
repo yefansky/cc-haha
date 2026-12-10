@@ -6,7 +6,7 @@
  * loaded upfront.
  */
 
-import memoize from 'lodash-es/memoize.js'
+import { createHash } from 'node:crypto'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -26,14 +26,16 @@ import {
 } from '../tools/ToolSearchTool/prompt.js'
 import type { Message } from '../types/message.js'
 import {
-  countToolDefinitionTokens,
+  countToolSchemasTokens,
   TOOL_TOKEN_COUNT_OVERHEAD,
 } from './analyzeContext.js'
+import { toolToAPISchema } from './api.js'
 import { count } from './array.js'
-import { getMergedBetas } from './betas.js'
+import { getMergedBetas, getModelBetas } from './betas.js'
 import { getContextWindowForModel } from './context.js'
 import { logForDebugging } from './debug.js'
-import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
+import { getVertexRegionForModel, isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
+import { getDefaultSonnetModel, getMainLoopModel, getSmallFastModel } from './model/model.js'
 import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
@@ -118,38 +120,69 @@ export function getAutoToolSearchCharThreshold(model: string): number {
 
 /**
  * Get the total token count for all deferred tools using the token counting API.
- * Memoized by deferred tool names — cache is invalidated when MCP servers connect/disconnect.
+ * Cache by the rendered schemas and counting context, never by tool names alone.
  * Returns null if the API is unavailable (caller should fall back to char heuristic).
  */
-const getDeferredToolTokenCount = memoize(
-  async (
-    tools: Tools,
-    getToolPermissionContext: () => Promise<ToolPermissionContext>,
-    agents: AgentDefinition[],
-    model: string,
-  ): Promise<number | null> => {
-    const deferredTools = tools.filter(t => isDeferredTool(t))
-    if (deferredTools.length === 0) return 0
+const toolCountCache = new Map<string, { expiresAt: number; value: Promise<number | null> }>()
+const TOOL_COUNT_CACHE_LIMIT = 32
+const TOOL_COUNT_CACHE_TTL_MS = 60_000
 
-    try {
-      const total = await countToolDefinitionTokens(
-        deferredTools,
-        getToolPermissionContext,
-        { activeAgents: agents, allAgents: agents },
-        model,
-      )
-      if (total === 0) return null // API unavailable
-      return Math.max(0, total - TOOL_TOKEN_COUNT_OVERHEAD)
-    } catch {
-      return null // Fall back to char heuristic
+function getToolCountContext(model: string) {
+  const countingModel = getMainLoopModel()
+  const fallbackModel = getSmallFastModel()
+  return {
+    model, countingModel, provider: getAPIProvider(),
+    endpoint: process.env.ANTHROPIC_BASE_URL ?? '',
+    fallbackModel, sonnetFallbackModel: getDefaultSonnetModel(),
+    betas: getModelBetas(countingModel),
+    awsRegion: process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? '',
+    vertexRegion: getVertexRegionForModel(fallbackModel) ?? '',
+  }
+}
+
+async function getDeferredToolTokenCount(
+  tools: Tools,
+  getToolPermissionContext: () => Promise<ToolPermissionContext>,
+  agents: AgentDefinition[],
+  model: string,
+): Promise<number | null> {
+  const deferredTools = tools.filter(t => isDeferredTool(t))
+  if (deferredTools.length === 0) return 0
+
+  try {
+    const schemas = await Promise.all(deferredTools.map(tool => toolToAPISchema(tool, {
+      getToolPermissionContext, tools: deferredTools, agents, model,
+    })))
+    const countContext = getToolCountContext(model)
+    const contextSnapshot = jsonStringify(countContext)
+    // The digest keeps descriptions, schemas and endpoint strings out of
+    // long-lived map keys. Credentials are never included.
+    const key = createHash('sha256').update(jsonStringify({
+      context: countContext, schemas,
+    })).digest('hex')
+    const now = Date.now()
+    const cached = toolCountCache.get(key)
+    if (cached && cached.expiresAt > now) {
+      toolCountCache.delete(key)
+      toolCountCache.set(key, cached)
+      return await cached.value
     }
-  },
-  (tools: Tools) =>
-    tools
-      .filter(t => isDeferredTool(t))
-      .map(t => t.name)
-      .join(','),
-)
+    if (cached) toolCountCache.delete(key)
+    const value = countToolSchemasTokens(schemas).then(total => {
+      if (jsonStringify(getToolCountContext(model)) !== contextSnapshot) return null
+      return total === null || !Number.isFinite(total) || total <= 0 ? null : Math.max(0, total - TOOL_TOKEN_COUNT_OVERHEAD)
+    }).catch(() => null)
+    const entry = { expiresAt: now + TOOL_COUNT_CACHE_TTL_MS, value }
+    toolCountCache.set(key, entry)
+    if (toolCountCache.size > TOOL_COUNT_CACHE_LIMIT) toolCountCache.delete(toolCountCache.keys().next().value!)
+    const result = await value
+    // A failed count must not pin the character fallback for a later request.
+    if (result === null && toolCountCache.get(key) === entry) toolCountCache.delete(key)
+    return result
+  } catch {
+    return null // Fall back to char heuristic
+  }
+}
 
 /**
  * Tool search mode. Determines how deferrable tools (MCP + shouldDefer) are
