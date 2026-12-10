@@ -871,6 +871,18 @@ describe('MCP API', () => {
     }
   })
 
+  it('revokes a removed server so previously issued host objects cannot be reused', async () => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'delete-revoke', scope: 'local', config: { type: 'stdio', command: 'npx', args: ['fixture'], env: {} } })
+    await handleMcpApi(create.req, create.url, create.segments)
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/delete-revoke?scope=local&cwd=${encodeURIComponent(projectRoot)}`)
+      const response = await handleMcpApi(remove.req, remove.url, remove.segments)
+      expect(response.status).toBe(200)
+      expect(revoke).toHaveBeenCalledWith('delete-revoke', expect.objectContaining({ type: 'stdio' }))
+    } finally { revoke.mockRestore() }
+  })
+
   it('does not sync a project-specific toggle into a session from another project', async () => {
     const otherProject = path.join(tmpDir, 'other-project')
     await fs.mkdir(otherProject, { recursive: true })

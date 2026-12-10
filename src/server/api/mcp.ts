@@ -644,7 +644,7 @@ async function deleteServer(name: string, url: URL): Promise<Response> {
   }
 
   cleanupSecureStorage(name, existing)
-  await clearServerCache(name, existing).catch(() => {})
+  await revokeServerCache(name, existing).catch(() => {})
 
   return Response.json({ ok: true })
 }
