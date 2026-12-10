@@ -15,6 +15,7 @@ process.env.ANTHROPIC_API_KEY = 'test-key'
 const mcpClient = { ...await import('../services/mcp/client.js') }
 const mcpConfig = { ...await import('../services/mcp/config.js') }
 const mcpAuth = { ...await import('../services/mcp/auth.js') }
+const pluginInstall = { ...await import('../utils/plugins/headlessPluginInstall.js') }
 const contextModule = { ...await import('../commands/context/context-noninteractive.js') }
 let assembledTools: Tool[] = []
 const fixtureTool = { name: 'mcp__test-server__lookup', isReadOnly: () => true, isEnabled: () => true } as unknown as Tool
@@ -23,6 +24,8 @@ let resolveDynamicConnect: ((client: ConnectedMCPServer) => void) | undefined
 let deferDynamicConnect = false
 let isDisabled = false
 let hasConfig = true
+let resolvePluginInstall: ((installed: boolean) => void) | undefined
+let deferPluginInstall = false
 let resolveReconnect: ((result: ReturnType<typeof reconnectResult>) => void) | undefined
 const cleanup = mock(async () => {})
 const clearServerCache = mock(async () => {})
@@ -83,12 +86,13 @@ mock.module('../services/mcp/client.js', () => ({
     }),
   clearServerCache,
   revokeServerCache,
-  connectToServer: async () => deferDynamicConnect ? new Promise<ConnectedMCPServer>(resolve => { resolveDynamicConnect = resolve }) : connectedClient(),
+  connectToServer: async (_name: string, config: ConnectedMCPServer['config']) => deferDynamicConnect ? new Promise<ConnectedMCPServer>(resolve => { resolveDynamicConnect = resolve }) : { ...connectedClient(), config },
   fetchToolsForClient: async () => [fixtureTool],
 }))
 
 mock.module('../services/mcp/config.js', () => ({
   ...mcpConfig,
+  getAllMcpConfigs: async () => ({ servers: { 'test-server': { type: 'sse', url: 'https://example.com/new-mcp' } }, errors: [] }),
   getMcpConfigByName: () =>
     hasConfig
       ? {
@@ -103,6 +107,7 @@ mock.module('../services/mcp/config.js', () => ({
 }))
 
 mock.module('../services/mcp/auth.js', () => ({ ...mcpAuth, revokeServerTokens, performMCPOAuthFlow }))
+mock.module('../utils/plugins/headlessPluginInstall.js', () => ({ ...pluginInstall, installPluginsForHeadless: () => deferPluginInstall ? new Promise<boolean>(resolve => { resolvePluginInstall = resolve }) : Promise.resolve(false) }))
 mock.module('../commands/context/context-noninteractive.js', () => ({ ...contextModule, collectContextData: async ({ options }: any) => { assembledTools = options.tools; return {} } }))
 
 const { __runHeadlessStreamingForTests } = await import('./print.js')
@@ -165,6 +170,8 @@ afterEach(() => {
   isDisabled = false
   resolveReconnect = undefined
   resolveOAuth = undefined
+  deferPluginInstall = false
+  resolvePluginInstall = undefined
   clearServerCache.mockClear()
   revokeServerCache.mockClear()
   revokeServerTokens.mockReset()
@@ -176,6 +183,7 @@ afterAll(() => {
   mock.module('../services/mcp/client.js', () => mcpClient)
   mock.module('../services/mcp/config.js', () => mcpConfig)
   mock.module('../services/mcp/auth.js', () => mcpAuth)
+  mock.module('../utils/plugins/headlessPluginInstall.js', () => pluginInstall)
   mock.module('../commands/context/context-noninteractive.js', () => contextModule)
   if (originalAnthropicApiKey === undefined) {
     delete process.env.ANTHROPIC_API_KEY
@@ -479,6 +487,74 @@ test('slow connection cleanup does not delay clearing credentials', async () => 
     input.done()
   }
 })
+
+test('clear auth does not reconnect an old config after a background plugin refresh', async () => {
+  deferPluginInstall = true
+  let finishTokens!: () => void
+  revokeServerTokens.mockImplementationOnce(() => new Promise<void>(resolve => { finishTokens = resolve }))
+  const input = new Stream<string>()
+  const { output, getState } = startHeadless(input, connectedClient())
+  try {
+    for (let i = 0; !resolvePluginInstall && i < 100; i++) await Bun.sleep(5)
+    expect(resolvePluginInstall).toBeDefined()
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'clear-before-plugin', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
+    for (let i = 0; !finishTokens && i < 50; i++) await Bun.sleep(5)
+    expect(finishTokens).toBeDefined()
+    deferDynamicConnect = true
+    resolvePluginInstall!(true)
+    for (let i = 0; !resolveDynamicConnect && i < 100; i++) await Bun.sleep(5)
+    expect(resolveDynamicConnect).toBeDefined()
+    const newer = { ...connectedClient(), config: { type: 'sse' as const, url: 'https://example.com/new-mcp' } }
+    resolveDynamicConnect!(newer)
+    await Bun.sleep(20)
+    finishTokens()
+    const response = nextControlResponse(output)
+    const completed = await Promise.race([response, Bun.sleep(250).then(() => undefined)])
+    expect(completed).toMatchObject({ response: { subtype: 'error', error: 'MCP clear auth was superseded' } })
+    expect(resolveReconnect).toBeUndefined()
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(newer)
+  } finally {
+    finishTokens?.()
+    resolvePluginInstall?.(false)
+    resolveDynamicConnect?.(connectedClient())
+    resolveReconnect?.(reconnectResult())
+    input.done()
+  }
+}, 15000)
+
+test.each([true, false])('superseded clear-auth reconnect handles shared=%s with a pending plugin refresh', async sharedTransport => {
+  deferPluginInstall = true
+  const input = new Stream<string>()
+  const { output, getState } = startHeadless(input, connectedClient())
+  try {
+    for (let i = 0; !resolvePluginInstall && i < 100; i++) await Bun.sleep(5)
+    expect(resolvePluginInstall).toBeDefined()
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: 'clear-before-refresh', request: { subtype: 'mcp_clear_auth', serverName: 'test-server' } })}\n`)
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    const oldReconnect = resolveReconnect!
+    deferDynamicConnect = true
+    resolvePluginInstall!(true)
+    for (let i = 0; !resolveDynamicConnect && i < 100; i++) await Bun.sleep(5)
+    expect(resolveDynamicConnect).toBeDefined()
+    const shared = { ...connectedClient(), config: { type: 'sse' as const, url: 'https://example.com/new-mcp' } }
+    const staleCleanup = mock(async () => {})
+    const stale = sharedTransport ? shared : { ...connectedClient(), cleanup: staleCleanup }
+    oldReconnect(reconnectResult(stale, true))
+    expect(await nextControlResponse(output)).toMatchObject({ response: { subtype: 'error', error: 'MCP clear auth was superseded' } })
+    expect(cleanup).not.toHaveBeenCalled()
+    resolveDynamicConnect!(shared)
+    await Bun.sleep(30)
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(staleCleanup).toHaveBeenCalledTimes(sharedTransport ? 0 : 1)
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(shared)
+  } finally {
+    resolvePluginInstall?.(false)
+    resolveDynamicConnect?.(connectedClient())
+    resolveReconnect?.(reconnectResult())
+    input.done()
+  }
+}, 15000)
 
 
 test('dynamic server tools disappear on disable and return after re-enable in the actual request pool', async () => {

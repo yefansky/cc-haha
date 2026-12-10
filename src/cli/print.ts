@@ -3801,7 +3801,7 @@ function runHeadlessStreaming(
           }
         } else if (message.request.subtype === 'mcp_clear_auth') {
           const { serverName } = message.request
-          invalidateMcpOperation(serverName)
+          const generation = invalidateMcpOperation(serverName)
           const currentAppState = getAppState()
           const config =
             getMcpConfigByName(serverName) ??
@@ -3821,6 +3821,10 @@ function runHeadlessStreaming(
             // handles must not remain usable while credentials are cleared.
             const cacheCleanup = revokeServerCache(serverName, config)
             await Promise.all([cacheCleanup, revokeServerTokens(serverName, config)])
+            if (mcpOperationGeneration.get(serverName) !== generation) {
+              sendControlResponseError(message, 'MCP clear auth was superseded')
+              continue
+            }
             if (isMcpServerDisabled(serverName)) {
               sendControlResponseSuccess(message, {})
               continue
@@ -3829,6 +3833,20 @@ function runHeadlessStreaming(
             let result: Awaited<ReturnType<typeof reconnectMcpServerImpl>>
             try { result = await reconnectMcpServerImpl(serverName, config) }
             finally { finishMcpOperation(serverName) }
+            if (mcpOperationGeneration.get(serverName) !== generation) {
+              if (result.client.type === 'connected') {
+                const current = getAppState().mcp.clients.find(c => c.name === serverName)
+                if (pendingMcpOperations.has(serverName)) {
+                  const stale = deferredMcpCleanup.get(serverName) ?? []
+                  stale.push(result.client)
+                  deferredMcpCleanup.set(serverName, stale)
+                } else if (current?.type !== 'connected' || current.client !== result.client.client) {
+                  void result.client.cleanup()
+                }
+              }
+              sendControlResponseError(message, 'MCP clear auth was superseded')
+              continue
+            }
             if (isMcpServerDisabled(serverName)) {
               setAppState(prev => {
                 const disabled = disableStaleMcpReconnect(
