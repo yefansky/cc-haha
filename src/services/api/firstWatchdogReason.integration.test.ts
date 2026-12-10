@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import { APIUserAbortError } from '@anthropic-ai/sdk'
 import { z } from 'zod/v4'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import { StreamingToolExecutor } from '../tools/StreamingToolExecutor.js'
@@ -15,9 +14,18 @@ import { queryModelWithStreaming } from './claude.js'
 
 const childMode = process.env.FIRST_WATCHDOG_FIXTURE === '1'
 const sse = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
-async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-first' | 'idle-then-cancel' | 'server-activity' | 'unfinished-tool') {
+async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-first' | 'idle-then-cancel' | 'server-activity' | 'unfinished-tool' | 'retry-control') {
   const controller = new AbortController(), timers: ReturnType<typeof setTimeout>[] = []
   const previous = globalThis.fetch
+  const previousSetTimeout = globalThis.setTimeout
+  const firedWatchdogDelays: number[] = []
+  globalThis.setTimeout = ((callback: (...args: any[]) => void, delay?: number, ...args: any[]) => {
+    const stack = new Error().stack ?? ''
+    if (stack.includes('claude.ts') && (delay === 80 || delay === 160 || delay === 220)) {
+      return previousSetTimeout(() => { firedWatchdogDelays.push(delay); callback(...args) }, delay)
+    }
+    return previousSetTimeout(callback, delay, ...args)
+  }) as typeof setTimeout
   let executions = 0
   const tool = { name: 'Write', inputSchema: z.object({ value: z.string() }), maxResultSizeChars: 1000, isReadOnly: () => false, isConcurrencySafe: () => false, userFacingName: () => 'Write', async call(input: { value: string }) { executions++; return { data: input } }, mapToolResultToToolResultBlockParam(data: { value: string }, id: string) { return { type: 'tool_result', tool_use_id: id, content: data.value } } } as unknown as Tool
   const ctx = { abortController: controller, messages: [], options: { tools: [tool], mcpClients: [], isNonInteractiveSession: true }, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext(), sessionHooks: new Map(), tasks: {} }), setAppState: () => {}, setToolJSX: () => {}, setInProgressToolUseIDs: () => {} } as unknown as ToolUseContext
@@ -35,7 +43,7 @@ async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-fi
   process.env.CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS = '1000'
   process.env.CLAUDE_STREAM_MAX_DURATION_MS = kind === 'max-first' ? '80' : '220'
   process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '80'
-  process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = ['server-activity','unfinished-tool'].includes(kind) ? '2' : '0'
+  process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = ['server-activity','unfinished-tool','retry-control'].includes(kind) ? '2' : '0'
   process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = '1'
   const send: typeof fetch = async (_url, init) => {
     init?.signal?.addEventListener('abort', () => { upstreamAborted = true; upstreamAbort() }, { once: true })
@@ -44,6 +52,18 @@ async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-fi
     return new Response(new ReadableStream({ start(stream) {
       const put = (value: string) => { try { stream.enqueue(encoder.encode(value)) } catch {} }
       put(sse('message_start', {type:'message_start',message:{id:'fixture',type:'message',role:'assistant',model:'fixture',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:1}}}))
+      if (kind === 'retry-control') {
+        started = true; start()
+        if (calls === 1) put(sse('error', { type: 'error', error: { type: 'api_error', message: 'fixture retry' } }))
+        else {
+          put(sse('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }))
+          put(sse('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'recovered' } }))
+          put(sse('content_block_stop', { type: 'content_block_stop', index: 0 }))
+          put(sse('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } }))
+          put(sse('message_stop', { type: 'message_stop' }))
+        }
+        streamClosed = true; stream.close(); return
+      }
       if (kind === 'server-activity') put(sse('content_block_start',{type:'content_block_start',index:1,content_block:{type:'server_tool_use',id:'observed-server',name:'web_search',input:{}}}))
       if (kind === 'input-first' || kind === 'unfinished-tool') {
         put(sse('content_block_start',{type:'content_block_start',index:0,content_block:{type:'tool_use',id:'fixture',name:'Write',input:{}}}))
@@ -72,19 +92,20 @@ async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-fi
     }
     await consume
     for await (const _ of executor.getRemainingResults()) {}
-    return { text: JSON.stringify(seen), seen, executions, calls, unplanned, started, cancelledAfterStart, upstreamAborted, streamClosed, caught }
-  } finally { for (const timer of timers) clearTimeout(timer); controller.abort(); globalThis.fetch = previous }
+    return { text: JSON.stringify(seen), seen, executions, calls, unplanned, started, cancelledAfterStart, upstreamAborted, streamClosed, firedWatchdogDelays, caught }
+  } finally { for (const timer of timers) clearTimeout(timer); controller.abort(); globalThis.fetch = previous; globalThis.setTimeout = previousSetTimeout }
 }
 if (childMode) test.each(([
   ['idle-first', /idle timeout|stream stalled/i], ['max-first', /max duration/i], ['input-first', /tool input generation exceeded/i],
 ] as const).filter(([kind]) => kind === process.env.FIRST_WATCHDOG_SCENARIO))('%s retains first watchdog cause', async (kind, pattern) => {
   const result = await run(kind)
   expect(result.calls).toBe(1); expect(result.unplanned).toBe(0); expect(result.text).toMatch(pattern)
+  expect(result.firedWatchdogDelays).toContain(kind === 'max-first' ? 160 : 220)
 }, 10000)
 if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'cancel-first') test('user cancellation wins over watchdog timers', async () => {
   const result = await run('cancel-first')
   expect(result.calls).toBe(1); expect(result.unplanned).toBe(0); expect(result.started).toBe(true); expect(result.cancelledAfterStart).toBe(true); expect(result.streamClosed).toBe(true)
-  expect(result.caught === undefined || result.caught instanceof APIUserAbortError).toBe(true)
+  expect(result.caught).toBeUndefined(); expect(result.seen.filter(item => item.type === 'assistant' && item.isApiErrorMessage), result.text).toEqual([])
   expect(result.text).not.toMatch(/max duration|idle timeout|tool input generation exceeded/i)
 }, 10000)
 if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'idle-then-cancel') test('cancellation after idle keeps cancellation semantics', async () => {
@@ -92,7 +113,7 @@ if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'idle-then-cancel') tes
   expect(result.upstreamAborted).toBe(true)
   expect(result.started).toBe(true); expect(result.cancelledAfterStart).toBe(true); expect(result.streamClosed).toBe(true)
   expect(result.calls).toBe(1); expect(result.unplanned).toBe(0)
-  expect(result.caught === undefined || result.caught instanceof APIUserAbortError).toBe(true)
+  expect(result.caught).toBeUndefined(); expect(result.seen.filter(item => item.type === 'assistant' && item.isApiErrorMessage), result.text).toEqual([])
   expect(result.text).not.toMatch(/max duration|idle timeout|tool input generation exceeded/i)
 }, 10000)
 if (childMode && ['server-activity', 'unfinished-tool'].includes(process.env.FIRST_WATCHDOG_SCENARIO ?? '')) test('observed side effect boundary prevents unsafe retry with budget', async () => {
@@ -104,7 +125,13 @@ if (childMode && ['server-activity', 'unfinished-tool'].includes(process.env.FIR
   expect(result.seen.filter(item => item.type === 'assistant' && item.message.content.some((b: any) => b.type === 'tool_use'))).toHaveLength(0)
   expect(result.text).toMatch(kind === 'unfinished-tool' ? /tool input generation exceeded/i : /idle timeout|stream stalled/i)
 }, 10000)
-if (!childMode) test.each(['idle-first', 'max-first', 'input-first', 'cancel-first', 'idle-then-cancel', 'server-activity', 'unfinished-tool'] as const)('isolated watchdog scenario %s', async scenario => {
+if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'retry-control') test('a retryable stream fault without an observed tool event retries with budget', async () => {
+  const result = await run('retry-control')
+  expect(result.calls).toBe(2); expect(result.unplanned).toBe(0); expect(result.executions).toBe(0); expect(result.caught).toBeUndefined()
+  expect(result.seen.some(item => item.type === 'system' && item.subtype === 'streaming_fallback' && item.cause === 'stream_retry')).toBe(true)
+  expect(result.text).toContain('recovered')
+}, 10000)
+if (!childMode) test.each(['idle-first', 'max-first', 'input-first', 'cancel-first', 'idle-then-cancel', 'server-activity', 'unfinished-tool', 'retry-control'] as const)('isolated watchdog scenario %s', async scenario => {
   const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/watchdog-first-')
   const env = createSandboxedTestEnvironment(root, {FIRST_WATCHDOG_FIXTURE:'1',FIRST_WATCHDOG_SCENARIO:scenario,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_MAX_RETRIES:'0'})
   const child = Bun.spawn([process.execPath,'--no-env-file','test',fileURLToPath(import.meta.url)],{cwd:root,env,stdin:'ignore',stdout:'pipe',stderr:'pipe',windowsHide:true})
