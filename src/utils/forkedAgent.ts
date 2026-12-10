@@ -446,7 +446,8 @@ export function createSubagentContext(
     pushApiMetricsEntry: overrides?.shareSetResponseLength
       ? parentContext.pushApiMetricsEntry
       : undefined,
-    updateFileHistoryState: () => {},
+    backgroundCheckpoint: parentContext.backgroundCheckpoint,
+    updateFileHistoryState: parentContext.backgroundCheckpoint?.update ?? (() => {}),
     // Attribution is scoped and functional (prev => next) — safe to share even
     // when setAppState is stubbed. Concurrent calls compose via React's state queue.
     updateAttributionState: parentContext.updateAttributionState,

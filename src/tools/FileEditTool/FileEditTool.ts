@@ -381,6 +381,7 @@ export const FileEditTool = buildTool({
       readFileState,
       userModified,
       updateFileHistoryState,
+      backgroundCheckpoint,
       dynamicSkillDirTriggers,
     },
     _,
@@ -426,8 +427,9 @@ export const FileEditTool = buildTool({
       await fileHistoryTrackEdit(
         updateFileHistoryState,
         absoluteFilePath,
-        parentMessage.uuid,
+        backgroundCheckpoint?.messageId ?? parentMessage.uuid,
       )
+      backgroundCheckpoint?.assertTracked(absoluteFilePath)
     }
 
     // 2. Load current state and confirm no changes since last read
