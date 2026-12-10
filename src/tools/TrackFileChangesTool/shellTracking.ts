@@ -1,5 +1,8 @@
 import { beginShellChangeScan, takeRegistrationScan, type ShellChangeScan } from './shellScan.js'
 import { isAbsolute, resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { getSessionId, isSessionPersistenceDisabled } from '../../bootstrap/state.js'
+import { createBackgroundOperationBackup, readBackupFileSafely } from '../../utils/fileHistory.js'
 
 import type { ToolUseContext } from '../../Tool.js'
 import type { AssistantMessage } from '../../types/message.js'
@@ -46,7 +49,9 @@ export async function prepareShellFileChanges(options: {
   if (decision.behavior !== 'allow') {
     throw new Error('FILE_CHANGES_PERMISSION: Command was NOT executed. First use TrackFileChanges to obtain read permission and register the targets, then retry with its registered paths in file_changes.file_paths. Denied targets cannot be registered.')
   }
-  if (!fileHistoryEnabled()) {
+  const backgroundExplicit = context.backgroundOperationAgent && context.agentId && fileHistoryEnabled() && !isSessionPersistenceDisabled()
+    && !declaration.manifest_path && !declaration.patterns?.length && declaration.file_paths?.length
+  if (!fileHistoryEnabled() || backgroundExplicit) {
     const { resolveTrackingPaths } = await import('./batchPaths.js')
     const { checkReadPermissionForTool } = await import('../../utils/permissions/filesystem.js')
     const { FileReadTool } = await import('../FileReadTool/FileReadTool.js')
@@ -55,7 +60,21 @@ export async function prepareShellFileChanges(options: {
       return { allowed: decision.behavior === 'allow', reason: decision.behavior === 'allow' ? undefined : decision.message }
     } })
     if (resolved.failed.length || resolved.truncated) throw new Error('FILE_CHANGES_INCOMPLETE: Command was NOT executed. ' + JSON.stringify(resolved))
-    return beginShellChangeScan(declaration, resolved.filePaths, context, true)
+    const scan = await beginShellChangeScan(declaration, resolved.filePaths, context, true)
+    if (scan && backgroundExplicit && context.agentId) {
+      for (const [path, before] of scan.before) {
+        if (!before) continue
+        try {
+          const operationId = randomUUID(), sessionId = getSessionId()
+          const backup = await createBackgroundOperationBackup(path, operationId)
+          if (!backup.backupFileName) continue
+          const { content } = await readBackupFileSafely(backup.backupFileName)
+          if (createHash('sha256').update(content).digest('hex') !== before.digest) continue
+          ;(scan.backgroundCandidates ??= new Map()).set(path, { operationId, sessionId, agentId: context.agentId, backupFileName: backup.backupFileName, beforeSha256: before.digest })
+        } catch { /* Ordinary command behavior is preserved without evidence. */ }
+      }
+    }
+    return scan
   }
   const result = await TrackFileChangesTool.call(declaration, context)
   if (!result.data.registered.length && !result.data.failed.length && !result.data.truncated && !declaration.patterns?.length) {

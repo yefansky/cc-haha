@@ -1,3 +1,4 @@
+import { getSessionId } from '../../bootstrap/state.js'
 import { expandPath } from '../../utils/path.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { resolveTrackingPaths, type TrackingPathInput } from './batchPaths.js'
@@ -8,6 +9,8 @@ export type ShellChangeScan = {
   before: Map<string, Fingerprint | null>
   startedAt: string
   finishedAt?: string
+  backgroundCandidates?: Map<string, { operationId: string; sessionId: string; agentId: string; backupFileName: string; beforeSha256: string }>
+  backgroundOperations?: Array<{ version: 1; kind: 'shell_file'; status: 'captured'; operationId: string; sessionId: string; agentId: string; filePath: string; userMessageId: string; backupFileName: string; beforeSha256: string; afterSha256: string }>
 }
 
 // Internal handoff avoids a second traversal/hash pass when the shell has just
@@ -63,7 +66,19 @@ export async function finishShellChangeScan(scan: ShellChangeScan | undefined, b
         const before = baselineForPath(scan, path)
         if (before === undefined) { unverified.push({ path, reason: 'No pre-write baseline for this path' }); continue }
         const after = await fingerprint(path)
-        if ((after?.digest ?? null) !== (before?.digest ?? null)) reported.push(path)
+        if ((after?.digest ?? null) !== (before?.digest ?? null)) {
+          reported.push(path)
+          const candidate = scan.backgroundCandidates?.get(path)
+          if (candidate && before && after) {
+            try {
+              const userMessageId = context.getCurrentUserMessageId?.()
+              const snapshotId = context.getAppState().fileHistory.snapshots.at(-1)?.messageId
+              if (candidate.beforeSha256 === before.digest && candidate.sessionId === getSessionId() && userMessageId && userMessageId === snapshotId) {
+                ;(scan.backgroundOperations ??= []).push({ version: 1, kind: 'shell_file', status: 'captured', ...candidate, filePath: path, userMessageId, afterSha256: after.digest })
+              }
+            } catch { /* Reporting remains available without operation evidence. */ }
+          }
+        }
       } catch (error) { resolved.failed.push({ path, reason: String(error) }) }
     }
     return 'file_changes_report: ' + JSON.stringify({ evidence_version: 1, reported, unverified, registered: [], failed: resolved.failed, truncated: resolved.truncated, command_window_start: scan.startedAt, command_window_end: scan.finishedAt, scan_completed_at: new Date().toISOString() })

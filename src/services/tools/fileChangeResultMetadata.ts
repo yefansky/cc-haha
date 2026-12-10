@@ -10,7 +10,7 @@ export function preserveFileChangeResultMetadata(toolName: string, result: unkno
   }
   if ((toolName === 'Bash' || toolName === 'PowerShell') && 'fileChangeReport' in result &&
     typeof result.fileChangeReport === 'string') {
-    return { fileChangeReport: result.fileChangeReport }
+    return { fileChangeReport: result.fileChangeReport, ...('backgroundOperations' in result && Array.isArray(result.backgroundOperations) ? { backgroundOperations: result.backgroundOperations } : {}) }
   }
   if (toolName === 'TrackFileChanges' && 'evidence_version' in result &&
     result.evidence_version === 1 && 'reported' in result && Array.isArray(result.reported)) {

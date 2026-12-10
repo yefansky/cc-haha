@@ -450,7 +450,7 @@ export type BackgroundEditOperation = {
   userMessageId: string
   filePath: string
   status: 'captured'
-  kind: 'file_edit' | 'file_write'
+  kind: 'file_edit' | 'file_write' | 'shell_file'
 }
 
 export type SessionTurnCheckpointsResponse = {

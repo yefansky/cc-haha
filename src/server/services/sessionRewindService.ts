@@ -1469,7 +1469,7 @@ async function buildRestorePlan(
 }
 
 type BackgroundEditEvidence = {
-  version: 1; kind: 'file_edit' | 'file_write'; status: 'captured'; operationId: string;
+  version: 1; kind: 'file_edit' | 'file_write' | 'shell_file'; status: 'captured'; operationId: string;
   sessionId: string; agentId: string; filePath: string; userMessageId: string;
   beforeExists?: boolean; backupFileName: string | null; beforeSha256: string | null; afterSha256: string;
 }
@@ -1479,13 +1479,20 @@ type ValidatedBackgroundEdit = { evidence: BackgroundEditEvidence; parentToolUse
 async function collectBackgroundEditEvidence(sessionId: string): Promise<ValidatedBackgroundEdit[]> {
   const { messages, transcriptEvidenceComplete } = await sessionService.getSessionMessagesWithEvidence(sessionId)
   if (!transcriptEvidenceComplete) throw ApiError.conflict('Session evidence is incomplete; operation cannot be restored.')
-  const calls = new Map<string, { path: string; parent: string; name: string }>()
+  const calls = new Map<string, { paths: string[]; parent: string; name: string }>()
   const userMessageIds = new Set(messages.filter(item => item.type === 'user').map(item => item.id))
   for (const message of messages) {
     if (message.type !== 'tool_use' || !message.parentToolUseId || !Array.isArray(message.content)) continue
     for (const block of message.content as any[]) {
       if (block?.type === 'tool_use' && (block.name === 'Edit' || block.name === 'Write') && typeof block.id === 'string' && typeof block.input?.file_path === 'string') {
-        calls.set(block.id, { path: block.input.file_path, parent: message.parentToolUseId, name: block.name })
+        calls.set(block.id, { paths: [block.input.file_path], parent: message.parentToolUseId, name: block.name })
+      }
+      if (block?.type === 'tool_use' && (block.name === 'Bash' || block.name === 'PowerShell') && typeof block.id === 'string') {
+        const { shellFileChangesSchema } = await import('../../tools/TrackFileChangesTool/trackingSchema.js')
+        const parsed = shellFileChangesSchema.safeParse(block.input?.file_changes)
+        if (parsed.success && !('read_only' in parsed.data) && !parsed.data.manifest_path && !parsed.data.patterns?.length && parsed.data.file_paths?.length && parsed.data.file_paths.every(isAbsolute)) {
+          calls.set(block.id, { paths: parsed.data.file_paths, parent: message.parentToolUseId, name: block.name })
+        }
       }
     }
   }
@@ -1495,19 +1502,23 @@ async function collectBackgroundEditEvidence(sessionId: string): Promise<Validat
     const blocks = (message.content as any[]).filter(block => block?.type === 'tool_result')
     if (blocks.length !== 1 || blocks[0].is_error === true) continue
     const call = calls.get(blocks[0].tool_use_id)
-    const value = (message.toolUseResult as any)?.backgroundOperation as BackgroundEditEvidence | undefined
-    if (!call || call.parent !== message.parentToolUseId || !value || typeof value.operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(value.operationId)) continue
-    if (value.version !== 1 || value.kind !== (call.name === 'Edit' ? 'file_edit' : 'file_write') || value.status !== 'captured' || value.sessionId !== sessionId ||
-        typeof value.filePath !== 'string' || !isAbsolute(value.filePath) || !isAbsolute(call.path) ||
-        toFileIdentityPath(resolve(call.path)) !== toFileIdentityPath(value.filePath) ||
-        typeof value.userMessageId !== 'string' || !userMessageIds.has(value.userMessageId) ||
-        typeof value.agentId !== 'string' || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
-    if (value.beforeExists === false) {
-      if (value.backupFileName !== null || value.beforeSha256 !== null) continue
-    } else if ((value.beforeExists !== undefined && value.beforeExists !== true) ||
-        typeof value.backupFileName !== 'string' || !/^[0-9a-f]{16}@v1-[0-9a-f-]{36}$/i.test(value.backupFileName) ||
-        !value.backupFileName.endsWith(`-${value.operationId}`) || typeof value.beforeSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(value.beforeSha256)) continue
-    matches.push({ evidence: value, parentToolUseId: message.parentToolUseId })
+    const shell = call?.name === 'Bash' || call?.name === 'PowerShell'
+    const raw = (message.toolUseResult as any)
+    const values: BackgroundEditEvidence[] = shell ? (Array.isArray(raw?.backgroundOperations) ? raw.backgroundOperations : []) : [raw?.backgroundOperation]
+    for (const value of values) {
+      if (!call || call.parent !== message.parentToolUseId || !value || typeof value.operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(value.operationId)) continue
+      if (value.version !== 1 || value.kind !== (call.name === 'Edit' ? 'file_edit' : call.name === 'Write' ? 'file_write' : 'shell_file') || value.status !== 'captured' || value.sessionId !== sessionId ||
+          typeof value.filePath !== 'string' || !isAbsolute(value.filePath) || !call.paths.some(path => isAbsolute(path) && toFileIdentityPath(resolve(path)) === toFileIdentityPath(value.filePath)) ||
+          typeof value.userMessageId !== 'string' || !userMessageIds.has(value.userMessageId) ||
+          typeof value.agentId !== 'string' || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
+      if (value.beforeExists === false) {
+        if (shell) continue
+        if (value.backupFileName !== null || value.beforeSha256 !== null) continue
+      } else if ((value.beforeExists !== undefined && value.beforeExists !== true) ||
+          typeof value.backupFileName !== 'string' || !/^[0-9a-f]{16}@v1-[0-9a-f-]{36}$/i.test(value.backupFileName) ||
+          !value.backupFileName.endsWith(`-${value.operationId}`) || typeof value.beforeSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(value.beforeSha256)) continue
+      matches.push({ evidence: value, parentToolUseId: message.parentToolUseId })
+    }
   }
   return matches
 }

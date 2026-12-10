@@ -248,6 +248,7 @@ type InputSchema = ReturnType<typeof inputSchema>;
 export type PowerShellToolInput = z.infer<ReturnType<typeof fullInputSchema>>;
 const outputSchema = lazySchema(() => z.object({
   fileChangeReport: z.string().optional(),
+  backgroundOperations: z.array(z.unknown()).optional(),
   stdout: z.string().describe('The standard output of the command'),
   stderr: z.string().describe('The standard error output of the command'),
   interrupted: z.boolean().describe('Whether the command was interrupted'),
@@ -659,6 +660,7 @@ export const PowerShellTool = buildTool({
       return {
         data: {
           fileChangeReport: changeReport,
+          backgroundOperations: changeScan?.backgroundOperations,
           stdout: compressedStdout,
           stderr: finalStderr,
           interrupted: result.interrupted,

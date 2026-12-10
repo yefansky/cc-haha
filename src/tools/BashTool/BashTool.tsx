@@ -282,6 +282,7 @@ function getCommandTypeForLogging(command: string): AnalyticsMetadata_I_VERIFIED
 }
 const outputSchema = lazySchema(() => z.object({
   fileChangeReport: z.string().optional(),
+  backgroundOperations: z.array(z.unknown()).optional(),
   stdout: z.string().describe('The standard output of the command'),
   stderr: z.string().describe('The standard error output of the command'),
   rawOutputPath: z.string().optional().describe('Path to raw output file for large MCP tool outputs'),
@@ -817,6 +818,7 @@ export const BashTool = buildTool({
     }
     const data: Out = {
       fileChangeReport: changeReport,
+      backgroundOperations: changeScan?.backgroundOperations,
       stdout: compressedStdout,
       stderr: stderrForShellReset,
       interrupted: wasInterrupted,
