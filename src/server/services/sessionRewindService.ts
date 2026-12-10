@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { decodeTextFile } from '../../utils/textEncoding.js'
 import { collectShellOutputFiles } from './shellOutputFiles.js'
 import type { UUID } from 'crypto'
 import { constants } from 'node:fs'
-import { access, lstat, mkdir, open, readFile, realpath, unlink, type FileHandle } from 'node:fs/promises'
+import { access, link, lstat, mkdir, open, readFile, realpath, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 import { createTwoFilesPatch, diffLines } from 'diff'
 import { ApiError } from '../middleware/errorHandler.js'
@@ -1581,14 +1581,24 @@ export async function executeBackgroundEditRestore(sessionId: string, operationI
   if (evidence.afterExists === false && targetState.exists) {
     // Atomically refuse a user-created replacement even after preflight.
     if (!await isSafeTrackedPath(workDir, evidence.filePath)) throw ApiError.conflict('Operation target is not safe to restore.')
-    let handle: FileHandle
+    const temporaryPath = join(dirname(evidence.filePath), `.cc-haha-restore-${randomUUID()}`)
+    const handle = await open(temporaryPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, targetState.mode)
+    const identity = await handle.stat()
     try {
-      handle = await open(evidence.filePath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, targetState.mode)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw ApiError.conflict('The file was recreated after this background operation; restore was not applied.')
-      throw error
+      try { await handle.writeFile(targetState.content); await handle.chmod(targetState.mode) } finally { await handle.close() }
+      try {
+        await link(temporaryPath, evidence.filePath)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw ApiError.conflict('The file was recreated after this background operation; restore was not applied.')
+        throw error
+      }
+    } finally {
+      // Remove only the staging file created by this restore, if it is still the same file.
+      try {
+        const current = await lstat(temporaryPath)
+        if (current.dev === identity.dev && current.ino === identity.ino) await unlink(temporaryPath)
+      } catch { /* Preserve the target and original error if staging cleanup fails. */ }
     }
-    try { await handle.writeFile(targetState.content); await handle.chmod(targetState.mode) } finally { await handle.close() }
   } else {
     await applyRestorePlan(workDir, [{ trackingPath: evidence.filePath, absolutePath: evidence.filePath, originalState: current, targetState }])
   }
