@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { getSessionId, isSessionPersistenceDisabled } from '../../bootstrap/state.js'
+import { createBackgroundOperationBackup, readBackupFileSafely } from '../../utils/fileHistory.js'
 import { dirname, isAbsolute, sep } from 'path'
 import { decodeTextFile, type TextFileEncoding } from '../../utils/textEncoding.js'
 import { logEvent } from 'src/services/analytics/index.js'
@@ -380,6 +383,10 @@ export const FileEditTool = buildTool({
     {
       readFileState,
       userModified,
+      backgroundOperationAgent,
+      agentId,
+      getAppState,
+      getCurrentUserMessageId,
       updateFileHistoryState,
       dynamicSkillDirTriggers,
     },
@@ -428,6 +435,24 @@ export const FileEditTool = buildTool({
         absoluteFilePath,
         parentMessage.uuid,
       )
+    }
+
+    // Evidence is optional and must never prevent the ordinary background edit.
+    // A record is emitted only if the exact backed-up bytes match immediately
+    // before the synchronous write and the parent turn has an active snapshot.
+    let operationBaseline: { operationId: ReturnType<typeof randomUUID>; sessionId: string; backupFileName: string; beforeSha256: string } | undefined
+    if (backgroundOperationAgent && agentId && fileHistoryEnabled() && !isSessionPersistenceDisabled()) {
+      try {
+        const operationId = randomUUID()
+        const sessionId = getSessionId()
+        const backup = await createBackgroundOperationBackup(absoluteFilePath, operationId)
+        if (backup.backupFileName) {
+          const { content } = await readBackupFileSafely(backup.backupFileName)
+          operationBaseline = { operationId, sessionId, backupFileName: backup.backupFileName, beforeSha256: createHash('sha256').update(content).digest('hex') }
+        }
+      } catch {
+        // Keep the original write behavior. No captured evidence is claimed.
+      }
     }
 
     // 2. Load current state and confirm no changes since last read
@@ -494,8 +519,25 @@ export const FileEditTool = buildTool({
       replaceAll: replace_all,
     })
 
+    // The following snapshot lookup, comparison and write are synchronous.
+    let userMessageId: string | undefined
+    try {
+      const snapshotId = operationBaseline ? getAppState().fileHistory.snapshots.at(-1)?.messageId : undefined
+      const currentId = getCurrentUserMessageId?.()
+      if (operationBaseline?.sessionId === getSessionId() && snapshotId && currentId === snapshotId) userMessageId = currentId
+    } catch { /* no evidence */ }
+    let beforeMatches = false
+    if (operationBaseline && userMessageId) {
+      try { beforeMatches = createHash('sha256').update(fs.readFileBytesSync(absoluteFilePath)).digest('hex') === operationBaseline.beforeSha256 } catch { /* no evidence */ }
+    }
     // 5. Write to disk
     writeTextContent(absoluteFilePath, updatedFile, encoding, endings)
+    let backgroundOperation: FileEditOutput['backgroundOperation']
+    if (operationBaseline && userMessageId && beforeMatches && agentId) {
+      try {
+        backgroundOperation = { version: 1, kind: 'file_edit', status: 'captured', filePath: absoluteFilePath, ...operationBaseline, userMessageId, agentId, afterSha256: createHash('sha256').update(fs.readFileBytesSync(absoluteFilePath)).digest('hex') }
+      } catch { /* no evidence */ }
+    }
 
     // Notify LSP servers about file modification (didChange) and save (didSave)
     const lspManager = getLspServerManager()
@@ -567,6 +609,7 @@ export const FileEditTool = buildTool({
     // 8. Yield result
     const data = {
       filePath: file_path,
+      ...(backgroundOperation && { backgroundOperation }),
       oldString: actualOldString,
       newString: new_string,
       originalFile: originalFileContents,

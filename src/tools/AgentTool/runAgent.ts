@@ -757,6 +757,8 @@ export async function* runAgent({
     contentReplacementState,
   })
 
+  if (isAsync) agentToolUseContext.backgroundOperationAgent = true
+
   // Preserve tool use results for subagents with viewable transcripts (in-process teammates)
   if (preserveToolUseResults) {
     agentToolUseContext.preserveToolUseResults = true

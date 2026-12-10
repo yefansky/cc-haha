@@ -75,6 +75,11 @@ const outputSchema = lazySchema(() =>
       .boolean()
       .describe('Whether the user modified the proposed changes'),
     replaceAll: z.boolean().describe('Whether all occurrences were replaced'),
+    backgroundOperation: z.object({
+      version: z.literal(1), kind: z.literal('file_edit'), status: z.literal('captured'),
+      operationId: z.string(), sessionId: z.string(), agentId: z.string(), filePath: z.string(),
+      userMessageId: z.string(), backupFileName: z.string(), beforeSha256: z.string(), afterSha256: z.string(),
+    }).optional(),
     gitDiff: gitDiffSchema().optional(),
   }),
 )

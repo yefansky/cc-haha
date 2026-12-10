@@ -905,12 +905,14 @@ async function areSafeDirectoryEntriesUnchanged(
 async function createBackup(
   filePath: string | null,
   version: number,
+  operationId?: string,
 ): Promise<FileHistoryBackup> {
   if (filePath === null) {
     return { backupFileName: null, version, backupTime: new Date() }
   }
 
-  const backupFileName = getBackupFileName(filePath, version)
+  const baseBackupName = getBackupFileName(filePath, version)
+  const backupFileName = operationId ? `${baseBackupName}-${operationId}` : baseBackupName
   const backupPath = resolveBackupPath(backupFileName)
 
   let pathStats: Stats
@@ -971,7 +973,12 @@ async function createBackup(
     await assertSafeDirectoryEntriesUnchanged(backupDirectoryEntries)
     const temporaryStats = await lstat(temporaryPath)
     assertSafeRegularFile(temporaryStats, temporaryPath, 'snapshot')
-    await rename(temporaryPath, backupPath)
+    if (operationId) {
+      await link(temporaryPath, backupPath)
+      await unlink(temporaryPath)
+    } else {
+      await rename(temporaryPath, backupPath)
+    }
     temporaryPath = undefined
 
     logEvent('tengu_file_history_backup_file_created', {
@@ -994,6 +1001,11 @@ async function createBackup(
     version,
     backupTime: new Date(),
   }
+}
+
+/** Independent background baseline; the operation UUID is not a user-turn snapshot. */
+export async function createBackgroundOperationBackup(filePath: string, operationId: UUID): Promise<FileHistoryBackup> {
+  return createBackup(filePath, 1, operationId)
 }
 
 /**
