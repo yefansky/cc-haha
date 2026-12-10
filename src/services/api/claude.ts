@@ -1689,6 +1689,7 @@ async function* queryModel(
   // eslint-disable-next-line eslint-plugin-n/no-unsupported-features/node-builtins -- Response is available in Node 18+ and is used by the SDK
   let streamResponse: Response | undefined = undefined;
   let codexReplayStateUnknown = false;
+  let codexReplayWatchdogReason: "idle" | "max_duration" | "tool_input_duration" | null = null;
 
   // Release all stream resources to prevent native memory leaks.
   // The Response object holds native TLS/socket buffers that live outside the
@@ -2840,11 +2841,13 @@ async function* queryModel(
         if (signal.aborted) throw new APIUserAbortError();
         if (!settled) {
           codexReplayStateUnknown = true;
+          codexReplayWatchdogReason = streamAbortReason;
           if (streamingError instanceof RetriableStreamError) throw streamingError.originalError;
           throw streamingError;
         }
         if (hasCodexServerActivity()) {
           codexReplayStateUnknown = true;
+          codexReplayWatchdogReason = streamAbortReason;
           if (streamingError instanceof RetriableStreamError) throw streamingError.originalError;
           throw streamWatchdogTimeoutError ?? streamingError;
         }
@@ -3376,7 +3379,7 @@ async function* queryModel(
 
       yield* assistantCommitBuffer.flushWithoutToolUse();
       yield codexReplayStateUnknown
-        ? createAssistantAPIErrorMessage({ content: "API Error: The request was interrupted and the external state may have changed. Automatic retry was stopped; check the external state before retrying.", error: "unknown" })
+        ? createAssistantAPIErrorMessage({ content: `API Error: ${codexReplayWatchdogReason === "tool_input_duration" ? "Tool input generation exceeded. " : codexReplayWatchdogReason === "max_duration" ? "Stream max duration exceeded. " : codexReplayWatchdogReason === "idle" ? "Stream idle timeout. " : "The request was interrupted. "}The external state may have changed. Automatic retry was stopped; check the external state before retrying.`, error: "unknown" })
         : getAssistantMessageFromError(error, errorModel, {
             messages,
             messagesForAPI,
