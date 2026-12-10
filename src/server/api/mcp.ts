@@ -2,7 +2,6 @@ import { dirname } from 'path'
 import {
   clearMcpClientConfig,
   clearServerTokensFromLocalStorage,
-  getServerKey,
 } from '../../services/mcp/auth.js'
 import {
   clearServerCache,
@@ -10,7 +9,6 @@ import {
   areMcpConfigsEqual,
   connectToServer,
   reconnectMcpServerImpl,
-  getServerCacheKey,
 } from '../../services/mcp/client.js'
 import {
   addMcpConfig,
@@ -25,6 +23,7 @@ import {
   setMcpServerEnabled,
 } from '../../services/mcp/config.js'
 import { inspectMcpHostCommand } from '../services/mcpHostPreflight.js'
+import { getKnownSharedReferences } from '../../services/mcp/sharedReferences.js'
 import type {
   ConfigScope,
   McpHTTPServerConfig,
@@ -502,35 +501,6 @@ function cleanupSecureStorage(name: string, config: ScopedMcpServerConfig) {
   try { tokensCleared = clearServerTokensFromLocalStorage(name, config) } catch { /* report partial removal below */ }
   try { clientConfigCleared = clearMcpClientConfig(name, config) } catch { /* report partial removal below */ }
   return tokensCleared && clientConfigCleared
-}
-
-// Credentials and cached connections have different identities. Inspect the
-// current and registered projects after removal, preserving shared state when
-// a known configuration still points at it. This does not cover unregistered
-// projects or dynamic/plugin connections.
-function getKnownSharedReferences(name: string, removed: ScopedMcpServerConfig) {
-  let credentialsShared = false
-  let connectionShared = false
-  let uncertain = false
-  const credentialKey = removed.type === 'sse' || removed.type === 'http' ? getServerKey(name, removed) : undefined
-  const connectionKey = getServerCacheKey(name, removed)
-  const projects = new Set([getCwd(), ...Object.keys(getGlobalConfig().projects ?? {})])
-  for (const project of projects) {
-    runWithCwdOverride(project, () => {
-      for (const scope of ['local', 'project', 'user', 'enterprise'] as const) {
-        const result = getMcpConfigsByScope(scope)
-        const prefix = `mcpServers.${name}`
-        if (result.errors.some(error => !error.path?.startsWith('mcpServers.') || error.path === prefix || error.path.startsWith(`${prefix}.`))) {
-          uncertain = true
-        }
-        const other = result.servers[name]
-        if (!other) continue
-        if (getServerCacheKey(name, other) === connectionKey) connectionShared = true
-        if (credentialKey && (other.type === 'sse' || other.type === 'http') && getServerKey(name, other) === credentialKey) credentialsShared = true
-      }
-    })
-  }
-  return { credentialsShared, connectionShared, uncertain }
 }
 
 async function listServers(): Promise<Response> {

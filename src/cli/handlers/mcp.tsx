@@ -11,7 +11,8 @@ import { MCPServerDesktopImportDialog } from '../../components/MCPServerDesktopI
 import { render } from '../../ink.js';
 import { KeybindingSetup } from '../../keybindings/KeybindingProviderSetup.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
-import { clearMcpClientConfig, clearServerTokensFromLocalStorage, getMcpClientConfig, getServerKey, readClientSecret, saveMcpClientSecret } from '../../services/mcp/auth.js';
+import { clearMcpClientConfig, clearServerTokensFromLocalStorage, getMcpClientConfig, readClientSecret, saveMcpClientSecret } from '../../services/mcp/auth.js';
+import { getKnownSharedReferences } from '../../services/mcp/sharedReferences.js';
 import { connectToServer, getMcpServerConnectionBatchSize } from '../../services/mcp/client.js';
 import { addMcpConfig, getAllMcpConfigs, getMcpConfigByName, getMcpConfigsByScope, removeMcpConfig } from '../../services/mcp/config.js';
 import type { ConfigScope, ScopedMcpServerConfig } from '../../services/mcp/types.js';
@@ -77,16 +78,12 @@ export async function mcpRemoveHandler(name: string, options: {
   // Resolve the exact scope before removal; a higher-precedence server with
   // the same name can use different credentials.
   const configForScope = (scope: ConfigScope) => scope === 'local' || scope === 'user' || scope === 'project' || scope === 'enterprise' ? getMcpConfigsByScope(scope).servers[name] : undefined;
-  const cleanupSecureStorage = (serverBeforeRemoval: ScopedMcpServerConfig | undefined, removedScope: ConfigScope) => {
+  const cleanupSecureStorage = (serverBeforeRemoval: ScopedMcpServerConfig | undefined) => {
     if (serverBeforeRemoval && (serverBeforeRemoval.type === 'sse' || serverBeforeRemoval.type === 'http')) {
-      const credentialKey = getServerKey(name, serverBeforeRemoval);
-      const remainingScopes = ['local', 'project', 'user', 'enterprise'] as const;
-      const shared = remainingScopes.some(scope => {
-        if (scope === removedScope) return false;
-        const other = getMcpConfigsByScope(scope).servers[name];
-        return other && (other.type === 'sse' || other.type === 'http') && getServerKey(name, other) === credentialKey;
-      });
-      if (shared) return;
+      let shared: ReturnType<typeof getKnownSharedReferences>;
+      try { shared = getKnownSharedReferences(name, serverBeforeRemoval); } catch { throw new Error('MCP server configuration was removed, but shared references could not be checked; credentials were retained'); }
+      if (shared.uncertain) throw new Error('MCP server configuration was removed, but shared references could not be checked; credentials were retained');
+      if (shared.credentialsShared) return;
       let tokensCleared = false;
       let clientCleared = false;
       try { tokensCleared = clearServerTokensFromLocalStorage(name, serverBeforeRemoval); } catch { /* report partial removal below */ }
@@ -105,7 +102,7 @@ export async function mcpRemoveHandler(name: string, options: {
         scope: scope as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
       });
       await removeMcpConfig(name, scope);
-      cleanupSecureStorage(serverBeforeRemoval, scope);
+      cleanupSecureStorage(serverBeforeRemoval);
       process.stdout.write(`Removed MCP server ${name} from ${scope} config\n`);
       cliOk(`File modified: ${describeMcpConfigFilePath(scope)}`);
     }
@@ -136,7 +133,7 @@ export async function mcpRemoveHandler(name: string, options: {
         scope: scope as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
       });
       await removeMcpConfig(name, scope);
-      cleanupSecureStorage(serverBeforeRemoval, scope);
+      cleanupSecureStorage(serverBeforeRemoval);
       process.stdout.write(`Removed MCP server "${name}" from ${scope} config\n`);
       cliOk(`File modified: ${describeMcpConfigFilePath(scope)}`);
     } else {
