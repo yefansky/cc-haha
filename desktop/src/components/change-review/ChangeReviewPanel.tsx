@@ -156,6 +156,7 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
   const t = useTranslation()
   const [checkpoints, setCheckpoints] = useState<SessionTurnCheckpoint[]>([])
   const [backgroundOperations, setBackgroundOperations] = useState<BackgroundEditOperation[]>([])
+  const [backgroundLoadError, setBackgroundLoadError] = useState<string | null>(null)
   const [operationIntent, setOperationIntent] = useState<BackgroundEditOperation | null>(null)
   const [checkingOperationId, setCheckingOperationId] = useState<string | null>(null)
   const [operationStatuses, setOperationStatuses] = useState<Record<string, 'conflict' | 'restored'>>({})
@@ -180,18 +181,23 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
   const refresh = useCallback(async () => {
     setLoading(true)
     setError(null)
+    setBackgroundLoadError(null)
     try {
       const response = await sessionsApi.getTurnCheckpoints(sessionId)
       const nextCheckpoints = response.checkpoints.filter((checkpoint) => (
         checkpoint.code.available && checkpoint.code.filesChanged.length > 0
       ))
       setCheckpoints(nextCheckpoints)
-      // Older servers do not provide this optional list. Keep the existing view.
+      // Only an explicitly unsupported endpoint is compatible with older servers.
       try {
         const operations = await sessionsApi.getBackgroundOperations(sessionId)
-        setBackgroundOperations(Array.isArray(operations.operations) ? operations.operations : [])
-      } catch {
+        if (!Array.isArray(operations?.operations)) throw new Error(t('review.backgroundLoadInvalid'))
+        setBackgroundOperations(operations.operations)
+      } catch (nextError) {
         setBackgroundOperations([])
+        if (!(nextError instanceof ApiError && (nextError.status === 404 || nextError.status === 405))) {
+          setBackgroundLoadError(nextError instanceof Error ? nextError.message : t('review.backgroundLoadInvalid'))
+        }
       }
       const latestId = nextCheckpoints.at(-1) ? checkpointId(nextCheckpoints.at(-1)!) : null
       setExpandedIds((current) => {
@@ -214,6 +220,7 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
 
   useEffect(() => {
     setBackgroundOperations([])
+    setBackgroundLoadError(null)
     setOperationStatuses({})
     setOperationIntent(null)
   }, [sessionId])
@@ -538,6 +545,12 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
             />
           </div>
           <div className="min-h-0 flex-1 overflow-auto py-2">
+            {backgroundLoadError && (
+              <div role="alert" className="mx-2 mb-2 rounded-[var(--radius-lg)] border border-[var(--color-error)] p-3 text-[12px] text-[var(--color-error)]">
+                <p>{t('review.backgroundLoadError', { error: backgroundLoadError })}</p>
+                <Button variant="ghost" size="xs" disabled={loading} onClick={() => void refresh()}>{t('review.refresh')}</Button>
+              </div>
+            )}
             {filteredBackgroundOperations.length > 0 && (
               <section className="mx-2 mb-2 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)]">
                 <h3 className="px-3 py-2 text-[12px] font-semibold text-[var(--color-text-primary)]">{t('review.backgroundTitle')}</h3>
@@ -559,7 +572,7 @@ export function ChangeReviewPanel({ sessionId }: { sessionId: string }) {
             )}
             {loading && checkpoints.length === 0 ? (
               <LoadingState label={t('review.loading')} size="sm" variant="block" />
-            ) : filteredTimeline.length === 0 ? (filteredBackgroundOperations.length > 0 ? null : (
+            ) : filteredTimeline.length === 0 ? (filteredBackgroundOperations.length > 0 || backgroundLoadError ? null : (
               <EmptyState
                 icon={<Clock3 size={18} />}
                 title={t('review.emptyTitle')}

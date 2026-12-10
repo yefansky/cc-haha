@@ -533,6 +533,8 @@ export const zh: Record<TranslationKey, string> = {
   'workspace.comparisonSettings.recomputing': '正在重新計算比較結果…',
   'workspace.openDiffView': '查看差異',
   'workspace.openFileView': '查看檔案',
+  'review.backgroundLoadError': '無法載入背景操作：{error}',
+  'review.backgroundLoadInvalid': '背景操作回應格式無效。',
   'review.backgroundTitle': '背景編輯',
   'review.backgroundOperation': '背景編輯 · {id}',
   'review.backgroundPreview': '預覽還原',

@@ -532,6 +532,8 @@ export const en = {
   'workspace.comparisonSettings.recomputing': 'Recomputing comparison…',
   'workspace.openDiffView': 'View diff',
   'workspace.openFileView': 'View file',
+  'review.backgroundLoadError': 'Could not load background operations: {error}',
+  'review.backgroundLoadInvalid': 'Invalid background operations response.',
   'review.backgroundTitle': 'Background edits',
   'review.backgroundOperation': 'Background edit · {id}',
   'review.backgroundPreview': 'Review restore',

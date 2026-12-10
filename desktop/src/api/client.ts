@@ -113,7 +113,9 @@ async function request<T>(method: string, path: string, body?: unknown, options?
       signal: controller.signal,
     })
     if (!res.ok) {
-      const errorBody = await res.json().catch(() => res.text())
+      const text = await res.text()
+      let errorBody: unknown = text
+      try { errorBody = JSON.parse(text) } catch { /* Preserve non-JSON error bodies and HTTP status. */ }
       throw new ApiError(res.status, errorBody)
     }
 

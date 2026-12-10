@@ -533,6 +533,8 @@ export const jp: Record<TranslationKey, string> = {
   'workspace.comparisonSettings.recomputing': '比較を再計算しています…',
   'workspace.openDiffView': '差分を表示',
   'workspace.openFileView': 'ファイルを表示',
+  'review.backgroundLoadError': 'バックグラウンド操作を読み込めません：{error}',
+  'review.backgroundLoadInvalid': 'バックグラウンド操作の応答形式が無効です。',
   'review.backgroundTitle': 'バックグラウンド編集',
   'review.backgroundOperation': 'バックグラウンド編集 · {id}',
   'review.backgroundPreview': '復元を確認',

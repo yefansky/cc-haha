@@ -533,6 +533,8 @@ export const kr: Record<TranslationKey, string> = {
   'workspace.comparisonSettings.recomputing': '비교를 다시 계산하는 중…',
   'workspace.openDiffView': '차이 보기',
   'workspace.openFileView': '파일 보기',
+  'review.backgroundLoadError': '백그라운드 작업을 불러올 수 없습니다: {error}',
+  'review.backgroundLoadInvalid': '백그라운드 작업 응답 형식이 올바르지 않습니다.',
   'review.backgroundTitle': '백그라운드 편집',
   'review.backgroundOperation': '백그라운드 편집 · {id}',
   'review.backgroundPreview': '복원 확인',
