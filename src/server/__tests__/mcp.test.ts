@@ -4,6 +4,7 @@ import * as os from 'os'
 import * as path from 'path'
 import { getOriginalCwd, setCwdState, setOriginalCwd } from '../../bootstrap/state.js'
 import * as mcpClient from '../../services/mcp/client.js'
+import * as mcpAuth from '../../services/mcp/auth.js'
 import * as mcpConfig from '../../services/mcp/config.js'
 import { _setGlobalConfigCacheForTesting, getProjectPathForConfig } from '../../utils/config.js'
 import { getGlobalClaudeFile } from '../../utils/env.js'
@@ -881,6 +882,26 @@ describe('MCP API', () => {
       expect(response.status).toBe(200)
       expect(revoke).toHaveBeenCalledWith('delete-revoke', expect.objectContaining({ type: 'stdio' }))
     } finally { revoke.mockRestore() }
+  })
+
+  it.each(['tokens', 'client'])('reports partial deletion when %s storage cannot be cleared and still retires the connection', async failedPart => {
+    const create = makeRequest('POST', '/api/mcp', { cwd: projectRoot, name: 'delete-auth-fail', scope: 'local', config: { type: 'http', url: 'https://fixture.invalid/' } })
+    expect((await handleMcpApi(create.req, create.url, create.segments)).status).toBe(201)
+    const clearTokens = spyOn(mcpAuth, 'clearServerTokensFromLocalStorage').mockReturnValue(failedPart !== 'tokens')
+    const clearClient = spyOn(mcpAuth, 'clearMcpClientConfig').mockReturnValue(failedPart !== 'client')
+    const revoke = spyOn(mcpClient, 'revokeServerCache').mockResolvedValue(undefined)
+    try {
+      const remove = makeRequest('DELETE', `/api/mcp/delete-auth-fail?scope=local&cwd=${encodeURIComponent(projectRoot)}`)
+      const response = await handleMcpApi(remove.req, remove.url, remove.segments)
+      expect(response.status).toBe(500)
+      expect(await response.json()).toMatchObject({ message: expect.stringContaining('configuration was removed') })
+      expect(clearTokens).toHaveBeenCalledTimes(1)
+      expect(clearClient).toHaveBeenCalledTimes(1)
+      expect(revoke).toHaveBeenCalledWith('delete-auth-fail', expect.objectContaining({ type: 'http' }))
+      const list = makeRequest('GET', `/api/mcp?cwd=${encodeURIComponent(projectRoot)}`)
+      const body = await (await handleMcpApi(list.req, list.url, list.segments)).json()
+      expect(body.servers.some((server: { name: string }) => server.name === 'delete-auth-fail')).toBe(false)
+    } finally { clearTokens.mockRestore(); clearClient.mockRestore(); revoke.mockRestore() }
   })
 
   it('revokes the old host configuration after a successful server replacement', async () => {

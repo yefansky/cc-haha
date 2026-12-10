@@ -493,9 +493,10 @@ function buildServerConfig(config: unknown): McpServerConfig {
 }
 
 function cleanupSecureStorage(name: string, config: ScopedMcpServerConfig) {
-  if (config.type !== 'sse' && config.type !== 'http') return
-  clearServerTokensFromLocalStorage(name, config)
-  clearMcpClientConfig(name, config)
+  if (config.type !== 'sse' && config.type !== 'http') return true
+  const tokensCleared = clearServerTokensFromLocalStorage(name, config)
+  const clientConfigCleared = clearMcpClientConfig(name, config)
+  return tokensCleared && clientConfigCleared
 }
 
 async function listServers(): Promise<Response> {
@@ -650,8 +651,11 @@ async function deleteServer(name: string, url: URL): Promise<Response> {
     throw ApiError.badRequest(error instanceof Error ? error.message : String(error))
   }
 
-  cleanupSecureStorage(name, existing)
+  const storageCleared = cleanupSecureStorage(name, existing)
   await revokeServerCache(name, existing).catch(() => {})
+  if (!storageCleared) {
+    throw ApiError.internal('MCP server configuration was removed, but credential storage could not be cleared')
+  }
 
   return Response.json({ ok: true })
 }

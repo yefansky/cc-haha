@@ -2430,15 +2430,16 @@ export function saveMcpClientSecret(
 export function clearMcpClientConfig(
   serverName: string,
   serverConfig: McpSSEServerConfig | McpHTTPServerConfig,
-): void {
+): boolean {
   const storage = getSecureStorage()
   const existingData = storage.read()
-  if (!existingData?.mcpOAuthClientConfig) return
+  if (!existingData?.mcpOAuthClientConfig) return true
   const serverKey = getServerKey(serverName, serverConfig)
   if (existingData.mcpOAuthClientConfig[serverKey]) {
     delete existingData.mcpOAuthClientConfig[serverKey]
-    storage.update(existingData)
+    if (!storage.update(existingData).success) return false
   }
+  return true
 }
 
 export function getMcpClientConfig(

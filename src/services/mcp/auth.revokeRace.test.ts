@@ -20,7 +20,7 @@ mock.module('@modelcontextprotocol/sdk/client/auth.js', () => ({
   discoverOAuthServerInfo: () => new Promise(resolve => { finishDiscovery = () => resolve({}) }),
 }))
 
-const { getServerKey, revokeServerTokens, performMCPOAuthFlow } = await import('./auth.js')
+const { getServerKey, revokeServerTokens, performMCPOAuthFlow, clearMcpClientConfig } = await import('./auth.js')
 const config = { type: 'http' as const, url: 'https://fixture.invalid/' }
 const key = getServerKey('fixture', config)
 
@@ -109,4 +109,14 @@ test('authentication stops if existing credentials cannot be removed', async () 
     finishDiscovery?.()
     void flow.catch(() => {})
   }
+})
+
+test('client configuration cleanup reports a failed storage write', () => {
+  data = { mcpOAuthClientConfig: { [key]: { clientSecret: 'fixture-secret' } } }
+  failWrite = true
+  expect(clearMcpClientConfig('fixture', config)).toBe(false)
+  expect(data.mcpOAuthClientConfig[key]).toBeDefined()
+  failWrite = false
+  expect(clearMcpClientConfig('fixture', config)).toBe(true)
+  expect(data.mcpOAuthClientConfig[key]).toBeUndefined()
 })
