@@ -532,6 +532,40 @@ test('a background OAuth reconnect cannot replace a later explicit enable', asyn
   } finally { input.done() }
 }, 15000)
 
+test('a background OAuth reconnect cannot replace a later clear-auth reconnect', async () => {
+  const input = new Stream<string>()
+  const { output, getState } = startHeadless(input)
+  const iterator = output[Symbol.asyncIterator]()
+  const send = async (id: string, request: object) => {
+    input.enqueue(`${JSON.stringify({ type: 'control_request', request_id: id, request })}\n`)
+    for (;;) {
+      const { value, done } = await iterator.next()
+      if (done) throw new Error('Missing response')
+      if (value.type === 'control_response' && value.response.request_id === id) return value
+    }
+  }
+  try {
+    await send('auth-before-clear', { subtype: 'mcp_authenticate', serverName: 'test-server' })
+    resolveOAuth!()
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    const oldReconnect = resolveReconnect!
+    resolveReconnect = undefined
+    const clear = send('clear-after-auth', { subtype: 'mcp_clear_auth', serverName: 'test-server' })
+    for (let i = 0; !resolveReconnect && i < 50; i++) await Bun.sleep(5)
+    expect(resolveReconnect).toBeDefined()
+    const shared = connectedClient()
+    oldReconnect(reconnectResult(shared, true))
+    await Bun.sleep(10)
+    expect(cleanup).not.toHaveBeenCalled()
+    resolveReconnect!(reconnectResult(shared, true))
+    await clear
+    await Bun.sleep(20)
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(getState().mcp.clients.find(c => c.name === 'test-server')).toBe(shared)
+  } finally { input.done() }
+}, 15000)
+
 
 test('superseded OAuth must not close a shared client while enable is pending', async () => {
   const input = new Stream<string>(); const { output, getState } = startHeadless(input)
