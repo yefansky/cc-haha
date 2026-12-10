@@ -106,15 +106,21 @@ function inScope(path: string, pattern: NonNullable<TrackingPathInput['patterns'
   return true
 }
 
-export function baselineForPath(scan: ScanBaseline, path: string): Fingerprint | null | undefined {
+function explicitBaselineForPath(scan: ScanBaseline, path: string): Fingerprint | null | undefined {
   const key = trackingPathKey(path)
   for (const [beforePath, before] of scan.before) {
     if (trackingPathKey(beforePath) === key) return before
   }
+  return undefined
+}
+
+export function baselineForPath(scan: ScanBaseline, path: string): Fingerprint | null | undefined {
+  const explicit = explicitBaselineForPath(scan, path)
+  if (explicit !== undefined) return explicit
   return scan.targets.patterns?.some(pattern => inScope(path, pattern)) ? null : undefined
 }
 
-export async function verifyReportedPaths(paths: string[], context: ToolUseContext): Promise<VerificationResult> {
+export async function verifyReportedPaths(paths: string[], context: ToolUseContext, commandBaseline?: ScanBaseline): Promise<VerificationResult> {
   const result: VerificationResult = { reported: [], unverified: [], failed: [] }
   const history = currentHistory(context)
   const snapshot = history?.snapshots.at(-1)
@@ -127,15 +133,26 @@ export async function verifyReportedPaths(paths: string[], context: ToolUseConte
     if (seen.has(normalized)) continue
     seen.add(normalized)
     try {
-      let before: Fingerprint | null | undefined
+      // The foreground caller may supply its own pre-write scan directly,
+      // including when no session snapshot exists. Never persist this scope.
+      let before: Fingerprint | null | undefined = commandBaseline ? explicitBaselineForPath(commandBaseline, path) : undefined
+      if (before === undefined && commandBaseline) {
+        // Match glob scopes against actual filesystem spelling: a case alias
+        // or linked parent must not turn an excluded existing file into a new one.
+        let actualPath = path
+        try { actualPath = await realpath(path) } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+        before = baselineForPath(commandBaseline, actualPath)
+      }
       const backup = backups.get(normalized)
-      if (backup) {
+      if (before === undefined && backup) {
         if (backup.backupFileName === null) before = null
         else {
           before = await fingerprint(resolveBackupPath(backup.backupFileName))
           if (before === null) throw new Error('The pre-write backup is missing; cannot verify the reported change')
         }
-      } else {
+      } else if (before === undefined) {
         // Use the filesystem spelling for case-sensitive glob matching, just
         // like the directory walker, even on a case-insensitive filesystem.
         let actualPath = path

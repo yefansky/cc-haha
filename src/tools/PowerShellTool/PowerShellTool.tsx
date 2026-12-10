@@ -497,7 +497,7 @@ export const PowerShellTool = buildTool({
       const result = generatorResult.value;
       const commandWindow = { startedAt: commandWindowStart, finishedAt: new Date().toISOString() };
       if (changeScan) changeScan.finishedAt = commandWindow.finishedAt;
-      const changeReport = [await finishShellFileChanges(input.file_changes_manifest, Boolean(result.backgroundTaskId), toolUseContext, commandWindow), await finishShellChangeScan(changeScan, Boolean(result.backgroundTaskId), toolUseContext)].filter(Boolean).join('\n') || (!input.file_changes && !this.isReadOnly(input) ? 'FILE_CHANGES_UNVERIFIED: If this command changed files, call TrackFileChanges mode="report" with the actual file_paths or manifest_path before completing the task. Missing baselines remain unverified. For future writes provide file_changes.file_paths or narrow file_changes.patterns before execution; manifests alone cannot prove a change.' : '');
+      const changeReport = [await finishShellFileChanges(input.file_changes_manifest, Boolean(result.backgroundTaskId), toolUseContext, commandWindow, changeScan), await finishShellChangeScan(changeScan, Boolean(result.backgroundTaskId), toolUseContext)].filter(Boolean).join('\n') || (!input.file_changes && !this.isReadOnly(input) ? 'FILE_CHANGES_UNVERIFIED: If this command changed files, call TrackFileChanges mode="report" with the actual file_paths or manifest_path before completing the task. Missing baselines remain unverified. For future writes provide file_changes.file_paths or narrow file_changes.patterns before execution; manifests alone cannot prove a change.' : '');
 
 
       // Feed git/PR usage metrics (same counters as BashTool). PS invokes

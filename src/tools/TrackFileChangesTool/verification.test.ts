@@ -145,3 +145,47 @@ test('foreground scan emits v1 evidence for actual changes only', async () => {
   expect(result.unverified).toEqual([])
   expect(result.failed).toEqual([])
 })
+
+test('a foreground command can verify its own baseline without a session snapshot', async () => {
+  state.snapshots = []
+  const changed = join(root, 'changed.txt'), unchanged = join(root, 'same.txt'), outsider = join(root, 'outside.txt')
+  await writeFile(changed, 'before'); await writeFile(unchanged, 'same'); await writeFile(outsider, 'old')
+  const scan = await runWithCwdOverride(root, () => beginShellChangeScan({ file_paths: [changed, unchanged] }, [changed, unchanged], context, true))
+  await writeFile(changed, 'after'); await writeFile(outsider, 'new')
+  const result = await verifyReportedPaths([changed, unchanged, outsider], context, scan)
+  expect(result.reported).toEqual([changed])
+  expect(result.unverified.map(item => item.path)).toEqual([outsider])
+  expect(result.failed).toEqual([])
+  expect((await verifyReportedPaths([changed], context)).unverified).toHaveLength(1)
+})
+
+test.skipIf(process.platform !== 'win32')('foreground manifest cannot infer a new file through case-alias of an excluded existing file', async () => {
+  state.snapshots = []
+  const out = join(root, 'case-scope'), actual = join(out, 'A.HTML'), alias = join(out, 'a.html')
+  await mkdir(out); await writeFile(actual, 'before')
+  const scan = await beginShellChangeScan({ patterns: [{ base_dir: out, include: ['*.html'] }] }, [], context, true)
+  await writeFile(actual, 'after')
+  const result = await verifyReportedPaths([alias], context, scan)
+  expect(result.reported).toEqual([])
+  expect(result.unverified.map(item => item.path)).toEqual([alias])
+})
+
+test('foreground manifest compares the immediate command baseline before an older turn backup', async () => {
+  const file = join(root, 'edited-twice.txt')
+  await writeFile(file, 'original')
+  await register([file])
+  await writeFile(file, 'intermediate')
+  const scan = await beginShellChangeScan({ file_paths: [file] }, [file], context, true)
+  await writeFile(file, 'original')
+  expect((await verifyReportedPaths([file], context, scan)).reported).toEqual([file])
+  expect((await verifyReportedPaths([file], context)).reported).toEqual([])
+})
+
+test('foreground manifest verifies a declared creation without a session snapshot', async () => {
+  state.snapshots = []
+  const file = join(root, 'new.txt')
+  const scan = await beginShellChangeScan({ file_paths: [file] }, [file], context, true)
+  await writeFile(file, 'created')
+  expect((await verifyReportedPaths([file], context, scan)).reported).toEqual([file])
+  expect((await verifyReportedPaths([file], context)).unverified).toHaveLength(1)
+})

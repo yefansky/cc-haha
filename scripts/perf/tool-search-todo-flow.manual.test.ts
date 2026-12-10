@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { PROMPT } from '../../src/tools/TodoWriteTool/prompt.js'
 import { compactTodoPrompt } from '../../src/tools/TodoWriteTool/compactPrompt.js'
 import { FILE_CHANGE_TRACKING_INSTRUCTION } from '../../src/constants/fileChangeTracking.js'
@@ -24,6 +24,18 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
   const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/search-flow-')
   const home = join(root, 'home'); const workspace = join(root, 'workspace')
   await mkdir(home, { recursive: true }); await mkdir(workspace, { recursive: true })
+  const shell = process.env.SHELL_FLOW_SAMPLE
+  if (shell && shell !== 'Bash' && shell !== 'PowerShell') throw new Error('Unsupported shell fixture')
+  const target = join(workspace, 'fixture-gbk.txt')
+  if (shell) await writeFile(target, Buffer.from([0xd6, 0xd0]))
+  const python = Bun.which('python')?.replaceAll('\\', '/')
+  const targetArg = target.replaceAll('\\', '/')
+  const manifestArg = join(workspace, 'fixture-manifest.json').replaceAll('\\', '/')
+  const withManifest = process.env.MANIFEST_SAMPLE === '1'
+  const failAfterWrite = process.env.SHELL_EXIT_SAMPLE === '1'
+  if (shell && (!python || /['\"]/.test(python) || /['\"]/.test(targetArg))) throw new Error('Unsafe fixture executable or path')
+  const pythonCode = `from pathlib import Path;import json,sys;p=Path(r'${targetArg}');p.write_bytes(p.read_bytes()+bytes([0xb9,0xfa]))${withManifest ? `;Path(r'${manifestArg}').write_text(json.dumps([str(p)]),encoding='utf-8')` : ''}${failAfterWrite ? ';sys.exit(7)' : ''}`
+  const command = `${shell === 'PowerShell' ? '& ' : ''}'${python}' -c "${pythonCode}"`
   const requests: any[] = []
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     if (new URL(request.url).pathname !== '/v1/messages') return new Response('unexpected path', { status: 404 })
@@ -32,7 +44,9 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
       ? { type: 'tool_use' as const, id: 'search_fixture', name: 'ToolSearch', input: { query: 'select:TodoWrite' } }
       : requests.length === 2
         ? { type: 'tool_use' as const, id: 'todo_fixture', name: 'TodoWrite', input: { todos: [{ content: 'Verify the fixture', activeForm: 'Verifying the fixture', status: 'in_progress' }] } }
-        : { type: 'text' as const, text: 'Fixture finished.' }
+        : requests.length === 3 && shell
+          ? { type: 'tool_use' as const, id: 'shell_fixture', name: shell, input: { command, file_changes: { file_paths: [targetArg] }, ...(withManifest ? { file_changes_manifest: manifestArg } : {}) } }
+          : { type: 'text' as const, text: 'Fixture finished.' }
     return new Response(response(block), { headers: { 'content-type': 'text/event-stream' } })
   } })
   const env: Record<string, string> = {}
@@ -47,13 +61,14 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
     CC_HAHA_EXPERIMENTAL_COMPACT_TODO: process.env.TODO_COMPACT_SAMPLE === '1' ? '1' : '0',
     CC_HAHA_EXPERIMENTAL_TRACKING_DEDUP: process.env.DEDUP_SAMPLE === '1' ? '1' : '0', CC_HAHA_TEST_PORT: String(server.port),
     BUN_OPTIONS: `--preload=${resolve('scripts/perf/offline-network-guard.js')}`,
+    ...(shell === 'Bash' && process.platform === 'win32' && Bun.which('git') ? { CLAUDE_CODE_SHELL: resolve(dirname(Bun.which('git')!), '../bin/bash.exe') } : {}),
   })
   try {
-    const child = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '-p', 'Run the fixture.'], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
+    const child = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', ...(shell ? ['--allowedTools', `${shell},Read,ToolSearch,TodoWrite`] : []), '-p', 'Run the fixture.'], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
     const timer = setTimeout(() => child.kill(), 45_000)
     const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     clearTimeout(timer)
-    if (exit !== 0 || requests.length !== 3) throw new Error(`fixture exit=${exit}; request count=${requests.length}; output=${out.slice(0, 300)}; error=${err.slice(0, 300)}`)
+    if (exit !== 0 || requests.length !== (shell ? 4 : 3)) throw new Error(`fixture exit=${exit}; request count=${requests.length}; output=${out.slice(0, 300)}; error=${err.slice(0, 300)}`)
     for (const request of requests) {
       const bash = request.tools.find((tool: any) => tool.name === 'Bash')
       const powershell = request.tools.find((tool: any) => tool.name === 'PowerShell')
@@ -79,7 +94,30 @@ test('CLI fetches and executes the deferred TodoWrite schema across real query t
     expect(JSON.stringify(todoResult.content)).toContain('Todos have been modified successfully')
     const todoCall = blocks(requests[2]).find((block: any) => block.type === 'tool_use' && block.id === 'todo_fixture')
     expect(todoCall?.input?.todos?.[0]).toMatchObject({ content: 'Verify the fixture', status: 'in_progress' })
+    if (shell) {
+      const shellResult = blocks(requests[3]).find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'shell_fixture')
+      expect(shellResult).toBeDefined()
+      if (failAfterWrite) expect(shellResult.is_error).toBe(true)
+      else expect(shellResult.is_error).not.toBe(true)
+      expect(typeof shellResult.content).toBe('string')
+      const matches = [...shellResult.content.matchAll(/(?:^|\n)file_changes_report: ([^\r\n]+)/g)]
+      if (matches.length === 0) {
+        const call = blocks(requests[3]).find((block: any) => block.type === 'tool_use' && block.id === 'shell_fixture')
+        throw new Error(`Synthetic shell response has no report: ${shellResult.content.slice(0, 1000)}; input keys=${Object.keys(call?.input ?? {}).join(',')}; file bytes=${(await readFile(target)).toString('hex')}`)
+      }
+      expect(matches.length).toBe(withManifest ? 2 : 1)
+      for (const match of matches) {
+        const report = JSON.parse(match[1]!)
+        expect(report.evidence_version).toBe(1)
+        if (!report.reported.map((path: string) => path.replaceAll('\\', '/').toLowerCase()).includes(targetArg.toLowerCase())) throw new Error(`Synthetic report missing target: ${JSON.stringify(report)}`)
+        expect(report.unverified).toEqual([])
+        expect(report.failed).toEqual([])
+        expect(report.truncated).toBe(false)
+      }
+      if (withManifest) expect(JSON.parse(await readFile(manifestArg, 'utf8'))).toHaveLength(1)
+      expect(await readFile(target)).toEqual(Buffer.from([0xd6, 0xd0, 0xb9, 0xfa]))
+    }
     expect(out).toContain('Fixture finished.')
-    console.log(`Synthetic search fixture: ${requests.length} requests; compact=${process.env.TODO_COMPACT_SAMPLE === '1'}`)
+    console.log(`Synthetic search fixture: ${requests.length} requests; compact=${process.env.TODO_COMPACT_SAMPLE === '1'}; shell=${shell ?? 'none'}; failedAfterWrite=${failAfterWrite}`)
   } finally { server.stop(true); console.log(`Isolated synthetic runtime retained at: ${root}`) }
 }, 60000)

@@ -17,3 +17,10 @@ test('error formatting preserves large change inventories independently of conso
   expect(formatted).toContain(report)
   expect(formatted).toContain('characters truncated')
 })
+
+test('background manifest does not consume a foreground scan even if supplied', async () => {
+  const scan = { targets: { file_paths: ['/fixture/file'] }, before: new Map() }
+  const report = await finishShellFileChanges('/fixture/manifest', true, {} as ToolUseContext, undefined, scan)
+  expect(report).toContain('pending')
+  expect(report).not.toContain('file_changes_report: ')
+})
