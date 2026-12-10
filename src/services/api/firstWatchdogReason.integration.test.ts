@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test'
+import { APIUserAbortError } from '@anthropic-ai/sdk'
+import { z } from 'zod/v4'
+import type { Tool, ToolUseContext } from '../../Tool.js'
+import { StreamingToolExecutor } from '../tools/StreamingToolExecutor.js'
 import { mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,42 +15,64 @@ import { queryModelWithStreaming } from './claude.js'
 
 const childMode = process.env.FIRST_WATCHDOG_FIXTURE === '1'
 const sse = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
-async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-first') {
+async function run(kind: 'idle-first' | 'max-first' | 'input-first' | 'cancel-first' | 'idle-then-cancel' | 'server-activity' | 'unfinished-tool') {
   const controller = new AbortController(), timers: ReturnType<typeof setTimeout>[] = []
   const previous = globalThis.fetch
-  let calls = 0, unplanned = 0
+  let executions = 0
+  const tool = { name: 'Write', inputSchema: z.object({ value: z.string() }), maxResultSizeChars: 1000, isReadOnly: () => false, isConcurrencySafe: () => false, userFacingName: () => 'Write', async call(input: { value: string }) { executions++; return { data: input } }, mapToolResultToToolResultBlockParam(data: { value: string }, id: string) { return { type: 'tool_result', tool_use_id: id, content: data.value } } } as unknown as Tool
+  const ctx = { abortController: controller, messages: [], options: { tools: [tool], mcpClients: [], isNonInteractiveSession: true }, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext(), sessionHooks: new Map(), tasks: {} }), setAppState: () => {}, setToolJSX: () => {}, setInProgressToolUseIDs: () => {} } as unknown as ToolUseContext
+  let calls = 0, unplanned = 0, started = false, cancelledAfterStart = false, streamClosed = false
+  let upstreamAborted = false
+  let upstreamAbort!: () => void
+  const upstreamAbortPromise = new Promise<void>(resolve => { upstreamAbort = resolve })
+  let start!: () => void
+  const startedPromise = new Promise<void>(resolve => { start = resolve })
   globalThis.fetch = (async () => { unplanned++; throw Error('unexpected network') }) as typeof fetch
   ;(globalThis as any).MACRO = { BUILD_TIME: '' }
   process.env.ANTHROPIC_API_KEY = 'synthetic'
   process.env.CLAUDE_ENABLE_STREAM_WATCHDOG = '1'
-  process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = kind === 'idle-first' ? '80' : '1000'
+  process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = ['idle-first','idle-then-cancel','server-activity','unfinished-tool'].includes(kind) ? '80' : kind === 'max-first' ? '160' : '1000'
   process.env.CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS = '1000'
   process.env.CLAUDE_STREAM_MAX_DURATION_MS = kind === 'max-first' ? '80' : '220'
   process.env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS = '80'
-  process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = '0'
+  process.env.CLAUDE_STREAM_TRANSIENT_RETRY_MAX = ['server-activity','unfinished-tool'].includes(kind) ? '2' : '0'
   process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = '1'
-  const send: typeof fetch = async () => {
+  const send: typeof fetch = async (_url, init) => {
+    init?.signal?.addEventListener('abort', () => { upstreamAborted = true; upstreamAbort() }, { once: true })
     calls++
     const encoder = new TextEncoder()
     return new Response(new ReadableStream({ start(stream) {
       const put = (value: string) => { try { stream.enqueue(encoder.encode(value)) } catch {} }
       put(sse('message_start', {type:'message_start',message:{id:'fixture',type:'message',role:'assistant',model:'fixture',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:1}}}))
-      if (kind === 'input-first') {
+      if (kind === 'server-activity') put(sse('content_block_start',{type:'content_block_start',index:1,content_block:{type:'server_tool_use',id:'observed-server',name:'web_search',input:{}}}))
+      if (kind === 'input-first' || kind === 'unfinished-tool') {
         put(sse('content_block_start',{type:'content_block_start',index:0,content_block:{type:'tool_use',id:'fixture',name:'Write',input:{}}}))
         put(sse('content_block_delta',{type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'{"value":"'}}))
       } else {
         put(sse('content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:''}}))
         put(sse('content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'fixture'}}))
       }
-      timers.push(setTimeout(() => { try { stream.close() } catch {} }, 450))
-      if (kind === 'cancel-first') timers.push(setTimeout(() => controller.abort(), 40))
+      started = true; start()
+      timers.push(setTimeout(() => { streamClosed = true; try { stream.close() } catch {} }, 450))
     }}), {headers:{'content-type':'text/event-stream'}})
   }
   try {
     enableConfigs()
-    const seen: unknown[] = []
-    try { for await (const item of queryModelWithStreaming({messages:[createUserMessage({content:'fixture'})],systemPrompt:asSystemPrompt([]),thinkingConfig:{type:'disabled'},tools:[],signal:controller.signal,options:{model:'claude-sonnet-4-5',querySource:'insights',agents:[],isNonInteractiveSession:true,hasAppendSystemPrompt:false,mcpTools:[],getToolPermissionContext:async()=>getEmptyToolPermissionContext(),fetchOverride:send}})) seen.push(item) } catch (error) { if (!controller.signal.aborted) throw error }
-    return { text: JSON.stringify(seen), calls, unplanned }
+    const seen: any[] = []
+    const executor = new StreamingToolExecutor([tool], async (_tool, input) => ({ behavior: 'allow', updatedInput: input }), ctx)
+    let caught: unknown
+    const consume = (async () => { try { for await (const item of queryModelWithStreaming({messages:[createUserMessage({content:'fixture'})],systemPrompt:asSystemPrompt([]),thinkingConfig:{type:'disabled'},tools:[],signal:controller.signal,options:{model:'claude-sonnet-4-5',querySource:'insights',agents:[],isNonInteractiveSession:true,hasAppendSystemPrompt:false,mcpTools:[],getToolPermissionContext:async()=>getEmptyToolPermissionContext(),fetchOverride:send}})) { seen.push(item); if (item.type === 'assistant') for (const block of item.message.content) if (block.type === 'tool_use') executor.addTool(block, item) } } catch (error) { caught = error } })()
+    if (kind === 'cancel-first' || kind === 'idle-then-cancel') {
+      await startedPromise
+      if (kind === 'idle-then-cancel') {
+        await Promise.race([upstreamAbortPromise, Bun.sleep(1000).then(() => { throw new Error('watchdog abort was not observed') })])
+      } else await Bun.sleep(40)
+      cancelledAfterStart = started && !streamClosed
+      controller.abort()
+    }
+    await consume
+    for await (const _ of executor.getRemainingResults()) {}
+    return { text: JSON.stringify(seen), seen, executions, calls, unplanned, started, cancelledAfterStart, upstreamAborted, streamClosed, caught }
   } finally { for (const timer of timers) clearTimeout(timer); controller.abort(); globalThis.fetch = previous }
 }
 if (childMode) test.each(([
@@ -57,9 +83,28 @@ if (childMode) test.each(([
 }, 10000)
 if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'cancel-first') test('user cancellation wins over watchdog timers', async () => {
   const result = await run('cancel-first')
-  expect(result.calls).toBe(1); expect(result.unplanned).toBe(0); expect(result.text).not.toMatch(/max duration|idle timeout|tool input generation exceeded/i)
+  expect(result.calls).toBe(1); expect(result.unplanned).toBe(0); expect(result.started).toBe(true); expect(result.cancelledAfterStart).toBe(true); expect(result.streamClosed).toBe(true)
+  expect(result.caught === undefined || result.caught instanceof APIUserAbortError).toBe(true)
+  expect(result.text).not.toMatch(/max duration|idle timeout|tool input generation exceeded/i)
 }, 10000)
-if (!childMode) test.each(['idle-first', 'max-first', 'input-first', 'cancel-first'] as const)('isolated watchdog scenario %s', async scenario => {
+if (childMode && process.env.FIRST_WATCHDOG_SCENARIO === 'idle-then-cancel') test('cancellation after idle keeps cancellation semantics', async () => {
+  const result = await run('idle-then-cancel')
+  expect(result.upstreamAborted).toBe(true)
+  expect(result.started).toBe(true); expect(result.cancelledAfterStart).toBe(true); expect(result.streamClosed).toBe(true)
+  expect(result.calls).toBe(1); expect(result.unplanned).toBe(0)
+  expect(result.caught === undefined || result.caught instanceof APIUserAbortError).toBe(true)
+  expect(result.text).not.toMatch(/max duration|idle timeout|tool input generation exceeded/i)
+}, 10000)
+if (childMode && ['server-activity', 'unfinished-tool'].includes(process.env.FIRST_WATCHDOG_SCENARIO ?? '')) test('observed side effect boundary prevents unsafe retry with budget', async () => {
+  const kind = process.env.FIRST_WATCHDOG_SCENARIO as 'server-activity' | 'unfinished-tool'
+  const result = await run(kind)
+  expect(result.started).toBe(true); expect(result.streamClosed).toBe(true); expect(result.calls).toBe(1); expect(result.unplanned).toBe(0)
+  expect(result.caught).toBeUndefined(); expect(result.executions).toBe(0)
+  if (kind === 'server-activity') expect(result.text).toContain('observed-server')
+  expect(result.seen.filter(item => item.type === 'assistant' && item.message.content.some((b: any) => b.type === 'tool_use'))).toHaveLength(0)
+  expect(result.text).toMatch(kind === 'unfinished-tool' ? /tool input generation exceeded/i : /idle timeout|stream stalled/i)
+}, 10000)
+if (!childMode) test.each(['idle-first', 'max-first', 'input-first', 'cancel-first', 'idle-then-cancel', 'server-activity', 'unfinished-tool'] as const)('isolated watchdog scenario %s', async scenario => {
   const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/watchdog-first-')
   const env = createSandboxedTestEnvironment(root, {FIRST_WATCHDOG_FIXTURE:'1',FIRST_WATCHDOG_SCENARIO:scenario,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_MAX_RETRIES:'0'})
   const child = Bun.spawn([process.execPath,'--no-env-file','test',fileURLToPath(import.meta.url)],{cwd:root,env,stdin:'ignore',stdout:'pipe',stderr:'pipe',windowsHide:true})
