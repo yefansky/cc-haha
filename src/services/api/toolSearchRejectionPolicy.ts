@@ -1,5 +1,21 @@
 import { APIError } from '@anthropic-ai/sdk'
 
+// Call only on the final messages passed to the SDK, after normalization and
+// cache insertion. Do not recursively inspect arbitrary tool input or text.
+export function getToolReferencePaths(messages: readonly unknown[]): string[] {
+  const paths: string[] = []
+  messages.forEach((message, i) => {
+    if (!message || typeof message !== 'object' || !('role' in message) || message.role !== 'user' || !('content' in message) || !Array.isArray(message.content)) return
+    message.content.forEach((block: unknown, j: number) => {
+      if (!block || typeof block !== 'object' || !('type' in block) || block.type !== 'tool_result' || !('content' in block) || !Array.isArray(block.content)) return
+      block.content.forEach((entry: unknown, k: number) => {
+        if (entry && typeof entry === 'object' && 'type' in entry && entry.type === 'tool_reference') paths.push(`messages.${i}.content.${j}.content.${k}.type`)
+      })
+    })
+  })
+  return paths
+}
+
 // Matching this narrow synthetic contract alone does not prove the proxy did
 // not execute a remote action. The caller must enforce the dispatch boundary.
 export function isExplicitToolReferenceRejection(input: {
