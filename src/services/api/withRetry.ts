@@ -1,3 +1,4 @@
+import { tryTakeRequestDispatch, RequestDispatchBudgetExhausted } from './requestDispatchBudget.js'
 import { takeCompactAttempt, CompactBudgetExhausted } from './compactAttemptBudget.js'
 import { feature } from 'bun:bundle'
 import type Anthropic from '@anthropic-ai/sdk'
@@ -132,6 +133,7 @@ export interface RetryContext {
 }
 
 interface RetryOptions {
+  requestDispatchBudget?: import('./requestDispatchBudget.js').RequestDispatchBudget
   compactAttemptBudget?: import('./compactAttemptBudget.js').CompactAttemptBudget
   maxRetries?: number
   model: string
@@ -326,6 +328,10 @@ export async function* withRetry<T>(
       throw new APIUserAbortError()
     }
 
+    if (options.requestDispatchBudget && options.requestDispatchBudget.remaining <= 0) {
+      throw new CannotRetryError(new RequestDispatchBudgetExhausted(lastError ?? options.requestDispatchBudget.lastError), retryContext)
+    }
+
     // Do not initialize clients or refresh credentials once the operation is spent.
     // The actual debit remains immediately before operation dispatch below.
     if (options.compactAttemptBudget && options.compactAttemptBudget.remaining <= 0) {
@@ -385,12 +391,16 @@ export async function* withRetry<T>(
         client = await getClient()
       }
 
-      if (options.compactAttemptBudget && options.signal?.aborted) throw new APIUserAbortError()
+      if ((options.compactAttemptBudget || options.requestDispatchBudget) && options.signal?.aborted) throw new APIUserAbortError()
+      // Both checks and debits are synchronous, before operation dispatch.
+      if (options.compactAttemptBudget && options.compactAttemptBudget.remaining <= 0) throw new CompactBudgetExhausted(lastError ?? options.compactAttemptBudget.lastError)
+      if (options.requestDispatchBudget && !tryTakeRequestDispatch({ budget: options.requestDispatchBudget, signal: options.signal })) throw new RequestDispatchBudgetExhausted(lastError ?? options.requestDispatchBudget.lastError)
       if (!takeCompactAttempt(options.compactAttemptBudget)) throw new CompactBudgetExhausted(lastError ?? options.compactAttemptBudget?.lastError)
       return await operation(client, attempt, retryContext)
     } catch (error) {
-      if (error instanceof CompactBudgetExhausted) throw new CannotRetryError(error, retryContext)
+      if (error instanceof CompactBudgetExhausted || error instanceof RequestDispatchBudgetExhausted) throw new CannotRetryError(error, retryContext)
       if (options.compactAttemptBudget) options.compactAttemptBudget.lastError = error
+      if (options.requestDispatchBudget) options.requestDispatchBudget.lastError = error
       lastError = error
       logForDebugging(
         `API error (attempt ${attempt}/${maxRetries + 1}): ${error instanceof APIError ? `${error.status} ${error.message}` : errorMessage(error)}`,
