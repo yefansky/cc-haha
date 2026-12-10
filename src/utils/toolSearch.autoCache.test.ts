@@ -198,3 +198,59 @@ test('an expired failing count cannot evict its successful replacement', async (
     expect(countTokens).toHaveBeenCalledTimes(2)
   } finally { finish?.(null); clock.mockRestore() }
 })
+
+test.each([
+  ['ANTHROPIC_FOUNDRY_BASE_URL', 'CLAUDE_CODE_USE_FOUNDRY'],
+  ['ANTHROPIC_FOUNDRY_RESOURCE', 'CLAUDE_CODE_USE_FOUNDRY'],
+  ['ANTHROPIC_BEDROCK_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK'],
+  ['ANTHROPIC_VERTEX_PROJECT_ID', 'CLAUDE_CODE_USE_VERTEX'],
+  ['AWS_PROFILE', 'CLAUDE_CODE_USE_BEDROCK'],
+  ['GCLOUD_PROJECT', 'CLAUDE_CODE_USE_VERTEX'],
+  ['GOOGLE_CLOUD_PROJECT', 'CLAUDE_CODE_USE_VERTEX'],
+])('auto search recounts after %s changes', async (name, providerFlag) => {
+  const previous = process.env[name]
+  const flags = ['CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']
+  const previousFlags = flags.map(flag => process.env[flag])
+  try {
+    for (const flag of flags) delete process.env[flag]
+    process.env[providerFlag] = '1'
+    const tools = makeTools(200, `routing-${name}`)
+    process.env[name] = 'fixture-route-one'
+    expect(await isToolSearchEnabled('model-a', tools, permissions, [])).toBe(true)
+    process.env[name] = 'fixture-route-two'
+    expect(await isToolSearchEnabled('model-a', tools, permissions, [])).toBe(true)
+    expect(countTokens).toHaveBeenCalledTimes(2)
+  } finally {
+    if (previous === undefined) delete process.env[name]; else process.env[name] = previous
+    flags.forEach((flag, index) => { const value = previousFlags[index]; if (value === undefined) delete process.env[flag]; else process.env[flag] = value })
+  }
+})
+
+
+test('a pending count is discarded when the Foundry endpoint changes', async () => {
+  const before = process.env.ANTHROPIC_FOUNDRY_BASE_URL
+  const flags = ['CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']
+  const previousFlags = flags.map(flag => process.env[flag])
+  let finish!: (value: number | null) => void
+  try {
+    for (const flag of flags) delete process.env[flag]
+    process.env.CLAUDE_CODE_USE_FOUNDRY = '1'
+    const tools = makeTools(200, 'foundry-inflight')
+    process.env.ANTHROPIC_FOUNDRY_BASE_URL = 'https://first.fixture.invalid'
+    countTokens.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = isToolSearchEnabled('model-a', tools, permissions, [])
+    for (let i = 0; !finish && i < 50; i++) await Bun.sleep(5)
+    expect(finish).toBeDefined()
+    process.env.ANTHROPIC_FOUNDRY_BASE_URL = 'https://second.fixture.invalid'
+    finish(200)
+    expect(await pending).toBe(false)
+    expect(await isToolSearchEnabled('model-a', tools, permissions, [])).toBe(true)
+    process.env.ANTHROPIC_FOUNDRY_BASE_URL = 'https://first.fixture.invalid'
+    expect(await isToolSearchEnabled('model-a', tools, permissions, [])).toBe(true)
+    expect(countTokens).toHaveBeenCalledTimes(3)
+  } finally {
+    finish?.(null)
+    if (before === undefined) delete process.env.ANTHROPIC_FOUNDRY_BASE_URL; else process.env.ANTHROPIC_FOUNDRY_BASE_URL = before
+    flags.forEach((flag, index) => { const value = previousFlags[index]; if (value === undefined) delete process.env[flag]; else process.env[flag] = value })
+  }
+})
