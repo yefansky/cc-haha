@@ -84,6 +84,50 @@ test('rejects a hard-linked source backup without creating a destination', async
   }
 }, 30000)
 
+test('reports a snapshot-recording failure after copying the backup', async () => {
+  const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/resume-copy-')
+  const previousConfig = process.env.CLAUDE_CONFIG_DIR, previousInteractive = getIsInteractive(), originalSession = getSessionId()
+  const source = randomUUID(), destination = randomUUID(), backup = 'fixture@v1'
+  try {
+    process.env.CLAUDE_CONFIG_DIR = root
+    setIsInteractive(true); switchSession(destination as typeof originalSession)
+    const sourceDir = join(root, 'file-history', source), destDir = join(root, 'file-history', destination)
+    await mkdir(sourceDir, { recursive: true }); await mkdir(destDir, { recursive: true })
+    await writeFile(join(sourceDir, backup), 'source contents')
+    const snapshot = { messageId: randomUUID(), timestamp: new Date(), trackedFileBackups: { 'fixture.txt': { backupFileName: backup, version: 1, backupTime: new Date() } } }
+    const log = { messages: [{ sessionId: source }], fileHistorySnapshots: [snapshot] } as unknown as LogOption
+    let attempted = 0
+    const result = await copyFileHistoryForResume(log, { recordSnapshot: async () => { attempted++; throw new Error('synthetic recording failure') } })
+    expect(attempted).toBe(1)
+    expect(result.failedSnapshots).toBe(1)
+    expect(await readFile(join(sourceDir, backup), 'utf8')).toBe('source contents')
+    expect(await readFile(join(destDir, backup), 'utf8')).toBe('source contents')
+  } finally {
+    switchSession(originalSession); setIsInteractive(previousInteractive)
+    if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig
+    console.log(`Synthetic resume-copy fixture retained: ${root}`)
+  }
+}, 30000)
+
+test('reports an invalid snapshot instead of treating a rejected task as successful', async () => {
+  const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/resume-copy-')
+  const previousConfig = process.env.CLAUDE_CONFIG_DIR, previousInteractive = getIsInteractive(), originalSession = getSessionId()
+  const source = randomUUID(), destination = randomUUID()
+  try {
+    process.env.CLAUDE_CONFIG_DIR = root
+    setIsInteractive(true); switchSession(destination as typeof originalSession)
+    const log = { messages: [{ sessionId: source }], fileHistorySnapshots: [{ messageId: randomUUID(), trackedFileBackups: null }] } as unknown as LogOption
+    let attempted = 0
+    const result = await copyFileHistoryForResume(log, { recordSnapshot: async () => { attempted++ } })
+    expect(result.failedSnapshots).toBe(1)
+    expect(attempted).toBe(0)
+  } finally {
+    switchSession(originalSession); setIsInteractive(previousInteractive)
+    if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig
+    console.log(`Synthetic resume-copy fixture retained: ${root}`)
+  }
+}, 30000)
+
 test('does not publish a partial backup after a copy write fails', async () => {
   const root = await mkdtemp('G:/tmp/cc-haha-tracking-tests/resume-copy-')
   const previousConfig = process.env.CLAUDE_CONFIG_DIR, previousInteractive = getIsInteractive(), originalSession = getSessionId()

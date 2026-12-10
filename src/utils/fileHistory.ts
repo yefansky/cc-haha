@@ -1464,7 +1464,10 @@ export function fileHistoryRestoreStateFromLog(
 /**
  * Copy file history snapshots for a given log option.
  */
-export async function copyFileHistoryForResume(log: LogOption): Promise<{ failedSnapshots: number }> {
+export async function copyFileHistoryForResume(
+  log: LogOption,
+  options?: { recordSnapshot?: typeof recordFileHistorySnapshot },
+): Promise<{ failedSnapshots: number }> {
   if (!fileHistoryEnabled()) {
     return { failedSnapshots: 0 }
   }
@@ -1506,7 +1509,7 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<{ failed
     // Shared names must share the in-flight copy, not observe an incomplete file.
     let failedSnapshots = 0
     const copies = new Map<string, Promise<void>>()
-    await Promise.allSettled(
+    const snapshotResults = await Promise.allSettled(
       fileHistorySnapshots.map(async snapshot => {
         const backupEntries = Object.values(snapshot.trackedFileBackups).filter(
           (backup): backup is typeof backup & { backupFileName: string } =>
@@ -1553,11 +1556,12 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<{ failed
 
         // Record the snapshot only if we have successfully migrated the backup files
         if (!copyFailed) {
-          await recordFileHistorySnapshot(
+          await (options?.recordSnapshot ?? recordFileHistorySnapshot)(
             snapshot.messageId,
             snapshot,
             false, // isSnapshotUpdate
           ).catch(_ => {
+            failedSnapshots++
             logError(
               new Error(`FileHistory: Failed to record copy backup snapshot`),
             )
@@ -1567,6 +1571,8 @@ export async function copyFileHistoryForResume(log: LogOption): Promise<{ failed
         }
       }),
     )
+
+    failedSnapshots += snapshotResults.filter(result => result.status === 'rejected').length
 
     if (failedSnapshots > 0) {
       logEvent('tengu_file_history_resume_copy_failed', {
