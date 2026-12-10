@@ -27,4 +27,3 @@ describe('isFirstTokenStreamEvent', () => {
     expect(isFirstTokenStreamEvent({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'Hi' } })).toBe(true)
   })
 })
-

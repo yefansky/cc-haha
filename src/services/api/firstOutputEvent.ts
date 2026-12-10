@@ -60,4 +60,3 @@ export function isFirstTokenStreamEvent(event: unknown): boolean {
 
   return false
 }
-
