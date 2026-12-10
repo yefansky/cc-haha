@@ -167,3 +167,25 @@ test('revoking a pending HTTP connection cannot invalidate a later re-enabled co
     expect(reads).toBe(1)
   } finally { release(); await clearServerCache(name, config); server.stop(true) }
 }, 15000)
+
+test('revoking one configuration leaves a same-name connection in another scope usable', async () => {
+  const makeServer = () => Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    if (req.method !== 'POST') return new Response(null, { status: 405 })
+    const message = await req.json() as any
+    if (!message.id && message.method?.startsWith('notifications/')) return new Response(null, { status: 202 })
+    const headers = { 'content-type': 'application/json', 'mcp-session-id': 'scope-session' }
+    if (message.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: { resources: {} }, serverInfo: { name: 'fixture', version: '1' } } }, { headers })
+    if (message.method === 'resources/read') return Response.json({ jsonrpc: '2.0', id: message.id, result: { contents: [{ uri: 'test://item', text: 'ok' }] } }, { headers })
+    return Response.json({ jsonrpc: '2.0', id: message.id, result: {} }, { headers })
+  } })
+  const a = makeServer(); const b = makeServer(); const name = 'same-name-scopes'
+  const firstConfig = { type: 'http' as const, url: `http://127.0.0.1:${a.port}/mcp`, scope: 'local' as const }
+  const secondConfig = { type: 'http' as const, url: `http://127.0.0.1:${b.port}/mcp`, scope: 'project' as const }
+  try {
+    const first = await connectToServer(name, firstConfig)
+    const second = await connectToServer(name, secondConfig)
+    await revokeServerCache(name, firstConfig)
+    await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [first] } } as any, (() => {}) as any, {} as any)).rejects.toThrow('retired')
+    await expect(ReadMcpResourceTool.call({ server: name, uri: 'test://item' }, { options: { mcpClients: [second] } } as any, (() => {}) as any, {} as any)).resolves.toMatchObject({ data: { contents: [{ text: 'ok' }] } })
+  } finally { await clearServerCache(name, firstConfig); await clearServerCache(name, secondConfig); a.stop(true); b.stop(true) }
+}, 15000)
