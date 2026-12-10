@@ -49,10 +49,13 @@ test('production CLI emits an isolated Anthropic first request to mock loopback'
     const mcp = tools.filter((t: any) => String(t.name).startsWith('mcp__'))
     const occurrences = (s: string) => s.split(FILE_CHANGE_TRACKING_INSTRUCTION).length - 1
     const toolCopies = Object.fromEntries(builtin.map((tool: any) => [tool.name, occurrences(tool.description ?? '')]).filter(([, n]) => n))
+    const largestBuiltinSchemas = builtin.map((tool: any) => ({ name: String(tool.name), bytes: Buffer.byteLength(JSON.stringify(tool)) }))
+      .sort((a: { bytes: number }, b: { bytes: number }) => b.bytes - a.bytes)
+      .slice(0, 12)
     console.log(JSON.stringify({ scope: 'isolated CLI; Anthropic mock loopback; no external MCP configured', computerUse: process.env.OFFLINE_FIXTURE_COMPUTER_USE === '1' ? 'default enabled' : 'explicitly disabled', wireBytes,
       systemFragmentBytes: Buffer.byteLength(sys), builtinSchemaFragmentBytes: Buffer.byteLength(JSON.stringify(builtin)),
       mcpSchemaFragmentBytes: Buffer.byteLength(JSON.stringify(mcp)), skills: 'no skill configured; skill-specific bytes not separable from general messages/system',
-      builtinToolNames: builtin.map((t: any) => t.name), mcpToolNames: mcp.map((t: any) => t.name), systemTrackingCopies: occurrences(systemText), toolTrackingCopies: toolCopies,
+      builtinToolNames: builtin.map((t: any) => t.name), largestBuiltinSchemas, mcpToolNames: mcp.map((t: any) => t.name), systemTrackingCopies: occurrences(systemText), toolTrackingCopies: toolCopies,
       warning: 'bytes, not model tokens or the user current session; JSON fragments and wire include different framing.' }))
     expect(body.messages).toBeArray(); expect(builtin.length).toBeGreaterThan(0); expect(exit).toBe(0)
     expect(occurrences(systemText)).toBe(1); expect(toolCopies).toMatchObject(process.env.DEDUP_SAMPLE === '1' ? { Bash: 1 } : { Bash: 1, PowerShell: 1 }); if (process.env.DEDUP_SAMPLE === '1') expect(toolCopies).not.toHaveProperty('PowerShell')
