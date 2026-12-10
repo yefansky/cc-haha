@@ -87,13 +87,16 @@ async function countTokensWithFallback(
   messages: Anthropic.Beta.Messages.BetaMessageParam[],
   tools: Anthropic.Beta.Messages.BetaToolUnion[],
   estimateOnly = false,
+  modelOverride?: string,
 ): Promise<number | null> {
   if (estimateOnly) {
     return roughTokenCountEstimationForAPIRequest(messages, tools)
   }
 
   try {
-    const result = await countMessagesTokensWithAPI(messages, tools)
+    const result = modelOverride === undefined
+      ? await countMessagesTokensWithAPI(messages, tools)
+      : await countMessagesTokensWithAPI(messages, tools, modelOverride)
     if (result !== null) {
       return result
     }
@@ -276,8 +279,9 @@ export async function countToolDefinitionTokens(
 export async function countToolSchemasTokens(
   toolSchemas: Anthropic.Beta.Messages.BetaToolUnion[],
   estimateOnly = false,
+  modelOverride?: string,
 ): Promise<number | null> {
-  return countTokensWithFallback([], toolSchemas, estimateOnly)
+  return countTokensWithFallback([], toolSchemas, estimateOnly, modelOverride)
 }
 
 /** Extract a human-readable name from a system prompt section's content */

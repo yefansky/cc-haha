@@ -128,15 +128,16 @@ const TOOL_COUNT_CACHE_LIMIT = 32
 const TOOL_COUNT_CACHE_TTL_MS = 60_000
 
 function getToolCountContext(model: string) {
-  const countingModel = getMainLoopModel()
+  const mainLoopModel = getMainLoopModel()
   const fallbackModel = getSmallFastModel()
   return {
-    model, countingModel, provider: getAPIProvider(),
+    model, mainLoopModel, provider: getAPIProvider(),
     endpoint: process.env.ANTHROPIC_BASE_URL ?? '',
     fallbackModel, sonnetFallbackModel: getDefaultSonnetModel(),
-    betas: getModelBetas(countingModel),
+    betas: getModelBetas(model),
     awsRegion: process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? '',
-    vertexRegion: getVertexRegionForModel(fallbackModel) ?? '',
+    vertexRegion: getVertexRegionForModel(model) ?? '',
+    vertexFallbackRegion: getVertexRegionForModel(fallbackModel) ?? '',
   }
 }
 
@@ -168,7 +169,7 @@ async function getDeferredToolTokenCount(
       return await cached.value
     }
     if (cached) toolCountCache.delete(key)
-    const value = countToolSchemasTokens(schemas).then(total => {
+    const value = countToolSchemasTokens(schemas, false, model).then(total => {
       if (jsonStringify(getToolCountContext(model)) !== contextSnapshot) return null
       return total === null || !Number.isFinite(total) || total <= 0 ? null : Math.max(0, total - TOOL_TOKEN_COUNT_OVERHEAD)
     }).catch(() => null)
