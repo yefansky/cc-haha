@@ -227,6 +227,7 @@ import {
 } from "../../utils/sessionActivity.js";
 import { shouldRetryInterruptedStream, shouldTriggerNonStreamingFallbackForEmptyStream } from "./streamFallback.js";
 import { StreamAssistantCommitBuffer } from "./streamAssistantCommitBuffer.js";
+import { isFirstTokenStreamEvent } from "./firstOutputEvent.js";
 import { StreamToolInputDurationGuard } from "./streamToolInputDurationGuard.js";
 import { commitOutputLimitResponse, createOutputLimitErrorMessage } from "./streamResponseBoundary.js";
 import {
@@ -1678,6 +1679,7 @@ async function* queryModel(
 
   const startIncludingRetries = Date.now();
   let start = Date.now();
+  let requestSentPerfAt = performance.now();
   let attemptNumber = 0;
   const attemptStartTimes: number[] = [];
   let stream: Stream<BetaRawMessageStreamEvent> | undefined = undefined;
@@ -1951,7 +1953,7 @@ async function* queryModel(
 
   const newMessages: AssistantMessage[] = [];
   const assistantCommitBuffer = new StreamAssistantCommitBuffer<AssistantMessage>({ deferToolUseCommit: true });
-  let ttftMs = 0;
+  let ttftMs: number | undefined;
   let partialMessage: BetaMessage | undefined = undefined;
   const contentBlocks: (BetaContentBlock | ConnectorTextBlock)[] = [];
   let usage: NonNullableUsage = EMPTY_USAGE;
@@ -1995,6 +1997,7 @@ async function* queryModel(
         // awaits until response headers arrive, so this MUST be before the await
         // or the "Network TTFB" phase measurement is wrong.
         queryCheckpoint("query_api_request_sent");
+        requestSentPerfAt = performance.now();
         if (!options.agentId) {
           headlessProfilerCheckpoint("api_request_sent");
         }
@@ -2051,7 +2054,7 @@ async function* queryModel(
 
     // reset state
     newMessages.length = 0;
-    ttftMs = 0;
+    ttftMs = undefined;
     partialMessage = undefined;
     contentBlocks.length = 0;
     usage = EMPTY_USAGE;
@@ -2259,6 +2262,8 @@ async function* queryModel(
         const receivedFirstContentDelta = streamWatchdogState.recordEvent(part);
         resetStreamIdleTimer();
         const now = Date.now();
+        const isFirstToken = ttftMs === undefined && isFirstTokenStreamEvent(part);
+        if (isFirstToken) ttftMs = Math.round(Math.max(0, performance.now() - requestSentPerfAt));
 
         // Detect and log streaming stalls (only after first event to avoid counting TTFB)
         if (lastEventTime !== null) {
@@ -2310,7 +2315,6 @@ async function* queryModel(
         switch (part.type) {
           case "message_start": {
             partialMessage = part.message;
-            ttftMs = Date.now() - start;
             usage = updateUsage(usage, part.message?.usage);
             // Capture research from message_start if available (internal only).
             // Always overwrite with the latest value.
@@ -2643,7 +2647,7 @@ async function* queryModel(
         yield {
           type: "stream_event",
           event: part,
-          ...(part.type === "message_start" ? { ttftMs } : undefined),
+          ...(isFirstToken && ttftMs !== undefined ? { ttftMs } : undefined),
         };
       }
       // Clear the idle timeout watchdog now that the stream loop has exited
@@ -3027,6 +3031,7 @@ async function* queryModel(
         { level: "error" },
       );
       didFallBackToNonStreaming = true;
+      ttftMs = undefined;
       if (options.onStreamingFallback) {
         options.onStreamingFallback();
       }
@@ -3167,6 +3172,7 @@ async function* queryModel(
         { level: "warn" },
       );
       didFallBackToNonStreaming = true;
+      ttftMs = undefined;
       if (options.onStreamingFallback) {
         options.onStreamingFallback();
       }
@@ -3413,7 +3419,7 @@ async function* queryModel(
       messageTokens: logMessageTokens,
       requestId: streamRequestId ?? null,
       stopReason,
-      ttftMs,
+      ttftMs: ttftMs ?? null,
       didFallBackToNonStreaming,
       querySource: options.querySource,
       headers: responseHeaders,

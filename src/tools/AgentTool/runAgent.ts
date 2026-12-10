@@ -840,11 +840,10 @@ export async function* runAgent({
     for await (const message of messages) {
       onQueryProgress?.()
       streamProgress?.observe(message)
-      // Forward subagent API request starts to parent's metrics display
+      // Forward the first generated output timing to the parent's metrics display
       // so TTFT/OTPS update during subagent execution.
       if (
         message.type === 'stream_event' &&
-        message.event.type === 'message_start' &&
         message.ttftMs != null
       ) {
         toolUseContext.pushApiMetricsEntry?.(message.ttftMs)
