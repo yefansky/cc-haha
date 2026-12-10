@@ -167,6 +167,7 @@ export type ExecOptions = {
     totalBytes: number,
     isIncomplete: boolean,
   ) => void
+  onSpawnCwd?: (cwd: string) => void
   preventCwdChanges?: boolean
   shouldUseSandbox?: boolean
   shouldAutoBackground?: boolean
@@ -191,6 +192,7 @@ export async function exec(
     shouldUseSandbox,
     shouldAutoBackground,
     onStdout,
+    onSpawnCwd,
   } = options ?? {}
   const commandTimeout = timeout || DEFAULT_TIMEOUT
 
@@ -336,6 +338,7 @@ export async function exec(
       windowsHide: true,
     })
 
+    onSpawnCwd?.(cwd)
     const shellCommand = wrapSpawn(
       childProcess,
       abortSignal,

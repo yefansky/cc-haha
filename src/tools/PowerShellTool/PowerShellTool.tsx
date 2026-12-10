@@ -465,6 +465,7 @@ export const PowerShellTool = buildTool({
     try {
       const commandGenerator = runPowerShellCommand({
         input,
+        onSpawnCwd: (cwd: string) => { if (changeScan) changeScan.executionCwd = cwd; },
         abortController,
         // Use the always-shared task channel so async agents' background
         // shell tasks are actually registered (and killable on agent exit).
@@ -680,6 +681,7 @@ export const PowerShellTool = buildTool({
 } satisfies ToolDef<InputSchema, Out>);
 async function* runPowerShellCommand({
   input,
+  onSpawnCwd,
   abortController,
   setAppState,
   setToolJSX,
@@ -689,6 +691,7 @@ async function* runPowerShellCommand({
   agentId
 }: {
   input: PowerShellToolInput;
+  onSpawnCwd?: (cwd: string) => void;
   abortController: AbortController;
   setAppState: (f: (prev: AppState) => AppState) => void;
   setToolJSX?: SetToolJSXFn;
@@ -755,6 +758,7 @@ async function* runPowerShellCommand({
   try {
     shellCommand = await exec(command, abortController.signal, 'powershell', {
       timeout: timeoutMs,
+      onSpawnCwd,
       onProgress(lastLines, allLines, totalLines, totalBytes, isIncomplete) {
         lastProgressOutput = lastLines;
         fullOutput = allLines;

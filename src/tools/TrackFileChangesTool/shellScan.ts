@@ -9,8 +9,9 @@ export type ShellChangeScan = {
   before: Map<string, Fingerprint | null>
   startedAt: string
   finishedAt?: string
+  executionCwd?: string
   backgroundCandidates?: Map<string, { operationId: string; sessionId: string; agentId: string; backupFileName: string; beforeSha256: string }>
-  backgroundOperations?: Array<{ version: 1; kind: 'shell_file'; status: 'captured'; operationId: string; sessionId: string; agentId: string; filePath: string; userMessageId: string; backupFileName: string; beforeSha256: string; afterSha256: string }>
+  backgroundOperations?: Array<{ version: 1; kind: 'shell_file'; status: 'captured'; operationId: string; sessionId: string; agentId: string; filePath: string; userMessageId: string; executionCwd?: string; backupFileName: string; beforeSha256: string; afterSha256: string }>
 }
 
 // Internal handoff avoids a second traversal/hash pass when the shell has just
@@ -74,7 +75,7 @@ export async function finishShellChangeScan(scan: ShellChangeScan | undefined, b
               const userMessageId = context.getCurrentUserMessageId?.()
               const snapshotId = context.getAppState().fileHistory.snapshots.at(-1)?.messageId
               if (candidate.beforeSha256 === before.digest && candidate.sessionId === getSessionId() && userMessageId && userMessageId === snapshotId) {
-                ;(scan.backgroundOperations ??= []).push({ version: 1, kind: 'shell_file', status: 'captured', ...candidate, filePath: path, userMessageId, afterSha256: after.digest })
+                ;(scan.backgroundOperations ??= []).push({ version: 1, kind: 'shell_file', status: 'captured', ...candidate, filePath: path, userMessageId, executionCwd: scan.executionCwd, afterSha256: after.digest })
               }
             } catch { /* Reporting remains available without operation evidence. */ }
           }

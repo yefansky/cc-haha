@@ -1471,7 +1471,7 @@ async function buildRestorePlan(
 type BackgroundEditEvidence = {
   version: 1; kind: 'file_edit' | 'file_write' | 'shell_file'; status: 'captured'; operationId: string;
   sessionId: string; agentId: string; filePath: string; userMessageId: string;
-  beforeExists?: boolean; backupFileName: string | null; beforeSha256: string | null; afterSha256: string;
+  executionCwd?: string; beforeExists?: boolean; backupFileName: string | null; beforeSha256: string | null; afterSha256: string;
 }
 
 type ValidatedBackgroundEdit = { evidence: BackgroundEditEvidence; parentToolUseId: string }
@@ -1490,7 +1490,7 @@ async function collectBackgroundEditEvidence(sessionId: string): Promise<Validat
       if (block?.type === 'tool_use' && (block.name === 'Bash' || block.name === 'PowerShell') && typeof block.id === 'string') {
         const { shellFileChangesSchema } = await import('../../tools/TrackFileChangesTool/trackingSchema.js')
         const parsed = shellFileChangesSchema.safeParse(block.input?.file_changes)
-        if (parsed.success && !('read_only' in parsed.data) && !parsed.data.manifest_path && !parsed.data.patterns?.length && parsed.data.file_paths?.length && parsed.data.file_paths.every(isAbsolute)) {
+        if (parsed.success && !('read_only' in parsed.data) && !parsed.data.manifest_path && !parsed.data.patterns?.length && parsed.data.file_paths?.length) {
           calls.set(block.id, { paths: parsed.data.file_paths, parent: message.parentToolUseId, name: block.name })
         }
       }
@@ -1508,7 +1508,11 @@ async function collectBackgroundEditEvidence(sessionId: string): Promise<Validat
     for (const value of values) {
       if (!call || call.parent !== message.parentToolUseId || !value || typeof value.operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(value.operationId)) continue
       if (value.version !== 1 || value.kind !== (call.name === 'Edit' ? 'file_edit' : call.name === 'Write' ? 'file_write' : 'shell_file') || value.status !== 'captured' || value.sessionId !== sessionId ||
-          typeof value.filePath !== 'string' || !isAbsolute(value.filePath) || !call.paths.some(path => isAbsolute(path) && toFileIdentityPath(resolve(path)) === toFileIdentityPath(value.filePath)) ||
+          typeof value.filePath !== 'string' || !isAbsolute(value.filePath) || !call.paths.some(path => {
+          if (isAbsolute(path)) return toFileIdentityPath(resolve(path)) === toFileIdentityPath(value.filePath)
+          if (!shell || typeof value.executionCwd !== 'string' || !isAbsolute(value.executionCwd) || path.startsWith('~')) return false
+          return toFileIdentityPath(resolve(value.executionCwd, path.trim()).normalize('NFC')) === toFileIdentityPath(value.filePath)
+        }) ||
           typeof value.userMessageId !== 'string' || !userMessageIds.has(value.userMessageId) ||
           typeof value.agentId !== 'string' || !/^[0-9a-f]{64}$/i.test(value.afterSha256)) continue
       if (value.beforeExists === false) {

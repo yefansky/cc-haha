@@ -657,6 +657,7 @@ export const BashTool = buildTool({
       // Use the new async generator version of runShellCommand
       const commandGenerator = runShellCommand({
         input,
+        onSpawnCwd: (cwd: string) => { if (changeScan) changeScan.executionCwd = cwd; },
         abortController,
         // Use the always-shared task channel so async agents' background
         // bash tasks are actually registered (and killable on agent exit).
@@ -843,6 +844,7 @@ export const BashTool = buildTool({
 } satisfies ToolDef<InputSchema, Out, BashProgress>);
 async function* runShellCommand({
   input,
+  onSpawnCwd,
   abortController,
   setAppState,
   setToolJSX,
@@ -852,6 +854,7 @@ async function* runShellCommand({
   agentId
 }: {
   input: BashToolInput;
+  onSpawnCwd?: (cwd: string) => void;
   abortController: AbortController;
   setAppState: (f: (prev: AppState) => AppState) => void;
   setToolJSX?: SetToolJSXFn;
@@ -905,6 +908,7 @@ async function* runShellCommand({
   const shouldAutoBackground = !isBackgroundTasksDisabled && isAutobackgroundingAllowed(command);
   const shellCommand = await exec(command, abortController.signal, 'bash', {
     timeout: timeoutMs,
+    onSpawnCwd,
     onProgress(lastLines, allLines, totalLines, totalBytes, isIncomplete) {
       lastProgressOutput = lastLines;
       fullOutput = allLines;

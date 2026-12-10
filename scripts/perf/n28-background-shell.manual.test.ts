@@ -54,7 +54,7 @@ test('background GBK Shell runs after an actual second user turn', async () => {
     else if (isChild && requests.length === 2) {
       childEditWaiting.release(); await releaseEdit.promise
       editResponseReleasedAfterSecond = secondRequestSeen
-      block = {type:'tool_use',id:'n28-edit',name:'Bash',input:{command,file_changes:{file_paths:[targetArg]}}}
+      block = {type:'tool_use',id:'n28-edit',name:'Bash',input:{command,file_changes:{file_paths:['gbk.txt']}}}
     } else if (isChild) { childFinished.release(); block={type:'text',text:'N28 child finished.'} }
     else if (body.messages.some((message: any) => message.role === 'user' && messageText(message).includes(secondPrompt))) {
       secondRequestSeen = true; secondTurnRequested.release()
@@ -113,6 +113,7 @@ test('background GBK Shell runs after an actual second user turn', async () => {
     expect(evidence.userMessageId).toBe(second!.id)
     expect(evidence.userMessageId).not.toBe(first!.id)
     expect(evidence.sessionId).toBe(sessionId)
+    expect(evidence.executionCwd.replaceAll('\\','/').toLowerCase()).toBe(workspace.replaceAll('\\','/').toLowerCase())
     expect(evidence.beforeSha256).toBe(createHash('sha256').update(original).digest('hex'))
     expect(evidence.afterSha256).toBe(createHash('sha256').update(changed).digest('hex'))
     expect(await readFile(join(home,'.claude','file-history',sessionId,evidence.backupFileName))).toEqual(original)
