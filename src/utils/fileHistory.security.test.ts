@@ -354,11 +354,33 @@ describe('file history rewind link safety', () => {
       }
       await writeFile(trackedPath, 'modified content')
 
-      await fileHistoryRewind(updateState, targetMessageId)
+      const result = await fileHistoryRewind(updateState, targetMessageId)
 
+      expect(result.failedFiles).toEqual([trackedPath])
       expect(await readFile(trackedPath, 'utf8')).toBe('modified content')
     },
   )
+
+  test('reports a partial rewind when one backup is missing, including when its target is also absent', async () => {
+    const targetMessageId = randomUUID() as UUID
+    const restoredPath = join(getOriginalCwd(), 'restored.txt')
+    const missingPath = join(getOriginalCwd(), 'missing.txt')
+    await writeFile(restoredPath, 'first before')
+    await writeFile(missingPath, 'second before')
+    const { getState, updateState } = createHistoryState(targetMessageId)
+    await fileHistoryTrackEdit(updateState, restoredPath, targetMessageId)
+    await fileHistoryTrackEdit(updateState, missingPath, targetMessageId)
+    const backupName = getState().snapshots[0]!.trackedFileBackups['missing.txt']!.backupFileName
+    if (!backupName) throw new Error('expected fixture backup')
+    await unlink(join(process.env.CLAUDE_CONFIG_DIR!, 'file-history', getSessionId(), backupName))
+    await unlink(missingPath)
+    await writeFile(restoredPath, 'first after')
+    const result = await fileHistoryRewind(updateState, targetMessageId)
+    expect(result.filesChanged).toEqual([restoredPath])
+    expect(result.failedFiles).toEqual([missingPath])
+    expect(await readFile(restoredPath, 'utf8')).toBe('first before')
+    expect(await Bun.file(missingPath).exists()).toBe(false)
+  })
 
   test('preserves explicitly tracked absolute paths outside the project', async () => {
     const targetMessageId = randomUUID() as UUID

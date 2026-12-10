@@ -107,9 +107,27 @@ test('diagnose GBK child file tools and checkpoint evidence', async () => {
       if (process.env.CLI_REWIND_SAMPLE === '1') {
         if (!checkpointSample || process.env.EXPECT_CHILD_RESTORE !== '1') throw new Error('CLI rewind sample requires a restorable child checkpoint')
         const changedBytes = await readFile(target)
+        const missingSample = process.env.CLI_MISSING_SAMPLE === '1'
+        if (missingSample) {
+          const matches = Array.from(new Bun.Glob(`**/${sessionId}.jsonl`).scanSync({ cwd: join(home, '.claude', 'projects'), absolute: true }))
+          expect(matches).toHaveLength(1)
+          const entries = (await readFile(matches[0]!, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+          const update = entries.find(entry => entry.type === 'file-history-snapshot' && entry.isSnapshotUpdate)
+          expect(update).toBeDefined()
+          for (const backup of Object.values(update.snapshot.trackedFileBackups) as any[]) backup.backupFileName = 'nonexistent-fixture@v1'
+          await writeFile(matches[0]!, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n')
+        }
         const resumed = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload=' + resolve('scripts/perf/offline-network-guard.js'), '--preload=' + resolve('preload.ts'), resolve('src/entrypoints/cli.tsx'), '--no-computer-use', '-p', '--resume', sessionId, '--rewind-files', prompt!.id], { cwd: workspace, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', windowsHide: true })
         const timer = setTimeout(() => resumed.kill(), 45_000)
         const [resumeOut, resumeErr, resumeExit] = await Promise.all([new Response(resumed.stdout).text(), new Response(resumed.stderr).text(), resumed.exited]); clearTimeout(timer)
+        if (missingSample) {
+          expect(resumeExit).not.toBe(0)
+          expect(resumeErr).toContain('Failed to rewind')
+          expect(resumeOut).not.toContain('Files rewound to state at message')
+          expect(await readFile(target)).toEqual(changedBytes)
+          expect(await readFile(neighbor, 'utf8')).toBe('unchanged fixture')
+          return
+        }
         if (resumeExit !== 0) throw new Error(`CLI resume/rewind exit=${resumeExit}: ${resumeErr.slice(0, 300)}`)
         expect(resumeOut).toContain('Files rewound to state at message')
         expect(await readFile(target)).toEqual(Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]))
