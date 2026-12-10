@@ -925,7 +925,9 @@ export async function performMCPOAuthFlow(
   // Clear any existing stored credentials to ensure fresh client registration.
   // Note: this deletes the entire entry (including discoveryState/stepUpScope),
   // but we already read the cached values above.
-  clearServerTokensFromLocalStorage(serverName, serverConfig)
+  if (!clearServerTokensFromLocalStorage(serverName, serverConfig)) {
+    throw new Error('Failed to clear MCP credentials from storage')
+  }
 
   // Use cached step-up scope and resource metadata URL if available.
   // The transport-attached auth provider caches these when it receives a

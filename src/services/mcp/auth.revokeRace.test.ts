@@ -20,7 +20,7 @@ mock.module('@modelcontextprotocol/sdk/client/auth.js', () => ({
   discoverOAuthServerInfo: () => new Promise(resolve => { finishDiscovery = () => resolve({}) }),
 }))
 
-const { getServerKey, revokeServerTokens } = await import('./auth.js')
+const { getServerKey, revokeServerTokens, performMCPOAuthFlow } = await import('./auth.js')
 const config = { type: 'http' as const, url: 'https://fixture.invalid/' }
 const key = getServerKey('fixture', config)
 
@@ -92,4 +92,21 @@ test('failure to restore step-up state is reported after token removal', async (
   finishDiscovery!()
   expect(await revocation).toBe('failed')
   expect(data.mcpOAuth[key]).toBeUndefined()
+})
+
+test('authentication stops if existing credentials cannot be removed', async () => {
+  data = { mcpOAuth: { [key]: { serverName: 'fixture', serverUrl: config.url, accessToken: 'old-fixture-token', expiresAt: 1 } } }
+  failWrite = true
+  const controller = new AbortController()
+  const flow = performMCPOAuthFlow('fixture', config, () => {}, controller.signal, { skipBrowserOpen: true })
+  try {
+    const result = await Promise.race([flow.then(() => 'resolved', error => error.message), Bun.sleep(250).then(() => 'pending')])
+    expect(result).toBe('Failed to clear MCP credentials from storage')
+    expect(finishDiscovery).toBeUndefined()
+    expect(data.mcpOAuth[key]?.accessToken).toBe('old-fixture-token')
+  } finally {
+    controller.abort()
+    finishDiscovery?.()
+    void flow.catch(() => {})
+  }
 })
