@@ -613,6 +613,8 @@ export function normalizeToolInput<T extends Tool>(
         ...(timeout !== undefined && { timeout }),
         ...(description !== undefined && { description }),
         ...(run_in_background !== undefined && { run_in_background }),
+        ...(parsed.file_changes !== undefined && { file_changes: parsed.file_changes }),
+        ...(parsed.file_changes_manifest !== undefined && { file_changes_manifest: parsed.file_changes_manifest }),
         ...('dangerouslyDisableSandbox' in parsed &&
           parsed.dangerouslyDisableSandbox !== undefined && {
             dangerouslyDisableSandbox: parsed.dangerouslyDisableSandbox,
