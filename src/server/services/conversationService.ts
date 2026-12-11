@@ -69,6 +69,8 @@ import {
   maybeResizeAndDownsampleImageBuffer,
 } from '../../utils/imageResizer.js'
 import { providerIntegrations } from '../providerIntegrations/index.js'
+import { isSeasunToolSearchCapable } from '../providerIntegrations/seasun/toolSearchCapability.js'
+import { HOST_TOOL_SEARCH_MARKER, HOST_TOOL_SEARCH_MODEL } from '../../utils/managedEnvConstants.js'
 
 const MAX_CAPTURED_PROCESS_LINES = 80
 const MAX_CAPTURED_SDK_MESSAGES = 40
@@ -1838,6 +1840,7 @@ export class ConversationService {
     ] as const
 
     const cleanEnv = await getProcessEnvWithTerminalShellEnvironment()
+    for (const key of Object.keys(cleanEnv)) if (key.toUpperCase() === HOST_TOOL_SEARCH_MARKER) delete cleanEnv[key]
     if (networkRuntimeMetadata) {
       networkRuntimeMetadata.firstTokenTimeoutDerived =
         !cleanEnv.CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS
@@ -1992,6 +1995,9 @@ export class ConversationService {
       // 否则 CLI 会忽略 provider 的 AUTH_TOKEN、错误地走 OAuth 打到第三方
       // endpoint。详见 src/utils/auth.ts isManagedOAuthContext()。
       ...(explicitProviderEnv ?? {}),
+      ...(explicitProvider && isSeasunToolSearchCapable(explicitProvider, HOST_TOOL_SEARCH_MODEL)
+        ? { [HOST_TOOL_SEARCH_MARKER]: HOST_TOOL_SEARCH_MODEL }
+        : {}),
       ...(
         isOpenAIOfficialProviderId(options?.providerId) &&
         isOpenAIReasoningEffort(options?.effort)

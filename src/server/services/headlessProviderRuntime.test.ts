@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { createHeadlessProviderRuntime } from './headlessProviderRuntime.js'
 import type { SavedProvider } from '../types/provider.js'
 import { loadNetworkSettings } from './networkSettings.js'
+import { HOST_TOOL_SEARCH_MARKER, HOST_TOOL_SEARCH_MODEL } from '../../utils/managedEnvConstants.js'
+import { SEASUN_DIRECT_GATEWAY, seasunModelEndpoint } from '../providerIntegrations/seasun/protocol.js'
 
 let configDir: string
 const previousConfig = process.env.CLAUDE_CONFIG_DIR
@@ -66,6 +68,39 @@ test('isolated loopback proxy reuses real translation and rejects other scopes',
     const origin = new URL(runtime.env.ANTHROPIC_BASE_URL!).origin
     expect((await fetch(`${origin}/proxy/v1/messages`, { method: 'POST' })).status).toBe(404)
   } finally { runtime.dispose(); upstream.stop(true) }
+})
+
+test('scoped Seasun marker is temporary and proxy forwards only the supported beta', async () => {
+  const endpoint = seasunModelEndpoint(SEASUN_DIRECT_GATEWAY, 'anthropic')
+  const source: SavedProvider = { ...provider('seasun-fixture', SEASUN_DIRECT_GATEWAY, 'openai_responses'), presetId: 'seasun', modelCatalog: [
+    { id: HOST_TOOL_SEARCH_MODEL, capabilities: [], transport: { apiFormat: 'anthropic', endpoint } },
+    { id: 'other-model', capabilities: [], transport: { apiFormat: 'anthropic', endpoint } },
+  ] }
+  const originalFetch = globalThis.fetch
+  const betas: Array<string | null> = []
+  globalThis.fetch = (async (_input, init) => {
+    betas.push(new Headers(init?.headers).get('anthropic-beta'))
+    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: HOST_TOOL_SEARCH_MODEL, content: [], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } })
+  }) as typeof fetch
+  try {
+    for (const config of [source, { ...source, toolSearchEnabled: false }, { ...source, disableExperimentalBetas: true }, { ...source, presetId: 'kscc' }]) {
+      const runtime = await createHeadlessProviderRuntime(config, HOST_TOOL_SEARCH_MODEL, configDir, { [HOST_TOOL_SEARCH_MARKER.toLowerCase()]: 'stale' })
+      try {
+        expect(runtime.env[HOST_TOOL_SEARCH_MARKER]).toBe(config === source ? HOST_TOOL_SEARCH_MODEL : undefined)
+        expect(runtime.env.ENABLE_TOOL_SEARCH).toBeUndefined()
+        if (config.presetId === 'kscc') continue
+        const response = await originalFetch(`${runtime.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-beta': 'other, advanced-tool-use-2025-11-20' }, body: JSON.stringify({ model: HOST_TOOL_SEARCH_MODEL, max_tokens: 20, messages: [{ role: 'user', content: 'fixture' }] }) })
+        expect(response.status).toBe(200)
+        if (config === source) {
+          const withoutBeta = await originalFetch(`${runtime.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: HOST_TOOL_SEARCH_MODEL, max_tokens: 20, messages: [{ role: 'user', content: 'fixture' }] }) })
+          expect(withoutBeta.status).toBe(200)
+          const other = await originalFetch(`${runtime.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-beta': 'advanced-tool-use-2025-11-20' }, body: JSON.stringify({ model: 'other-model', max_tokens: 20, messages: [{ role: 'user', content: 'fixture' }] }) })
+          expect(other.status).toBe(200)
+        }
+      } finally { runtime.dispose() }
+    }
+    expect(betas).toEqual(['advanced-tool-use-2025-11-20', null, null, null, null])
+  } finally { globalThis.fetch = originalFetch }
 })
 
 test('read-only network snapshot preserves legacy index bytes while ordinary GUI load retains upgrade behavior', async () => {
