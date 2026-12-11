@@ -250,6 +250,36 @@ describe('WorkspaceService', () => {
     ])
   })
 
+  it('managed git unavailable: detects SVN status and diff without masking errors', async () => {
+    const workspaceDir = await createSvnWorkspace()
+    const service = new WorkspaceService(async () => workspaceDir)
+    ;(service as any).runGit = async () => ({ stdout: '', stderr: 'GAMEBUDDY_PROJECT_GIT_UNAVAILABLE (svn:workspace)', code: 1 })
+    const status = await service.getStatus('session-1')
+    expect(status).toMatchObject({ state: 'ok', vcs: 'svn', changedFiles: expect.arrayContaining([expect.objectContaining({ path: 'tracked.txt', status: 'modified' })]) })
+    expect(await service.getDiff('session-1', 'tracked.txt')).toMatchObject({ state: 'ok', diff: expect.stringContaining('+after') })
+  })
+
+  it('managed git unavailable: preserves the Git error outside SVN', async () => {
+    const workspaceDir = await makeTempDir('workspace-managed-git-no-svn-')
+    const service = new WorkspaceService(async () => workspaceDir)
+    ;(service as any).runGit = async () => ({ stdout: '', stderr: 'GAMEBUDDY_PROJECT_GIT_UNAVAILABLE (svn:workspace)', code: 1 })
+    const status = await service.getStatus('session-1')
+    expect(status.state).toBe('error')
+    expect(status.error).toContain('GAMEBUDDY_PROJECT_GIT_UNAVAILABLE')
+  })
+
+  it('managed git unavailable: preserves other Git errors and ordinary Git status', async () => {
+    const workspaceDir = await createGitWorkspace()
+    const service = new WorkspaceService(async () => workspaceDir)
+    expect(await service.getStatus('session-1')).toMatchObject({ state: 'ok', isGitRepo: true, changedFiles: expect.arrayContaining([expect.objectContaining({ path: 'tracked.txt', status: 'modified' })]) })
+    for (const stderr of ['fatal: permission denied', 'GAMEBUDDY_PROJECT_GIT_UNAVAILABLE (git:workspace)']) {
+      ;(service as any).runGit = async () => ({ stdout: '', stderr, code: 1 })
+      const status = await service.getStatus('session-1')
+      expect(status.state).toBe('error')
+      expect(status.error).toContain(stderr)
+    }
+  })
+
   it('uses SVN status and diff when the workspace is not a git repository', async () => {
     const workspaceDir = await createSvnWorkspace()
     const service = new WorkspaceService(
