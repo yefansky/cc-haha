@@ -56,7 +56,10 @@ test('scoped proxy search discovers MCP then tracks one GBK Bash write', async (
     runtime=await createHeadlessProviderRuntime(provider,model,workspace,env)
     const runtimeEnv=runtime.env as Record<string,string>
     runtimeEnv.CC_HAHA_TEST_PORT=new URL(runtimeEnv.ANTHROPIC_BASE_URL).port
-    runtimeEnv.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING='0'
+    // The independent CLI defaults to no history; exercise Desktop's persisted session and checkpoint settings.
+    runtimeEnv.CLAUDE_CODE_SKIP_PROMPT_HISTORY='0'
+    runtimeEnv.CLAUDE_CODE_EAGER_FLUSH='1'
+    runtimeEnv.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING='1'
     const sessionId=randomUUID()
     child=Bun.spawn([process.execPath,'--no-env-file','--feature=TRANSCRIPT_CLASSIFIER','--preload='+resolve('scripts/perf/offline-network-guard.js'),'--preload='+resolve('preload.ts'),resolve('src/entrypoints/cli.tsx'),'--no-computer-use','--session-id',sessionId,'--mcp-config',mcpPath,'--strict-mcp-config','--allowedTools','ToolSearch,mcp__fixture__ping,Bash,Read','--output-format','stream-json','--verbose','-p','Run synthetic MCP and file fixture.'],{cwd:workspace,env:runtimeEnv,stdin:'ignore',stdout:'pipe',stderr:'pipe',windowsHide:true})
     const [out,err,exit]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited])
