@@ -3,6 +3,7 @@
  * Hooks are user-defined shell commands that can be executed at various points
  * in Claude Code's lifecycle.
  */
+import { computerUseHookAliases } from './computerUse/hookAliases.js'
 import { basename } from 'path'
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import { pathExists } from './file.js'
@@ -1419,6 +1420,7 @@ async function prepareIfConditionMatcher(
   }
 
   const toolName = normalizeLegacyToolName(hookInput.tool_name)
+  const aliases = computerUseHookAliases(hookInput.tool_name, hookInput.tool_input)
   const tool = tools && findToolByName(tools, hookInput.tool_name)
   const input = tool?.inputSchema.safeParse(hookInput.tool_input)
   const patternMatcher =
@@ -1429,7 +1431,9 @@ async function prepareIfConditionMatcher(
   return ifCondition => {
     const parsed = permissionRuleValueFromString(ifCondition)
     if (normalizeLegacyToolName(parsed.toolName) !== toolName) {
-      return false
+      // Name-only legacy conditions select the equivalent desktop command.
+      // Legacy argument predicates cannot safely interpret command/args.
+      return !parsed.ruleContent && aliases.includes(normalizeLegacyToolName(parsed.toolName))
     }
     if (!parsed.ruleContent) {
       return true
@@ -1696,10 +1700,15 @@ export async function getMatchingHooks(
     })
 
     // Extract hooks with their plugin context (if any)
+    const matchQueries = matchQuery ? [matchQuery] : []
+    if ('tool_name' in hookInput && 'tool_input' in hookInput) {
+      matchQueries.push(...computerUseHookAliases(hookInput.tool_name, hookInput.tool_input))
+    }
     const filteredMatchers = matchQuery
       ? hookMatchers.filter(
           matcher =>
-            !matcher.matcher || matchesPattern(matchQuery, matcher.matcher),
+            !matcher.matcher ||
+            matchQueries.some(query => matchesPattern(query, matcher.matcher!)),
         )
       : hookMatchers
 
