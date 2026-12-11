@@ -63,7 +63,9 @@ export interface CuGrantFlags {
    * (cmd+q, cmd+tab, cmd+space, cmd+shift+q, ctrl+alt+delete). All other
    * key sequences work regardless.
    */
-  systemKeyCombos: boolean;
+  systemKeyCombos: boolean
+  /** Explicit consent for full-screen capture, system surfaces and global input. */
+  globalDesktop?: boolean;
 }
 
 export const DEFAULT_GRANT_FLAGS: CuGrantFlags = {

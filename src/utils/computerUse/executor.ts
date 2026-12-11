@@ -22,7 +22,7 @@ import {
   getCliComputerUseCapabilities,
   isComputerUseSupportedPlatform,
 } from './common.js'
-import { callPythonHelper } from './pythonBridge.js'
+import { callPythonHelper, withLegacyTemporaryClipboard } from './pythonBridge.js'
 
 const SCREENSHOT_JPEG_QUALITY = 0.75
 const MOVE_SETTLE_MS = 50
@@ -79,13 +79,7 @@ async function writeClipboard(text: string): Promise<void> {
 }
 
 async function typeViaClipboard(text: string): Promise<void> {
-  let saved: string | undefined
-  try {
-    saved = await readClipboard()
-  } catch {}
-
-  try {
-    await writeClipboard(text)
+  await withLegacyTemporaryClipboard(text, async () => {
     if (process.platform === 'darwin') {
       // Give NSPasteboard a beat before paste, then keep the new contents
       // resident long enough for Electron/WebView fields to consume them.
@@ -99,13 +93,7 @@ async function typeViaClipboard(text: string): Promise<void> {
       })
       await sleep(100)
     }
-  } finally {
-    if (typeof saved === 'string') {
-      try {
-        await writeClipboard(saved)
-      } catch {}
-    }
-  }
+  })
 }
 
 export function createCliExecutor(_opts: {

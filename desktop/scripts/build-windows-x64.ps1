@@ -81,7 +81,22 @@ function Clear-Directory {
   New-Item -ItemType Directory -Force -Path $Path | Out-Null
 }
 
+# Remove only this integration's generated payload before any prerequisite can
+# fail. A later packaging attempt must never reuse a helper from an old build.
+$nativeStagingDir = [IO.Path]::GetFullPath((Join-Path $desktopDir 'src-tauri\binaries'))
+$desktopRootPrefix = [IO.Path]::GetFullPath($desktopDir).TrimEnd('\') + '\'
+if (-not $nativeStagingDir.StartsWith($desktopRootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+  throw '[build-windows-x64] Native staging escaped the desktop workspace.'
+}
+foreach ($nativeArtifact in @('agent-desktop.exe', 'agent-desktop', 'agent-desktop-linux-clipboard-owner', 'agent-desktop-manifest.json', 'agent-desktop-licenses')) {
+  $nativeArtifactPath = Join-Path $nativeStagingDir $nativeArtifact
+  if (Test-Path -LiteralPath $nativeArtifactPath) {
+    Remove-Item -LiteralPath $nativeArtifactPath -Recurse -Force
+  }
+}
+
 Assert-WindowsHost
+& (Join-Path $scriptDir 'native-build-prerequisites.ps1')
 Assert-Command bun
 Assert-Command bunx
 Import-VsDevEnvironment

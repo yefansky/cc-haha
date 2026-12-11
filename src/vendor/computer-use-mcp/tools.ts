@@ -13,6 +13,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import type { CoordinateMode } from "./types.js";
+import { isNativeDesktopSupported } from "../../utils/computerUse/nativePlatform.js";
 
 // See packages/desktop/computer-use-mcp/COORDINATES.md before touching any
 // model-facing coordinate text. Chrome's browserTools.ts:143 is the reference
@@ -119,6 +120,7 @@ export function buildComputerUseTools(
   caps: {
     screenshotFiltering: "native" | "none";
     platform: "darwin" | "win32";
+    arch?: string;
     /** Include request_teach_access + teach_step. Read once at server construction. */
     teachMode?: boolean;
   },
@@ -189,6 +191,10 @@ export function buildComputerUseTools(
             description:
               "Also request permission to write the user's clipboard. When granted, multi-line `type` calls use the clipboard fast path.",
           },
+          ...(isNativeDesktopSupported(caps.platform, caps.arch ?? process.arch) ? { globalDesktop: {
+            type: "boolean",
+            description: "Windows desktop only: request explicit control of all applications, full-screen capture, notifications, system surfaces and global pointer input. App grants alone never grant this. Clipboard and system shortcut grants remain separate.",
+          } } : {}),
           systemKeyCombos: {
             type: "boolean",
             description:

@@ -1,6 +1,7 @@
 import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { prepareHeadlessCli } from './prepare-headless-cli'
+import { clearNativeComputerUseStaging, prepareNativeComputerUseForTarget } from './native-agent-desktop'
 import {
   getBundledRipgrepName,
   stageRipgrepLicenses,
@@ -9,6 +10,8 @@ import {
 const desktopRoot = path.resolve(import.meta.dir, '..')
 const repoRoot = path.resolve(desktopRoot, '..')
 const binariesDir = path.join(desktopRoot, 'src-tauri', 'binaries')
+
+await clearNativeComputerUseStaging(binariesDir)
 
 const targetTriple =
   process.env.SIDECAR_TARGET_TRIPLE ||
@@ -37,6 +40,7 @@ if (scanExit !== 0) {
 await mkdir(binariesDir, { recursive: true })
 await stageRipgrepLicenses(binariesDir)
 await stageHostRipgrepForOfflineBuild()
+await prepareNativeComputerUseForTarget({ repoRoot, binariesDir, targetTriple })
 
 // 单一合并 sidecar：server / cli 共享一份 bun runtime + 共享依赖代码。
 // 调用方（Electron sidecar manager / legacy Tauri host / conversationService）

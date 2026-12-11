@@ -58,6 +58,8 @@ export function getComputerUseMCPRenderingOverrides(toolName: string): {
     // nothing to show — never null.
     renderToolUseMessage(input: CuToolInput) {
       switch (toolName) {
+        case 'desktop':
+          return typeof input.command === 'string' ? input.command : '';
         case 'screenshot':
         case 'left_mouse_down':
         case 'left_mouse_up':

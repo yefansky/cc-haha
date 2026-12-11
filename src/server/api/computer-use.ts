@@ -10,12 +10,11 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { access, readFile, mkdir, writeFile, rm } from 'fs/promises'
 import { createHash } from 'crypto'
-import path from 'path'
-import { fileURLToPath } from 'url'
 import type { CuPermissionRequest } from '../../vendor/computer-use-mcp/types.js'
 import { computerUseApprovalService } from '../services/computerUseApprovalService.js'
 import { detectPythonRuntime, isPythonVersionAtLeast } from './computer-use-python.js'
 import { buildPipInstallAttempts } from '../../utils/computerUse/pipInstall.js'
+import { syncComputerUseRuntimeFiles } from '../../utils/computerUse/runtimeResources.js'
 import {
   DEFAULT_DESKTOP_GRANT_FLAGS,
   getComputerUseConfigPath,
@@ -24,19 +23,6 @@ import {
   normalizePythonPath,
   saveStoredComputerUseConfig,
 } from '../../utils/computerUse/preauthorizedConfig.js'
-// Embed helper scripts at compile time so they're available in bundled mode
-// @ts-ignore — Bun text import
-import MAC_HELPER_CONTENT from '../../../runtime/mac_helper.py' with { type: 'text' }
-// @ts-ignore — Bun text import
-import WIN_HELPER_CONTENT from '../../../runtime/win_helper.py' with { type: 'text' }
-// @ts-ignore — Bun text import
-import REQUIREMENTS_DARWIN from '../../../runtime/requirements.txt' with { type: 'text' }
-// @ts-ignore — Bun text import
-import REQUIREMENTS_WIN32 from '../../../runtime/requirements-win.txt' with { type: 'text' }
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const projectRoot = path.resolve(__dirname, '../../..')
-const devRuntimeRoot = join(projectRoot, 'runtime')
 const claudeHome = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')
 const runtimeStateRoot = join(claudeHome, '.runtime')
 const venvRoot = join(runtimeStateRoot, 'venv')
@@ -48,7 +34,6 @@ const MIN_PYTHON_MAJOR = 3
 const MIN_PYTHON_MINOR = 9
 
 const isWindows = process.platform === 'win32'
-const REQUIREMENTS_CONTENT = isWindows ? REQUIREMENTS_WIN32 : REQUIREMENTS_DARWIN
 
 function getPythonCommandEnv(): Record<string, string> | undefined {
   if (!isWindows) return undefined
@@ -142,26 +127,13 @@ export async function runPipInstallWithFallback(
   return firstFailure ?? { ok: false, stdout: '', stderr: 'pip install failed', code: -1 }
 }
 
-/**
- * Ensure runtime source files (requirements.txt, mac_helper.py) exist in
- * ~/.claude/.runtime/. In dev mode they are copied from the project's
- * runtime/ directory; in bundled mode requirements.txt is written from the
- * embedded constant and mac_helper.py is copied from the project dir (if
- * available) or skipped (it will already have been extracted on a prior run).
- */
 async function ensureRuntimeFiles(): Promise<void> {
-  await mkdir(runtimeStateRoot, { recursive: true })
-
-  // requirements.txt — always write from embedded constant (authoritative)
-  await writeFile(getRequirementsPath(), REQUIREMENTS_CONTENT, 'utf8')
-
-  // helper script — write the platform-appropriate version
-  const helperContent = isWindows ? WIN_HELPER_CONTENT : MAC_HELPER_CONTENT
-  await writeFile(getHelperPath(), helperContent, 'utf8')
+  await syncComputerUseRuntimeFiles(runtimeStateRoot)
 }
 
 type EnvStatus = {
   platform: string
+  arch: string
   supported: boolean
   python: {
     installed: boolean
@@ -252,6 +224,7 @@ async function checkStatus(): Promise<EnvStatus> {
 
   return {
     platform,
+    arch: process.arch,
     supported,
     python: {
       installed: pythonRuntime.installed,
@@ -492,6 +465,8 @@ type ComputerUseConfig = {
     clipboardRead: boolean
     clipboardWrite: boolean
     systemKeyCombos: boolean
+  /** Explicit consent for full-screen capture, system surfaces and global input. */
+  globalDesktop?: boolean
   }
   pythonPath: string | null
 }
@@ -537,6 +512,7 @@ const GRANT_FLAG_KEYS = new Set([
   'clipboardRead',
   'clipboardWrite',
   'systemKeyCombos',
+  'globalDesktop',
 ])
 export function parseComputerUseConfigPatch(
   value: unknown,
@@ -601,7 +577,7 @@ export function parseComputerUseConfigPatch(
   }
 
   return {
-    ...(value.enabled === undefined ? {} : { enabled: value.enabled }),
+    ...(typeof value.enabled === 'boolean' ? { enabled: value.enabled } : {}),
     ...(authorizedApps === undefined ? {} : { authorizedApps }),
     ...(grantFlags === undefined ? {} : { grantFlags }),
     ...(value.pythonPath === undefined

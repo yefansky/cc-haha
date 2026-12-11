@@ -288,6 +288,8 @@ export type ComputerUseGrantFlags = {
   clipboardRead: boolean
   clipboardWrite: boolean
   systemKeyCombos: boolean
+  /** Explicit consent for full-screen capture, system surfaces and global input. */
+  globalDesktop?: boolean
 }
 
 export type ComputerUseResolvedApp = {

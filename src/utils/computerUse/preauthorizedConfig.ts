@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -100,7 +101,7 @@ export function parseStoredComputerUseConfig(
   }
   if (value.grantFlags !== undefined) {
     if (!isPlainObject(value.grantFlags)) return null
-    for (const flag of ['clipboardRead', 'clipboardWrite', 'systemKeyCombos'] as const) {
+    for (const flag of ['clipboardRead', 'clipboardWrite', 'systemKeyCombos', 'globalDesktop'] as const) {
       if (value.grantFlags[flag] !== undefined && typeof value.grantFlags[flag] !== 'boolean') {
         return null
       }
@@ -114,35 +115,37 @@ export function parseStoredComputerUseConfig(
     return null
   }
 
+  // Every known field above has been validated; unknown extension fields remain opaque.
+  const validated = value as StoredComputerUseConfig
   return {
-    ...value,
-    ...(value.enabled === undefined ? {} : { enabled: value.enabled }),
-    ...(value.authorizedApps === undefined
+    ...validated,
+    ...(validated.enabled === undefined ? {} : { enabled: validated.enabled }),
+    ...(validated.authorizedApps === undefined
       ? {}
       : {
-          authorizedApps: value.authorizedApps.map(app => ({
+          authorizedApps: validated.authorizedApps.map(app => ({
             ...app,
             bundleId: app.bundleId.trim(),
             displayName: app.displayName.trim(),
           })),
         }),
-    ...(value.grantFlags === undefined
+    ...(validated.grantFlags === undefined
       ? {}
       : {
           grantFlags: {
-            ...value.grantFlags,
-            ...(value.grantFlags.clipboardRead === undefined
+            ...validated.grantFlags,
+            ...(validated.grantFlags.clipboardRead === undefined
               ? {}
-              : { clipboardRead: value.grantFlags.clipboardRead }),
-            ...(value.grantFlags.clipboardWrite === undefined
+              : { clipboardRead: validated.grantFlags.clipboardRead }),
+            ...(validated.grantFlags.clipboardWrite === undefined
               ? {}
-              : { clipboardWrite: value.grantFlags.clipboardWrite }),
-            ...(value.grantFlags.systemKeyCombos === undefined
+              : { clipboardWrite: validated.grantFlags.clipboardWrite }),
+            ...(validated.grantFlags.systemKeyCombos === undefined
               ? {}
-              : { systemKeyCombos: value.grantFlags.systemKeyCombos }),
+              : { systemKeyCombos: validated.grantFlags.systemKeyCombos }),
           },
         }),
-    ...(value.pythonPath === undefined ? {} : { pythonPath: value.pythonPath }),
+    ...(validated.pythonPath === undefined ? {} : { pythonPath: validated.pythonPath }),
   }
 }
 
@@ -247,5 +250,15 @@ export async function saveStoredComputerUseConfig(
     await rename(tempPath, configPath)
   } finally {
     await rm(tempPath, { force: true }).catch(() => undefined)
+  }
+}
+
+/** Final synchronous dispatch gate; an unreadable or invalid configuration disables actions. */
+export function isStoredComputerUseEnabledNow(): boolean {
+  try {
+    const config = parseStoredComputerUseConfig(JSON.parse(readFileSync(getComputerUseConfigPath(), 'utf8')))
+    return config !== null && config.enabled !== false
+  } catch (error) {
+    return !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
   }
 }

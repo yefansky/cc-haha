@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { getSessionId } from '../../bootstrap/state.js'
@@ -8,6 +9,14 @@ import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'
 import { getErrnoCode } from '../errors.js'
 
 const LOCK_FILENAME = 'computer-use.lock'
+const ownerTokens = new Map<string, string>()
+
+/** Old hosts compare this field before PID checks. An instance token prevents cross-process same-ID reentry. */
+export function getComputerUseLockOwnerId(sessionId: string = getSessionId()): string {
+  let owner = ownerTokens.get(sessionId)
+  if (!owner) { owner = `${sessionId}:${process.pid}:${randomUUID()}`; ownerTokens.set(sessionId, owner) }
+  return owner
+}
 
 // Holds the unregister function for the shutdown cleanup handler.
 // Set when the lock is acquired, cleared when released.
@@ -91,10 +100,10 @@ async function tryCreateExclusive(lock: ComputerUseLock): Promise<boolean> {
  * turn-end cleanup is never reached (e.g. the user runs /exit while
  * a tool call is in progress).
  */
-function registerLockCleanup(): void {
+function registerLockCleanup(ownerSessionId: string): void {
   unregisterCleanup?.()
   unregisterCleanup = registerCleanup(async () => {
-    await releaseComputerUseLock()
+    await releaseComputerUseLock(ownerSessionId)
   })
 }
 
@@ -110,7 +119,7 @@ function registerLockCleanup(): void {
 export async function checkComputerUseLock(): Promise<CheckResult> {
   const existing = await readLock()
   if (!existing) return { kind: 'free' }
-  if (existing.sessionId === getSessionId()) return { kind: 'held_by_self' }
+  if (existing.sessionId === getComputerUseLockOwnerId()) return { kind: 'held_by_self' }
   if (isProcessRunning(existing.pid)) {
     return { kind: 'blocked', by: existing.sessionId }
   }
@@ -146,7 +155,8 @@ export function isLockHeldLocally(): boolean {
  * same stale lock, only one create succeeds (the other reads the winner).
  */
 export async function tryAcquireComputerUseLock(): Promise<AcquireResult> {
-  const sessionId = getSessionId()
+  const logicalSessionId = getSessionId()
+  const sessionId = getComputerUseLockOwnerId(logicalSessionId)
   const lock: ComputerUseLock = {
     sessionId,
     pid: process.pid,
@@ -157,7 +167,7 @@ export async function tryAcquireComputerUseLock(): Promise<AcquireResult> {
 
   // Fresh acquisition.
   if (await tryCreateExclusive(lock)) {
-    registerLockCleanup()
+    registerLockCleanup(logicalSessionId)
     return FRESH
   }
 
@@ -167,7 +177,7 @@ export async function tryAcquireComputerUseLock(): Promise<AcquireResult> {
   if (!existing) {
     await unlink(getLockPath()).catch(() => {})
     if (await tryCreateExclusive(lock)) {
-      registerLockCleanup()
+      registerLockCleanup(logicalSessionId)
       return FRESH
     }
     return { kind: 'blocked', by: (await readLock())?.sessionId ?? 'unknown' }
@@ -188,7 +198,7 @@ export async function tryAcquireComputerUseLock(): Promise<AcquireResult> {
   )
   await unlink(getLockPath()).catch(() => {})
   if (await tryCreateExclusive(lock)) {
-    registerLockCleanup()
+    registerLockCleanup(logicalSessionId)
     return FRESH
   }
   return { kind: 'blocked', by: (await readLock())?.sessionId ?? 'unknown' }
@@ -199,14 +209,20 @@ export async function tryAcquireComputerUseLock(): Promise<AcquireResult> {
  * `true` if we actually unlinked the file (i.e., we held it) — callers fire
  * exit notifications on this. Idempotent: subsequent calls return `false`.
  */
-export async function releaseComputerUseLock(): Promise<boolean> {
-  unregisterCleanup?.()
-  unregisterCleanup = undefined
-
+export async function releaseComputerUseLock(ownerSessionId: string = getSessionId()): Promise<boolean> {
   const existing = await readLock()
-  if (!existing || existing.sessionId !== getSessionId()) return false
+  if (existing && existing.sessionId !== getComputerUseLockOwnerId(ownerSessionId)) return false
+  if (!existing) {
+    unregisterCleanup?.()
+    unregisterCleanup = undefined
+    return false
+  }
   try {
     await unlink(getLockPath())
+    // Windows helper readers may temporarily deny deletion. Keep the local
+    // owner/shutdown callback until unlink actually succeeds so it can retry.
+    unregisterCleanup?.()
+    unregisterCleanup = undefined
     logForDebugging('Released computer-use lock')
     return true
   } catch {

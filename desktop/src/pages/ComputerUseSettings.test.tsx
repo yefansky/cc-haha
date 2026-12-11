@@ -294,4 +294,20 @@ describe('ComputerUseSettings', () => {
       },
     })
   })
+
+  it.each(['x64', 'arm64'])('exposes full desktop permission only on supported Windows architecture %s', async (arch) => {
+    computerUseApiMock.getStatus.mockResolvedValue({
+      ...readyStatus, platform: 'win32', arch,
+      venv: { ...readyStatus.venv, created: true },
+      dependencies: { ...readyStatus.dependencies, installed: true },
+    })
+    computerUseApiMock.getInstalledApps.mockResolvedValue({ apps: [] })
+    render(<ComputerUseSettings />)
+    await screen.findByLabelText('Clipboard Access')
+    expect(screen.queryByLabelText('全桌面控制（所有应用、全屏截图、通知及全局输入）') !== null).toBe(arch === 'x64')
+    fireEvent.click(screen.getByLabelText('Clipboard Access'))
+    await waitFor(() => expect(computerUseApiMock.setAuthorizedApps).toHaveBeenCalled())
+    const flags = computerUseApiMock.setAuthorizedApps.mock.calls.at(-1)?.[0].grantFlags
+    expect(Object.hasOwn(flags, 'globalDesktop')).toBe(arch === 'x64')
+  })
 })

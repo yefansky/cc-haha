@@ -133,6 +133,29 @@ describe('Computer Use API authorized app config', () => {
     })
   })
 
+  it('preserves explicit global desktop consent across legacy permission updates', async () => {
+    const grant = await callAuthorizedApps('PUT', {
+      grantFlags: { globalDesktop: true },
+    })
+    expect(grant.status).toBe(200)
+
+    const legacyUpdate = await callAuthorizedApps('PUT', {
+      grantFlags: { clipboardRead: true, clipboardWrite: false },
+    })
+    expect(legacyUpdate.status).toBe(200)
+    expect(await (await callAuthorizedApps('GET')).json()).toMatchObject({
+      grantFlags: { globalDesktop: true, clipboardRead: true, clipboardWrite: false },
+    })
+
+    const revoke = await callAuthorizedApps('PUT', {
+      grantFlags: { globalDesktop: false },
+    })
+    expect(revoke.status).toBe(200)
+    expect(await (await callAuthorizedApps('GET')).json()).toMatchObject({
+      grantFlags: { globalDesktop: false, clipboardRead: true, clipboardWrite: false },
+    })
+  })
+
   it('rejects malformed config patches without writing them', async () => {
     const invalidBodies = [
       { enabled: 'false' },

@@ -909,6 +909,10 @@ async function handleRequestAccess(
     requestedFlags.systemKeyCombos = args.systemKeyCombos;
   }
 
+  if (process.platform === "win32" && process.arch === "x64" && typeof args.globalDesktop === "boolean") {
+    requestedFlags.globalDesktop = args.globalDesktop;
+  }
+
   const {
     needDialog,
     skipDialogGrants,

@@ -242,7 +242,7 @@ export function ComputerUsePermissionModal({ sessionId, request }: Props) {
               <div className="mt-2 flex flex-wrap gap-2">
                 {requestedFlags.map((flag) => (
                   <Badge key={flag} size="md" mono wrap>
-                    {flag}
+                    {flag === 'globalDesktop' ? '全桌面控制：所有应用、全屏截图、通知及全局输入' : flag}
                   </Badge>
                 ))}
               </div>
