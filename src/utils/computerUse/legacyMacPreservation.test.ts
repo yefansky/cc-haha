@@ -1,20 +1,20 @@
 import { expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-const base = '954b68a8804e07075389ed2dd23ec683042c1621'
 const root = path.resolve(import.meta.dir, '../../..')
 
 test('Mac helper bytes preserve BASE954', async () => {
-  // Git object bytes, not a normalized text fixture or a reimplementation.
-  const git = Bun.spawn(['git', 'show', `${base}:runtime/mac_helper.py`], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
-  const [original, stderr, code] = await Promise.all([new Response(git.stdout).arrayBuffer(), new Response(git.stderr).text(), git.exited])
-  expect({ code, stderr }).toEqual({ code: 0, stderr: '' })
-  const actual = await Bun.file(path.join(root, 'runtime/mac_helper.py')).arrayBuffer()
-  expect(Buffer.from(actual).equals(Buffer.from(original))).toBe(true)
+  // SHA256 of the BASE954 Git blob. Ignore only checkout CRLF conversion so
+  // this check also works in a shallow clone without historical Git objects.
+  const canonical = (text: string) => text.replace(/\r\n/g, '\n')
+  const actual = canonical(await Bun.file(path.join(root, 'runtime/mac_helper.py')).text())
+  expect(createHash('sha256').update(actual).digest('hex'))
+    .toBe('feb87d7788759ec898f5f05ccf7166faa6277cf9665687b1747df220a31cafb4')
   const { getComputerUseRuntimeResources } = await import('./runtimeResources.js')
-  expect(Buffer.from(getComputerUseRuntimeResources('darwin').helper).equals(Buffer.from(original))).toBe(true)
+  expect(canonical(getComputerUseRuntimeResources('darwin').helper)).toBe(actual)
 })
 
 test('Darwin BASE executor and bridge avoid Windows owned-input protocol', async () => {
