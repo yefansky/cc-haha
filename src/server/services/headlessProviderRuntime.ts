@@ -3,6 +3,8 @@ import { buildNetworkEnvironment, loadNetworkSettings } from './networkSettings.
 import { providerIntegrations } from '../providerIntegrations/index.js'
 import { providerRuntimeSnapshots } from '../proxy/runtimeSnapshots.js'
 import type { SavedProvider } from '../types/provider.js'
+import { isSeasunToolSearchCapable } from '../providerIntegrations/seasun/toolSearchCapability.js'
+import { HOST_TOOL_SEARCH_MARKER, HOST_TOOL_SEARCH_MODEL } from '../../utils/managedEnvConstants.js'
 
 /** A run owns its routing snapshot; the mutable desktop default is never activated. */
 export async function createHeadlessProviderRuntime(
@@ -17,6 +19,7 @@ export async function createHeadlessProviderRuntime(
   const snapshot = structuredClone(provider)
   snapshot.models = { ...snapshot.models, main: model }
   const env = { ...inherited }
+  for (const key of Object.keys(env)) if (key.toUpperCase() === HOST_TOOL_SEARCH_MARKER) delete env[key]
   for (const key of [...getManagedEnvKeys(), ...providerIntegrations.managedEnvKeys(),
     'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_UNIX_SOCKET', 'CLAUDE_CODE_ENTRYPOINT',
     'CC_HAHA_LOCAL_ACCESS_TOKEN', 'CC_HAHA_DESKTOP_SERVER_URL',
@@ -47,6 +50,7 @@ export async function createHeadlessProviderRuntime(
       CALLER_DIR: cwd, PWD: cwd,
       CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
       CC_HAHA_HEADLESS_HOST: '1',
+      ...(isSeasunToolSearchCapable(snapshot, HOST_TOOL_SEARCH_MODEL) ? { [HOST_TOOL_SEARCH_MARKER]: HOST_TOOL_SEARCH_MODEL } : {}),
       CLAUDE_CODE_ENABLE_TASKS: '1',
       CLAUDE_ENABLE_STREAM_WATCHDOG: '1',
       CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS: String(settings.aiRequestTimeoutMs),

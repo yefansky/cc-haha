@@ -34,6 +34,7 @@ import { getMergedBetas } from './betas.js'
 import { getContextWindowForModel } from './context.js'
 import { logForDebugging } from './debug.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
+import { HOST_TOOL_SEARCH_MARKER, HOST_TOOL_SEARCH_MODEL } from './managedEnvConstants.js'
 import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
@@ -267,6 +268,12 @@ export function modelSupportsToolReference(model: string): boolean {
  */
 let loggedOptimistic = false
 
+function usesHostToolSearchDefault(): boolean {
+  return !process.env.ENABLE_TOOL_SEARCH &&
+    isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST) &&
+    process.env[HOST_TOOL_SEARCH_MARKER] === HOST_TOOL_SEARCH_MODEL
+}
+
 export function isToolSearchEnabledOptimistic(): boolean {
   const mode = getToolSearchMode()
   if (mode === 'standard') {
@@ -297,7 +304,7 @@ export function isToolSearchEnabledOptimistic(): boolean {
   // setup supports it. The falsy check (rather than === undefined) aligns
   // with getToolSearchMode(), which also treats "" as unset.
   if (
-    !process.env.ENABLE_TOOL_SEARCH &&
+    !process.env.ENABLE_TOOL_SEARCH && !usesHostToolSearchDefault() &&
     getAPIProvider() === 'firstParty' &&
     !isFirstPartyAnthropicBaseUrl()
   ) {
@@ -389,6 +396,7 @@ export async function isToolSearchEnabled(
   agents: AgentDefinition[],
   source?: string,
 ): Promise<boolean> {
+  if (usesHostToolSearchDefault() && model !== HOST_TOOL_SEARCH_MODEL) return false
   const mcpToolCount = count(tools, t => t.isMcp)
 
   // Helper to log the mode decision event
