@@ -733,6 +733,31 @@ describe('ConversationService', () => {
     expect(env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
   })
 
+  test('buildChildEnv scopes the temporary tool-search marker to Seasun and clears it on KSCC switch', async () => {
+    const key = 'CC_HAHA_HOST_TOOL_SEARCH_MODEL'
+    const previous = process.env[key]
+    const model = 'deepseek-v4.1-flash-1017'
+    try {
+      const providers = new ProviderService()
+      const seasun = await providers.addProvider({ presetId: 'seasun', name: 'fixture', apiKey: 'fixture', baseUrl: 'https://aihub.seasungame.com/aidirect', apiFormat: 'openai_responses', models: { main: model, haiku: '', sonnet: '', opus: '' }, modelCatalog: [{ id: model, capabilities: [], transport: { apiFormat: 'anthropic', endpoint: 'https://aihub.seasungame.com/aidirect/v1/messages' } }] })
+      const kscc = await providers.addProvider({ presetId: 'kscc', name: 'fixture-kscc', apiKey: 'fixture', baseUrl: 'https://example.invalid', apiFormat: 'anthropic', models: { main: 'kscc-model', haiku: '', sonnet: '', opus: '' } })
+      const indexPath = path.join(tmpDir, 'cc-haha', 'providers.json')
+      const before = await fs.readFile(indexPath, 'utf8')
+      const service = new ConversationService() as any
+      process.env[key] = 'stale'
+      const env = await service.buildChildEnv(tmpDir, undefined, { providerId: seasun.id })
+      expect(env[key]).toBe(model)
+      expect(env.ENABLE_TOOL_SEARCH).toBeUndefined()
+      process.env[key] = env[key]
+      const switched = await service.buildChildEnv(tmpDir, undefined, { providerId: kscc.id })
+      expect(switched[key]).toBeUndefined()
+      expect(switched.ENABLE_TOOL_SEARCH).toBe('true')
+      expect(await fs.readFile(indexPath, 'utf8')).toBe(before)
+      await providers.updateProvider(seasun.id, { toolSearchEnabled: false })
+      expect((await service.buildChildEnv(tmpDir, undefined, { providerId: seasun.id }))[key]).toBeUndefined()
+    } finally { if (previous === undefined) delete process.env[key]; else process.env[key] = previous }
+  })
+
   test('buildChildEnv injects explicit provider runtime env for session-scoped providers', async () => {
     process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'desktop-local-secret'
     const providerService = new ProviderService()

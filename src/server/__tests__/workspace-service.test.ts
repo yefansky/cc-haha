@@ -351,7 +351,15 @@ describe('WorkspaceService', () => {
     svn(deletedParent, 'delete', 'deleted.txt')
     svn(deletedNested, 'delete', 'deleted.txt')
     await fs.rm(deletedParent, { recursive: true })
-    const service = new WorkspaceService(async () => workspaceDir)
+    const service = new WorkspaceService(async () => workspaceDir) as WorkspaceService & {
+      runSvn: (workDir: string, args: string[], maxBuffer?: number, timeout?: number) => Promise<{ stdout: string; stderr: string; code: number; failure?: string }>
+    }
+    const runSvn = service.runSvn.bind(service)
+    const diffCalls: string[][] = []
+    service.runSvn = async (workDir, args, maxBuffer, timeout) => {
+      if (args[0] === 'diff') diffCalls.push(args)
+      return runSvn(workDir, args, maxBuffer, timeout)
+    }
 
     const status = await service.getStatus('session-1')
 
@@ -367,9 +375,11 @@ describe('WorkspaceService', () => {
         path: 'removed-parent/深层/deleted.txt',
         status: 'deleted',
         additions: 0,
-        deletions: 1,
+        deletions: 0,
+        statsUnavailable: true,
       }),
     ]))
+    expect(diffCalls).not.toContainEqual(['diff', '--depth', 'infinity'])
     await expect(
       service.getDiff('session-1', 'removed-parent/deleted.txt'),
     ).resolves.toMatchObject({
@@ -382,6 +392,80 @@ describe('WorkspaceService', () => {
       state: 'ok',
       diff: expect.stringContaining('-nested deleted line'),
     })
+    expect(diffCalls).toContainEqual(['diff', '--', 'removed-parent'])
+    expect(diffCalls).not.toContainEqual(['diff', '--depth', 'infinity'])
+  })
+
+  it('skips per-file SVN statistics for large change lists', async () => {
+    const workspaceDir = await createSvnWorkspace()
+    for (let i = 0; i < 51; i++) {
+      await fs.writeFile(path.join(workspaceDir, `large-${i}.txt`), 'baseline\n')
+    }
+    svn(workspaceDir, 'add', '--force', '.')
+    svn(workspaceDir, 'commit', '-m', 'large change list')
+    for (let i = 0; i < 51; i++) {
+      await fs.writeFile(path.join(workspaceDir, `large-${i}.txt`), 'changed\n')
+    }
+    const service = new WorkspaceService(async () => workspaceDir) as WorkspaceService & {
+      runSvn: (workDir: string, args: string[], maxBuffer?: number, timeout?: number) => Promise<{ stdout: string; stderr: string; code: number; failure?: string }>
+    }
+    const runSvn = service.runSvn.bind(service)
+    const diffCalls: string[][] = []
+    service.runSvn = async (workDir, args, maxBuffer, timeout) => {
+      if (args[0] === 'diff') diffCalls.push(args)
+      return runSvn(workDir, args, maxBuffer, timeout)
+    }
+    const status = await service.getStatus('session-1')
+    expect(status.state).toBe('ok')
+    expect(status.changedFiles.filter(file => file.path.startsWith('large-'))).toHaveLength(51)
+    expect(status.changedFiles.find(file => file.path === 'large-0.txt')).toMatchObject({
+      status: 'modified', statsUnavailable: true,
+    })
+    expect(diffCalls).toHaveLength(0)
+  })
+
+  it('rejects ambiguous lossy SVN diff paths instead of selecting the wrong file', async () => {
+    const workspaceDir = await makeTempDir('workspace-svn-ambiguous-diff-')
+    const service = new WorkspaceService(async () => workspaceDir) as any
+    service.runSvn = async () => ({
+      code: 0,
+      stderr: '',
+      stdout: 'Index: parent/??/test.txt\n@@ -1 +0,0 @@\n-first\nIndex: parent/??/test.txt\n@@ -1 +0,0 @@\n-second\n',
+    })
+    const result = await service.runSvnDiffForCanonicalPath(workspaceDir, path.join(workspaceDir, 'parent', '深层', 'test.txt'))
+    expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('multiple paths') })
+  })
+
+  it('does not substitute an unrelated single SVN diff for a missing parent target', async () => {
+    const workspaceDir = await makeTempDir('workspace-svn-unrelated-diff-')
+    const service = new WorkspaceService(async () => workspaceDir) as any
+    service.runSvn = async () => ({
+      code: 0,
+      stderr: '',
+      stdout: 'Index: other/other.txt\n@@ -1 +0,0 @@\n-unrelated\n',
+    })
+    const result = await service.runSvnDiffForCanonicalPath(workspaceDir, path.join(workspaceDir, '深层', 'test.txt'))
+    expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('requested path') })
+  })
+
+  it('keeps SVN status entries when one diff statistic times out', async () => {
+    const workspaceDir = await createSvnWorkspace()
+    const service = new WorkspaceService(async () => workspaceDir) as WorkspaceService & {
+      runSvn: (workDir: string, args: string[], maxBuffer?: number, timeout?: number) => Promise<{ stdout: string; stderr: string; code: number; failure?: string }>
+    }
+    const runSvn = service.runSvn.bind(service)
+    service.runSvn = async (workDir, args, maxBuffer, timeout) => {
+      if (args[0] === 'diff' && args.includes('tracked.txt')) {
+        return { stdout: '', stderr: '', code: 1, failure: 'SVN command timed out after 5000 ms.' }
+      }
+      return runSvn(workDir, args, maxBuffer, timeout)
+    }
+    const status = await service.getStatus('session-1')
+    expect(status.state).toBe('ok')
+    expect(status.changedFiles).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'tracked.txt', status: 'modified', statsUnavailable: true }),
+      expect.objectContaining({ path: '编译说明.md', status: 'modified', additions: 1, deletions: 0 }),
+    ]))
   })
 
   it('does not misreport a missing SVN working directory as a missing executable', async () => {

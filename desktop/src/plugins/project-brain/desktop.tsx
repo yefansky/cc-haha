@@ -68,63 +68,45 @@ function Toolbar({ sessionId, revealPath, cancelReveal }: NavigatorPluginContext
   </div>
 }
 
-function SearchPanel({ sessionId, revealPath }: NavigatorPluginContext) {
+function SearchPanel({ sessionId, projectPath, searchQuery = '', revealPath }: NavigatorPluginContext) {
   const t = useTranslation()
-  const [query, setQuery] = useState('')
-  const searchInput = useRef<HTMLInputElement>(null)
   const [types, setTypes] = useState<string[]>(['task'])
   const [scope, setScope] = useState('mine')
   const [match, setMatch] = useState('title')
   const [account, setAccount] = useState(currentAccount)
   const [hits, setHits] = useState<Hit[]>([])
-  const [selected, setSelected] = useState(0)
+  const [selected, setSelected] = useState(-1)
   const [error, setError] = useState('')
   const generation = useRef(0)
   useEffect(() => {
-    const focusSearch = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'f') return
-      const target = event.target
-      if (!(target instanceof HTMLElement) || !target.closest('[data-testid="workspace-file-navigator"]') || target.closest('input, textarea, select, [contenteditable="true"]')) return
-      event.preventDefault()
-      searchInput.current?.focus()
-    }
-    document.addEventListener('keydown', focusSearch)
-    return () => document.removeEventListener('keydown', focusSearch)
-  }, [])
-  useEffect(() => {
     const request = ++generation.current
-    if (!query.trim()) { setHits([]); setError(''); return }
+    setHits([]); setSelected(-1); setError('')
+    if (!searchQuery.trim()) return () => { generation.current++ }
     const timer = window.setTimeout(() => {
-      void api.post<Result>(endpoint(sessionId), { action: 'search', query, types, scope, match, author: account })
+      void api.post<Result>(endpoint(sessionId), { action: 'search', query: searchQuery, types, scope, match, author: account })
         .then((result) => {
           if (request !== generation.current) return
           const next = result.hit_list ?? []
-          setHits(next); setSelected(0); setError(result.message ?? '')
-          if (next[0]) void revealPath(next[0].target_path, { preserveFocus: true, collapseOthers: true }).catch((cause: unknown) => setError(String(cause)))
+          setHits(next); setSelected(-1); setError(result.message ?? '')
         }).catch((cause: unknown) => { if (request === generation.current) setError(String(cause)) })
     }, 250)
-    return () => window.clearTimeout(timer)
-  }, [query, types, scope, match, account, sessionId])
+    return () => { window.clearTimeout(timer); generation.current++ }
+  }, [searchQuery, types, scope, match, account, sessionId, projectPath])
   function navigate(delta: number) {
     if (!hits.length) return
-    const next = (selected + delta + hits.length) % hits.length
+    const next = selected < 0 ? (delta > 0 ? 0 : hits.length - 1) : (selected + delta + hits.length) % hits.length
     setSelected(next)
     void revealPath(hits[next]!.target_path, { preserveFocus: true, collapseOthers: true }).catch((cause: unknown) => setError(String(cause)))
   }
   return <section className="border-b border-[var(--color-border)] p-2 text-xs text-[var(--color-text-primary)]" aria-label={t('uiPlugin.brain.search')}>
-    <div className="flex items-center gap-1">
-      <input ref={searchInput} aria-label={t('uiPlugin.brain.search')} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === 'F3') { event.preventDefault(); navigate(event.shiftKey ? -1 : 1) }
-      }} className="min-w-0 flex-1 bg-[var(--color-surface)]" placeholder={t('uiPlugin.brain.search')} />
-      {query && <span>{hits.length ? selected + 1 : 0}/{hits.length}</span>}
-      <IconButton icon={<ChevronUp size={14} />} label={t('uiPlugin.brain.previous')} size="xs" onClick={() => navigate(-1)} />
-      <IconButton icon={<ChevronDown size={14} />} label={t('uiPlugin.brain.next')} size="xs" onClick={() => navigate(1)} />
-    </div>
-    <div className="flex flex-wrap gap-2">{kinds.map(([kind, label]) => <label key={kind}><input type="checkbox" checked={types.includes(kind)} onChange={() => setTypes((current) => current.includes(kind) ? current.filter((item) => item !== kind) : [...current, kind])} />{t(label)}</label>)}</div>
-    <div className="flex flex-wrap gap-2">
+    <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
+      {kinds.map(([kind, label]) => <label key={kind} className="shrink-0"><input type="checkbox" checked={types.includes(kind)} onChange={() => setTypes((current) => current.includes(kind) ? current.filter((item) => item !== kind) : [...current, kind])} />{t(label)}</label>)}
       <select aria-label={t('uiPlugin.brain.mine')} value={scope} onChange={(event) => setScope(event.target.value)}><option value="mine">{t('uiPlugin.brain.mine')}</option><option value="everyone">{t('uiPlugin.brain.everyone')}</option></select>
       <select aria-label={t('uiPlugin.brain.title')} value={match} onChange={(event) => setMatch(event.target.value)}><option value="title">{t('uiPlugin.brain.title')}</option><option value="body">{t('uiPlugin.brain.body')}</option></select>
-      <input aria-label={t('uiPlugin.brain.account')} placeholder={t('uiPlugin.brain.account')} value={account} onChange={(event) => { setAccount(event.target.value); localStorage.setItem(accountKey, event.target.value) }} className="w-24 bg-[var(--color-surface)]" />
+      <input aria-label={t('uiPlugin.brain.account')} placeholder={t('uiPlugin.brain.account')} value={account} onChange={(event) => { setAccount(event.target.value); localStorage.setItem(accountKey, event.target.value) }} className="w-24 shrink-0 bg-[var(--color-surface)]" />
+      {searchQuery.trim() && <span>{hits.length ? selected + 1 : 0}/{hits.length}</span>}
+      <IconButton icon={<ChevronUp size={14} />} label={t('uiPlugin.brain.previous')} size="xs" onClick={() => navigate(-1)} />
+      <IconButton icon={<ChevronDown size={14} />} label={t('uiPlugin.brain.next')} size="xs" onClick={() => navigate(1)} />
     </div>
     {error && <p role="alert" className="text-[var(--color-error)]">{error}</p>}
   </section>
@@ -133,7 +115,7 @@ function SearchPanel({ sessionId, revealPath }: NavigatorPluginContext) {
 export const projectBrainPlugin: UIPlugin = {
   id: 'project-brain', name: '项目大脑', defaultEnabled: true,
   contributions: [
-    { id: 'navigation', slot: 'navigator.toolbar', component: Toolbar },
-    { id: 'search', slot: 'navigator.panel', component: SearchPanel },
+    { id: 'navigation', slot: 'navigator.toolbar', component: Toolbar, fileTreeOnly: true },
+    { id: 'search', slot: 'navigator.panel', component: SearchPanel, fileTreeOnly: true },
   ],
 }

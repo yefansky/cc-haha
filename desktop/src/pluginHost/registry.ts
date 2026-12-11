@@ -4,6 +4,8 @@ import type { ComponentType } from 'react'
 export type NavigatorPluginContext = {
   sessionId: string
   projectPath: string
+  searchQuery?: string
+  versionManagement?: boolean
   revealPath: (path: string, options?: { preserveFocus?: boolean; collapseOthers?: boolean }) => Promise<void>
   cancelReveal?: () => void
 }
@@ -13,6 +15,7 @@ export type NavigatorContribution = {
   slot: 'navigator.toolbar' | 'navigator.panel'
   component: ComponentType<NavigatorPluginContext>
   order?: number
+  fileTreeOnly?: boolean
 }
 
 export type UIPlugin = {

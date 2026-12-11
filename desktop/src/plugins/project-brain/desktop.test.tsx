@@ -43,3 +43,32 @@ describe('project brain navigation', () => {
     expect(revealPath).toHaveBeenCalledTimes(1)
   })
 })
+
+
+describe('project brain shared search', () => {
+  it('uses the host query without a second search input and navigates only on request', async () => {
+    mocks.post.mockResolvedValue({ hit_list: [{ target_path: 'work/task' }] })
+    const revealPath = vi.fn().mockResolvedValue(undefined)
+    const Search = projectBrainPlugin.contributions.find((item) => item.slot === 'navigator.panel')!.component
+    const view = render(<Search sessionId="s1" projectPath="work" searchQuery="needle" revealPath={revealPath} />)
+    expect(screen.queryByRole('textbox', { name: 'uiPlugin.brain.search' })).toBeNull()
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/api/sessions/s1/ui-project-brain', expect.objectContaining({ action: 'search', query: 'needle' })))
+    expect(revealPath).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'uiPlugin.brain.next' }))
+    await waitFor(() => expect(revealPath).toHaveBeenCalledWith('work/task', expect.anything()))
+    view.rerender(<Search sessionId="s1" projectPath="work" searchQuery="" revealPath={revealPath} />)
+    expect(screen.queryByText('1/1')).toBeNull()
+  })
+  it('ignores a response from a previous session', async () => {
+    let resolveOld!: (value: unknown) => void
+    mocks.post.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve })).mockResolvedValue({ hit_list: [] })
+    const revealPath = vi.fn().mockResolvedValue(undefined)
+    const Search = projectBrainPlugin.contributions.find((item) => item.slot === 'navigator.panel')!.component
+    const view = render(<Search sessionId="s1" projectPath="work" searchQuery="needle" revealPath={revealPath} />)
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1))
+    view.rerender(<Search sessionId="s2" projectPath="work" searchQuery="needle" revealPath={revealPath} />)
+    await act(async () => resolveOld({ hit_list: [{ target_path: 'old' }] }))
+    fireEvent.click(screen.getByRole('button', { name: 'uiPlugin.brain.next' }))
+    expect(revealPath).not.toHaveBeenCalled()
+  })
+})
