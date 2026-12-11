@@ -570,7 +570,11 @@ describe('AppShell boot flow', () => {
     window.history.pushState({}, '', '/device/cgk_abcdefghijklmnop/')
     render(<AppShell />)
     await screen.findByText('content loaded')
-    expect(screen.getByRole('link', { name: 'sidebar.gatewayHome' })).toHaveAttribute('href', '/')
+    const home = screen.getByRole('link', { name: 'sidebar.gatewayHome' })
+    const header = screen.getByTestId('mobile-session-header')
+    expect(home).toHaveAttribute('href', '/')
+    expect(header.firstElementChild).toBe(screen.getByTestId('mobile-sidebar-toggle'))
+    expect(home.nextElementSibling).toBe(screen.getByTestId('mobile-settings-button'))
     window.history.pushState({}, '', '/')
   })
 

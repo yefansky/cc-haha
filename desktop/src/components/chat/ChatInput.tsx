@@ -1580,6 +1580,7 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
                   chatState={chatState}
                   messageCount={messageCount}
                   runtimeSelectionKey={runtimeSelectionKey}
+                  runtimeSelection={runtimeSelection ? { providerId: runtimeSelection.providerId ?? 'claude-official', modelId: runtimeSelection.modelId } : undefined}
                   fallbackModelLabel={runtimeModelLabel}
                   compact={useCompactControls}
                   refreshNonce={

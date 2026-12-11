@@ -1,0 +1,36 @@
+[40984:4292:1206/005211.804:WARNING:t_skinfilemap.cpp(68)] SGRenderLog:CheckUpdate newMem.OpenMem Suc, szNewMem:Local\sgime_skin.v6.filemap.sogouime
+[40984:4292:1206/005211.804:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[40984:4292:1206/005211.804:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:6
+[22120:46180:1206/093153.546:WARNING:t_skinfilemap.cpp(68)] SGRenderLog:CheckUpdate newMem.OpenMem Suc, szNewMem:Local\sgime_skin.v6.filemap.sogouime
+[22120:46180:1206/093153.546:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[22120:46180:1206/093153.546:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:6
+[44012:16604:1206/095715.597:WARNING:t_skinfilemap.cpp(68)] SGRenderLog:CheckUpdate newMem.OpenMem Suc, szNewMem:Local\sgime_skin.v6.filemap.sogouime
+[44012:16604:1206/095715.622:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[44012:16604:1206/095715.622:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:6
+[62856:51752:1206/100046.794:WARNING:t_skinfilemap.cpp(61)] SGRenderLog:CheckUpdate newMem.OpenMem failed, szNewMem:Local\sgime_skin.v7.filemap.sogouime err:系统错误2: 系统找不到指定的文件。  
+打开Filemap失败: Local\sgime_skin.v7.filemap.sogouime612574fe7b7
+[62856:51752:1206/100046.794:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[62856:51752:1206/100046.794:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:7
+[7884:16680:1206/102003.539:WARNING:t_skinfilemap.cpp(68)] SGRenderLog:CheckUpdate newMem.OpenMem Suc, szNewMem:Local\sgime_skin.v7.filemap.sogouime
+[7884:16680:1206/102003.539:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[7884:16680:1206/102003.539:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:7
+[52272:22284:1206/112155.675:WARNING:t_skinfilemap.cpp(61)] SGRenderLog:CheckUpdate newMem.OpenMem failed, szNewMem:Local\sgime_skin.v8.filemap.sogouime err:系统错误2: 系统找不到指定的文件。  
+打开Filemap失败: Local\sgime_skin.v8.filemap.sogouime612574fe7b7
+[52272:22284:1206/112155.675:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[52272:22284:1206/112155.675:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:8
+[7636:42580:1206/112254.430:WARNING:t_skinfilemap.cpp(61)] SGRenderLog:CheckUpdate newMem.OpenMem failed, szNewMem:Local\sgime_skin.v9.filemap.sogouime err:系统错误2: 系统找不到指定的文件。  
+打开Filemap失败: Local\sgime_skin.v9.filemap.sogouime612574fe7b7
+[7636:42580:1206/112254.430:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[7636:42580:1206/112254.431:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:9
+[60404:32372:1206/112715.813:WARNING:t_skinfilemap.cpp(61)] SGRenderLog:CheckUpdate newMem.OpenMem failed, szNewMem:Local\sgime_skin.v9.filemap.sogouime err:系统错误2: 系统找不到指定的文件。  
+打开Filemap失败: Local\sgime_skin.v9.filemap.sogouime612574fe7b7
+[60404:32372:1206/112715.813:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[60404:32372:1206/112715.813:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:9
+[7632:55332:1206/112733.216:WARNING:t_skinfilemap.cpp(61)] SGRenderLog:CheckUpdate newMem.OpenMem failed, szNewMem:Local\sgime_skin.v9.filemap.sogouime err:系统错误2: 系统找不到指定的文件。  
+打开Filemap失败: Local\sgime_skin.v9.filemap.sogouime612574fe7b7
+[7632:55332:1206/112733.216:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[7632:55332:1206/112733.216:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:9
+[20708:18704:1206/112815.657:WARNING:t_skinfilemap.cpp(61)] SGRenderLog:CheckUpdate newMem.OpenMem failed, szNewMem:Local\sgime_skin.v9.filemap.sogouime err:系统错误2: 系统找不到指定的文件。  
+打开Filemap失败: Local\sgime_skin.v9.filemap.sogouime612574fe7b7
+[20708:18704:1206/112815.657:WARNING:t_skinfilemap.cpp(70)] SGRenderLog:CheckUpdate finish: old version:1
+[20708:18704:1206/112815.657:WARNING:t_skinfilemap.cpp(72)] SGRenderLog:CheckUpdate finish: new version:9

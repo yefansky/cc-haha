@@ -7,6 +7,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildModelsUrlCandidates, fetchProviderModels } from './providerModelCatalog.js'
+import { SavedProviderSchema } from '../types/provider.js'
+import { buildProviderManagedEnv } from './providerRuntimeEnv.js'
+import { getModelContextWindowFromEnvValue, MODEL_CONTEXT_WINDOWS_ENV_KEY } from '../../utils/model/modelContextWindows.js'
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
 
@@ -74,6 +77,78 @@ beforeEach(async () => {
   delete process.env.CC_HAHA_SYSTEM_PROXY_ERROR
   originalFetch = globalThis.fetch
   calls = []
+})
+
+test('catalog windows survive provider storage and apply per provider while explicit settings win', async () => {
+  stubFetch(() => jsonResponse({ data: [
+    { id: 'provider/long', context_length: 1_000_000 },
+    { id: 'provider/short', context_length: 128_000 },
+    { id: 'provider/invalid', context_length: '1000000', max_input_tokens: 1_000_000 },
+    { id: 'provider/missing' },
+  ] }))
+  const result = await fetchProviderModels({ baseUrl: 'https://openrouter.ai/api', apiKey: 'fake-test-key' })
+  expect(result.ok).toBe(true)
+  if (!result.ok) return
+  expect(result.models).toEqual([
+    { id: 'provider/invalid' },
+    { id: 'provider/long', contextWindow: 1_000_000 },
+    { id: 'provider/missing' },
+    { id: 'provider/short', contextWindow: 128_000 },
+  ])
+  const stored = SavedProviderSchema.parse({
+    id: 'test', presetId: 'custom', name: 'test', apiKey: 'fake', baseUrl: 'https://example.test',
+    models: { main: 'provider/long', haiku: '', sonnet: '', opus: '' },
+    modelCatalog: result.models.map(model => ({ ...model, capabilities: [] })),
+    modelContextWindows: { 'provider/short': 64_000 },
+  })
+  const raw = buildProviderManagedEnv(stored)[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+  expect(getModelContextWindowFromEnvValue('provider/long', raw)).toBe(1_000_000)
+  expect(getModelContextWindowFromEnvValue('provider/short', raw)).toBe(64_000)
+  expect(getModelContextWindowFromEnvValue('provider/missing', raw)).toBeUndefined()
+  const other = buildProviderManagedEnv({ ...stored, id: 'other', modelCatalog: [], modelContextWindows: {} })
+  expect(other[MODEL_CONTEXT_WINDOWS_ENV_KEY]).toBeUndefined()
+})
+
+test('DeepSeek catalog total windows use documented semantics and reject invalid or conflicting values safely', async () => {
+  stubFetch(() => jsonResponse({ data: [
+    { id: 'flash', context_window: 1_048_576 },
+    { id: 'conflict', context_window: 1_000_000, context_length: 128_000 },
+    { id: 'same', context_window: 256_000, context_length: 256_000 },
+    { id: 'bad-type', context_window: '1000000' },
+    { id: 'too-small', context_window: 8_192 },
+    { id: 'too-large', context_window: 10_000_001 },
+    { id: 'other-limit', max_input_tokens: 500_000, max_output_tokens: 64_000 },
+  ] }))
+  const result = await fetchProviderModels({ baseUrl: 'https://api.deepseek.com', apiKey: 'fake-test-key' })
+  expect(result.ok).toBe(true)
+  if (!result.ok) return
+  expect(result.models).toEqual([
+    { id: 'bad-type' },
+    { id: 'conflict', contextWindow: 128_000 },
+    { id: 'flash', contextWindow: 1_048_576 },
+    { id: 'other-limit' },
+    { id: 'same', contextWindow: 256_000 },
+    { id: 'too-large' },
+    { id: 'too-small' },
+  ])
+})
+
+test('does not interpret another provider’s context_window as a DeepSeek total', async () => {
+  stubFetch(() => jsonResponse({ data: [{ id: 'model', context_window: 128_000, context_length: 500_000 }] }))
+  for (const baseUrl of ['https://example.test', 'http://api.deepseek.com', 'https://api.deepseek.com.example.test']) {
+    const result = await fetchProviderModels({ baseUrl, apiKey: 'fake-test-key' })
+    expect(result.ok && result.models).toEqual([{ id: 'model', contextWindow: 500_000 }])
+  }
+})
+
+test('checks the final response origin before trusting DeepSeek-only window metadata', async () => {
+  stubFetch(() => {
+    const response = jsonResponse({ data: [{ id: 'model', context_window: 128_000 }] })
+    Object.defineProperty(response, 'url', { value: 'https://other.example/v1/models' })
+    return response
+  })
+  const result = await fetchProviderModels({ baseUrl: 'https://api.deepseek.com', apiKey: 'fake-test-key' })
+  expect(result.ok && result.models).toEqual([{ id: 'model' }])
 })
 
 afterEach(async () => {

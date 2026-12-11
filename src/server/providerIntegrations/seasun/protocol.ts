@@ -55,7 +55,12 @@ export function parseSeasunModels(raw: unknown, baseUrl = SEASUN_GATEWAY): Provi
         : capabilities.includes('chat') && clients.includes('grok') ? 'openai_chat' : undefined
     if (!apiFormat) return []
     seen.add(value.public_model)
-    return [{ id: value.public_model, capabilities: [], transport: {
+    // The current Hub catalog omits this field. If it begins publishing a
+    // numeric context_length, preserve it rather than discarding it so the
+    // provider's explicit value can override the official fallback.
+    const contextWindow = typeof value.context_length === 'number' && Number.isSafeInteger(value.context_length) && value.context_length >= 16_000 && value.context_length <= 10_000_000
+      ? value.context_length : undefined
+    return [{ id: value.public_model, capabilities: [], ...(contextWindow !== undefined ? { contextWindow } : {}), transport: {
       apiFormat, endpoint: seasunModelEndpoint(baseUrl, apiFormat),
       ...(apiFormat !== 'anthropic' ? { features: { preserveReasoning: true, strictStream: true } } : {}),
     } } satisfies ProviderModelCatalogEntry]

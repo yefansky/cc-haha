@@ -1,3 +1,4 @@
+import { handleUIPluginCatalog } from './api/uiPluginCatalog.js'
 /**
  * API Router — 将请求路由到对应的 API handler
  */
@@ -110,6 +111,9 @@ export async function handleApiRequest(req: Request, url: URL): Promise<Response
 
     case 'mcp':
       return handleMcpApi(req, url, segments)
+
+    case 'ui-plugins':
+      return handleUIPluginCatalog(req)
 
     case 'plugins':
       return handlePluginsApi(req, url, segments)

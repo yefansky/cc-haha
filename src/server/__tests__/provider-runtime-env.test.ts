@@ -37,6 +37,16 @@ describe('providerRuntimeEnv', () => {
     await fs.rm(tmpDir, { recursive: true, force: true })
   })
 
+  test('clears the previous provider input limit when switching providers', async () => {
+    await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
+      activeId: 'grok-official', providers: [], providerOrder: ['grok-official'],
+    })
+    const env = mergeActiveProviderManagedEnv({
+      CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS: JSON.stringify({ 'gpt-6.2-astra': 922_000 }),
+    }, tmpDir)
+    expect(env.CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS).toBeUndefined()
+  })
+
   test('normalizes and preserves Grok Official as the active runtime provider', async () => {
     await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
       activeId: 'grok-official',

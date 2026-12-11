@@ -44,6 +44,7 @@ const SVN_STATUS_TIMEOUT_MS = 30_000
 // SVN status XML still needs room for a large set of real changes, but must not
 // enumerate ignored build output just to discard it below.
 const MAX_SVN_STATUS_BUFFER_BYTES = 16 * 1024 * 1024
+const MAX_SVN_LIST_STATS_ENTRIES = 50
 const VCS_METADATA_DIRECTORY_NAMES = new Set(['.git', '.svn', '.hg', '.bzr', '.jj', '.sl'])
 const PLAINTEXT_FILE_EXTENSIONS = new Set([
   'asm', 'bash', 'bat', 'c', 'cc', 'cfg', 'cjs', 'cmake', 'cmd', 'conf', 'cpp', 'cs', 'css', 'csv', 'cts',
@@ -202,6 +203,7 @@ export type WorkspaceChangedFile = {
   status: WorkspaceFileStatus
   additions: number
   deletions: number
+  statsUnavailable?: boolean
   isDirectory?: boolean
   isSymlink?: boolean
 }
@@ -3272,14 +3274,7 @@ export class WorkspaceService {
           canonicalTarget,
         )
         const changes = await Promise.all(scopedEntries.map(async (statusEntry) => {
-          const stats = statusEntry.isDirectory
-            ? { kind: 'ok' as const, additions: 0, deletions: 0 }
-            : statusEntry.status === 'untracked'
-            ? await this.getUntrackedStats(statusEntry.absolutePath)
-            : await this.getSvnDiffStatsForCanonicalPath(
-                svnInfo.workspaceRoot,
-                statusEntry.absolutePath,
-              )
+          const stats = await this.getSvnListStats(svnInfo.workspaceRoot, statusEntry, scopedEntries.length > MAX_SVN_LIST_STATS_ENTRIES)
           return {
             path: path.posix.join(logicalRootPath, statusEntry.path),
             oldPath: statusEntry.oldPath
@@ -3288,6 +3283,7 @@ export class WorkspaceService {
             status: statusEntry.status,
             additions: stats.kind === 'ok' ? stats.additions : 0,
             deletions: stats.kind === 'ok' ? stats.deletions : 0,
+            ...(stats.kind === 'error' ? { statsUnavailable: true } : {}),
             ...(statusEntry.isDirectory ? { isDirectory: true } : {}),
           } satisfies WorkspaceChangedFile
         }))
@@ -3424,6 +3420,10 @@ export class WorkspaceService {
       if (stderr.includes('not a git repository')) {
         return { kind: 'not_git_repo' }
       }
+      if (stderr === 'GAMEBUDDY_PROJECT_GIT_UNAVAILABLE (svn:workspace)') {
+        const svnInfo = await this.getSvnWorkspaceInfo(workDir)
+        if (svnInfo.kind === 'ok') return { kind: 'not_git_repo' }
+      }
       return {
         kind: 'error',
         message: this.formatGitError(
@@ -3523,33 +3523,17 @@ export class WorkspaceService {
       workspaceInfo.canonicalWorkspaceRoot,
     )
     const changedFiles = await Promise.all(scopedEntries.map(async (entry) => {
-      const stats = entry.isDirectory
-        ? { kind: 'ok' as const, additions: 0, deletions: 0 }
-        : entry.status === 'untracked'
-        ? await this.getUntrackedStats(entry.absolutePath)
-        : await this.getSvnDiffStatsForCanonicalPath(svnRoot, entry.absolutePath)
-      if (stats.kind === 'error') throw new Error(stats.message)
+      const stats = await this.getSvnListStats(svnRoot, entry, scopedEntries.length > MAX_SVN_LIST_STATS_ENTRIES)
       return {
         path: entry.path,
         oldPath: entry.oldPath,
         status: entry.status,
-        additions: stats.additions,
-        deletions: stats.deletions,
+        additions: stats.kind === 'ok' ? stats.additions : 0,
+        deletions: stats.kind === 'ok' ? stats.deletions : 0,
+        ...(stats.kind === 'error' ? { statsUnavailable: true } : {}),
         ...(entry.isDirectory ? { isDirectory: true } : {}),
       } satisfies WorkspaceChangedFile
-    })).catch((error) => error as Error)
-
-    if (changedFiles instanceof Error) {
-      return {
-        state: 'error',
-        workDir: workspaceInfo.workspaceRoot,
-        repoName: path.basename(svnRoot),
-        branch: null,
-        isGitRepo: false,
-        changedFiles: [],
-        error: changedFiles.message,
-      }
-    }
+    }))
 
     const changedFileByPath = new Map(changedFiles.map((file) => [file.path, file]))
     for (const change of sessionChanges) {
@@ -3571,6 +3555,20 @@ export class WorkspaceService {
       isGitRepo: false,
       changedFiles: [...changedFileByPath.values()].sort((left, right) => left.path.localeCompare(right.path)),
     }
+  }
+
+  private async getSvnListStats(svnRoot: string, entry: ScopedStatusEntry, skipStats: boolean) {
+    if (entry.isDirectory) return { kind: 'ok' as const, additions: 0, deletions: 0 }
+    if (skipStats) return { kind: 'error' as const, message: 'Diff statistics unavailable for a large change list' }
+    if (entry.status === 'untracked') return this.getUntrackedStats(entry.absolutePath)
+    const targetParent = path.dirname(entry.absolutePath)
+    const cwd = await this.findNearestExistingDirectory(targetParent, svnRoot)
+    // The Unicode compatibility fallback would otherwise recursively scan the
+    // nearest existing ancestor solely to populate statistics in a list.
+    if (cwd !== targetParent && !/^[\x00-\x7f]+$/.test(path.relative(cwd, entry.absolutePath))) {
+      return { kind: 'error' as const, message: 'Diff statistics unavailable for missing parent' }
+    }
+    return this.getSvnDiffStatsForCanonicalPath(svnRoot, entry.absolutePath)
   }
 
   private async getSvnDiff(
@@ -3832,8 +3830,15 @@ export class WorkspaceService {
     // Windows SVN executable cannot accept losslessly, run without a target
     // argument and extract the matching diff block. A deleted parent cannot be
     // used as cwd, so widen only to the nearest existing ancestor in that case.
+    const asciiPrefix = cwd !== targetParent
+      ? targetPath.split(path.sep).filter((_part, index, parts) =>
+          index < parts.length - 1 && parts.slice(0, index + 1).every(part => /^[\x00-\x7f]+$/.test(part)),
+        ).join(path.sep)
+      : ''
     const args = canPassTargetPath
       ? ['diff', '--', targetPath]
+      : asciiPrefix
+      ? ['diff', '--', asciiPrefix.includes('@') ? `${asciiPrefix}@` : asciiPrefix]
       : ['diff', '--depth', cwd === targetParent ? 'files' : 'infinity']
     const result = await this.runSvn(cwd, args)
     if (result.code !== 0) {
@@ -3848,7 +3853,7 @@ export class WorkspaceService {
     const lossyWindowsTargetPath = normalizedTargetPath.replace(/[^\x00-\x7f]/g, '?')
     const blocks = result.stdout.split(/(?=^Index: )/m)
     const indexedBlocks = blocks.filter((block) => /^Index: /m.test(block))
-    const matchingBlock = indexedBlocks.find((block) => {
+    const matchingBlocks = indexedBlocks.filter((block) => {
       const indexPath = /^Index: (.+)\r?$/m.exec(block)?.[1]?.trim()
       if (!indexPath) return false
       const normalizedIndexPath = this.normalizeRelativePath(indexPath)
@@ -3860,7 +3865,13 @@ export class WorkspaceService {
     // Some Windows SVN builds replace every non-ASCII character in Index paths
     // with '?'. Match that deterministic lossy name before falling back to the
     // only changed target in a file-parent directory.
-    return { kind: 'ok', diff: matchingBlock ?? (indexedBlocks.length === 1 ? indexedBlocks[0]! : '') }
+    if (matchingBlocks.length > 1) {
+      return { kind: 'error', message: 'Cannot identify SVN diff: multiple paths have the same encoded name.' }
+    }
+    if (!matchingBlocks.length && cwd !== targetParent) {
+      return { kind: 'error', message: 'Cannot identify SVN diff for the requested path.' }
+    }
+    return { kind: 'ok', diff: matchingBlocks[0] ?? (cwd === targetParent && indexedBlocks.length === 1 ? indexedBlocks[0]! : '') }
   }
 
   private parseSvnStatus(item: string, props: string): WorkspaceFileStatus | null {

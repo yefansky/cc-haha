@@ -146,10 +146,13 @@ export function EmptySession() {
   const [dismissedBypassWarning, setDismissedBypassWarning] = useState(false)
   const lastPluginReloadSummary = usePluginStore((state) => state.lastReloadSummary)
   const draftRuntimeSelection = useSessionRuntimeStore((state) => state.selections[DRAFT_RUNTIME_SELECTION_KEY])
+  const displayedDraftSelection = draftRuntimeSelection ?? resolveActiveProviderRuntimeSelection(
+    activeProviderId, activeProviderName, providers, currentModel?.id,
+  ) ?? (currentModel?.id ? { providerId: null, modelId: currentModel.id } : undefined)
   const draftRuntimeSelectionKey = draftRuntimeSelection
     ? `${draftRuntimeSelection.providerId ?? 'official'}:${draftRuntimeSelection.modelId}:${draftRuntimeSelection.effortLevel ?? 'auto'}`
     : undefined
-  const draftModelLabel = draftRuntimeSelection?.modelId ?? currentModel?.name ?? currentModel?.id
+  const draftModelLabel = displayedDraftSelection?.modelId ?? currentModel?.name ?? currentModel?.id
   const isMobileComposer = useMobileViewport() && !isDesktopRuntime()
 
   useEffect(() => {
@@ -817,6 +820,7 @@ export function EmptySession() {
                     chatState="idle"
                     messageCount={0}
                     runtimeSelectionKey={draftRuntimeSelectionKey}
+                    runtimeSelection={displayedDraftSelection ? { providerId: displayedDraftSelection.providerId ?? 'claude-official', modelId: displayedDraftSelection.modelId } : undefined}
                     fallbackModelLabel={draftModelLabel}
                     draft
                     compact={isMobileComposer}

@@ -2,15 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
-const { sessionsApiMock, runtimeMocks } = vi.hoisted(() => ({
+const { sessionsApiMock, modelsApiMock, runtimeMocks } = vi.hoisted(() => ({
   sessionsApiMock: {
     getInspection: vi.fn(),
   },
+  modelsApiMock: { getContextWindow: vi.fn() },
   runtimeMocks: {
     isMobileViewport: false,
     isDesktopRuntime: false,
   },
 }))
+
+vi.mock('../../api/models', () => ({ modelsApi: modelsApiMock }))
 
 vi.mock('../../hooks/useMobileViewport', () => ({
   useMobileViewport: () => runtimeMocks.isMobileViewport,
@@ -71,6 +74,7 @@ describe('ContextUsageIndicator request behavior', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    sessionsApiMock.getInspection.mockResolvedValue({ contextStatus: { source: 'none', freshness: 'unavailable', refreshing: false } })
     useSettingsStore.setState({ locale: 'en' })
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
@@ -80,6 +84,7 @@ describe('ContextUsageIndicator request behavior', () => {
 
   afterEach(() => {
     cleanup()
+    sessionsApiMock.getInspection.mockReset()
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       value: originalVisibility,
@@ -187,6 +192,40 @@ describe('ContextUsageIndicator request behavior', () => {
     })
   })
 
+  it('shows the selected model window in a draft without inventing usage or starting inspection', async () => {
+    modelsApiMock.getContextWindow.mockResolvedValue({ modelId: 'm', contextWindow: 1_048_576 })
+    render(<ContextUsageIndicator draft chatState="idle" messageCount={0} runtimeSelection={{ providerId: 'p', modelId: 'm' }} />)
+    await waitFor(() => expect(modelsApiMock.getContextWindow).toHaveBeenCalledWith('p', 'm'))
+    fireEvent.click(screen.getByTestId('context-usage-indicator'))
+    expect(await screen.findByTestId('context-usage-popover')).toHaveTextContent('-- / 1048.6K Tokens')
+    expect(screen.getByTestId('context-usage-indicator')).toHaveTextContent('--')
+    expect(sessionsApiMock.getInspection).not.toHaveBeenCalled()
+  })
+
+  it('discards late windows from a previous provider and prefers live context after the first turn', async () => {
+    const previous = deferred<{ modelId: string; contextWindow: number | null }>()
+    modelsApiMock.getContextWindow.mockImplementation((providerId: string) => providerId === 'a'
+      ? previous.promise : Promise.resolve({ modelId: 'm', contextWindow: 128_000 }))
+    sessionsApiMock.getInspection.mockResolvedValue(baseInspection)
+    const { rerender } = render(<ContextUsageIndicator sessionId="s" chatState="idle" messageCount={0} runtimeSelection={{ providerId: 'a', modelId: 'm' }} />)
+    rerender(<ContextUsageIndicator sessionId="s" chatState="idle" messageCount={0} runtimeSelection={{ providerId: 'b', modelId: 'm' }} />)
+    await waitFor(() => expect(modelsApiMock.getContextWindow).toHaveBeenCalledTimes(2))
+    await act(async () => { previous.resolve({ modelId: 'm', contextWindow: 500_000 }); await previous.promise })
+    fireEvent.click(screen.getByTestId('context-usage-indicator'))
+    expect(await screen.findByTestId('context-usage-popover')).toHaveTextContent('-- / 128K Tokens')
+    rerender(<ContextUsageIndicator sessionId="s" chatState="thinking" messageCount={1} runtimeSelection={{ providerId: 'b', modelId: 'm' }} />)
+    await waitFor(() => expect(screen.getByTestId('context-usage-indicator')).toHaveTextContent('21%'))
+    expect(screen.getByTestId('context-usage-popover')).toHaveTextContent('200K Tokens')
+  })
+
+  it('leaves an unknown empty-session window unavailable', async () => {
+    modelsApiMock.getContextWindow.mockResolvedValue({ modelId: 'm', contextWindow: null })
+    render(<ContextUsageIndicator draft chatState="idle" messageCount={0} runtimeSelection={{ providerId: 'p', modelId: 'm' }} />)
+    await waitFor(() => expect(modelsApiMock.getContextWindow).toHaveBeenCalled())
+    fireEvent.click(screen.getByTestId('context-usage-indicator'))
+    expect(await screen.findByTestId('context-usage-popover')).not.toHaveTextContent('0 Tokens')
+  })
+
   it('starts a new auto inspection when the runtime identity changes', async () => {
     sessionsApiMock.getInspection.mockImplementation(() => new Promise(() => {}))
 
@@ -266,6 +305,141 @@ describe('ContextUsageIndicator request behavior', () => {
 
     await waitFor(() => expect(screen.getByTestId('context-usage-indicator')).toHaveTextContent('18%'))
     expect(screen.queryByLabelText('Context usage loading')).not.toBeInTheDocument()
+  })
+
+  it('replaces a transcript estimate with the live categorized breakdown when idle', async () => {
+    vi.useFakeTimers()
+    try {
+      sessionsApiMock.getInspection
+        .mockResolvedValueOnce({ ...baseInspection, context: undefined,
+          contextEstimate: { ...baseInspection.context, percentage: 18, categories: [{ name: 'Input tokens', tokens: 36_000, color: '#000' }] },
+          contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: true } })
+        .mockResolvedValueOnce({ ...baseInspection, contextStatus: { source: 'live', freshness: 'fresh', refreshing: false } })
+        .mockResolvedValue(baseInspection)
+      render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(screen.getByTestId('context-usage-indicator')).toHaveTextContent('18%')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId('context-usage-indicator')).toHaveTextContent('21%')
+      await act(async () => { fireEvent.click(screen.getByTestId('context-usage-indicator')); await Promise.resolve() })
+      expect(screen.getByTestId('context-usage-popover')).toHaveTextContent('Messages')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('bounds background retries when the server keeps reporting an in-flight live request', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = { ...baseInspection, context: undefined, contextEstimate: baseInspection.context,
+        contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: true } }
+      sessionsApiMock.getInspection.mockImplementation(async () => ({ ...pending, contextStatus: { ...pending.contextStatus } }))
+      render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      for (const delay of [1_000, 2_000, 4_000, 8_000, 8_000, 60_000]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
+      }
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(6)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('can receive a late live result after the 20-second server deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = { ...baseInspection, context: undefined, contextEstimate: { ...baseInspection.context, percentage: 18 },
+        contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: true } }
+      sessionsApiMock.getInspection.mockImplementation(async () => Date.now() - started >= 20_000
+        ? { ...baseInspection, contextStatus: { source: 'live', freshness: 'fresh', refreshing: false } }
+        : { ...pending, contextStatus: { ...pending.contextStatus } })
+      const started = Date.now()
+      render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      for (const delay of [1_000, 2_000, 4_000, 8_000, 8_000]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
+      }
+      expect(screen.getByTestId('context-usage-indicator')).toHaveTextContent('21%')
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(6)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('cancels scheduled estimate retries when unmounted', async () => {
+    vi.useFakeTimers()
+    try {
+      sessionsApiMock.getInspection.mockResolvedValue({ ...baseInspection, context: undefined, contextEstimate: baseInspection.context,
+        contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: true } })
+      const { unmount } = render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      unmount()
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('waits while hidden and requests the live breakdown when visible again', async () => {
+    vi.useFakeTimers()
+    try {
+      sessionsApiMock.getInspection
+        .mockResolvedValueOnce({ ...baseInspection, context: undefined, contextEstimate: baseInspection.context,
+          contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: true } })
+        .mockResolvedValueOnce({ ...baseInspection, contextStatus: { source: 'live', freshness: 'fresh', refreshing: false } })
+      render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(1)
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await Promise.resolve() })
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId('context-usage-indicator')).toHaveTextContent('21%')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('stops background retries after the server reports a failed live request', async () => {
+    vi.useFakeTimers()
+    try {
+      sessionsApiMock.getInspection
+        .mockResolvedValueOnce({ ...baseInspection, context: undefined, contextEstimate: baseInspection.context,
+          contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: true } })
+        .mockResolvedValueOnce({ ...baseInspection, context: undefined, contextEstimate: baseInspection.context,
+          contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: false } })
+      render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('cancels the estimate retry when switching sessions', async () => {
+    vi.useFakeTimers()
+    try {
+      sessionsApiMock.getInspection
+        .mockResolvedValueOnce({ ...baseInspection, context: undefined, contextEstimate: baseInspection.context,
+          contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: true } })
+        .mockResolvedValue(baseInspection)
+      const { rerender } = render(<ContextUsageIndicator sessionId="first" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      rerender(<ContextUsageIndicator sessionId="second" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(2)
+      expect(sessionsApiMock.getInspection.mock.calls.map(call => call[0])).toEqual(['first', 'second'])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('cancels the estimate retry when switching models in one session', async () => {
+    vi.useFakeTimers()
+    try {
+      sessionsApiMock.getInspection
+        .mockResolvedValueOnce({ ...baseInspection, context: undefined, contextEstimate: baseInspection.context,
+          contextStatus: { source: 'transcript', freshness: 'estimated', refreshing: true } })
+        .mockResolvedValue(baseInspection)
+      const { rerender } = render(<ContextUsageIndicator sessionId="same" runtimeSelectionKey="first" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      rerender(<ContextUsageIndicator sessionId="same" runtimeSelectionKey="second" chatState="idle" messageCount={1} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(sessionsApiMock.getInspection).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
   })
 
   it('keeps same-identity context visible when the server reports pending refresh', async () => {

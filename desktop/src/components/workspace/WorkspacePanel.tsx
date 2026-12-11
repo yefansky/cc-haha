@@ -1,3 +1,4 @@
+import { NavigatorPluginSlot } from '@/pluginHost/NavigatorPluginSlot'
 import { resolveMarkdownDocumentLink, scrollToMarkdownFragment } from '@/lib/markdownNavigation'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import { CircleAlert, Code2, Eye, EyeOff, Pin, FileText, FolderOpen, FolderPlus, GitCompareArrows, Link2, MessageCircle, PanelRightClose, PanelRightOpen, RefreshCw, Search, X } from 'lucide-react'
@@ -1346,10 +1347,10 @@ function TreeNode({
         {entry.isSymlink ? <Link2 size={12} aria-label="软链接" className="shrink-0 text-[var(--color-text-tertiary)]" /> : null}
         {changedFile ? (
           <>
-            <span className="shrink-0 font-[var(--font-mono)] text-[10px]">
+            {!changedFile.statsUnavailable && <span className="shrink-0 font-[var(--font-mono)] text-[10px]">
               <span className="text-[var(--color-success)]">+{changedFile.additions}</span>
               <span className="ml-1 text-[var(--color-error)]">-{changedFile.deletions}</span>
-            </span>
+            </span>}
             <FileStatusBadge status={changedFile.status} />
           </>
         ) : null}
@@ -1361,10 +1362,12 @@ function TreeNode({
     <div>
       <button
         type="button"
+        data-workspace-file-path={entry.path}
         onClick={() => onToggle(entry.path)}
         onContextMenu={(event) => onFileContextMenu(event, entry.path, true)}
         aria-expanded={isVisuallyExpanded}
-        className="group mx-2 flex h-8 w-[calc(100%-16px)] items-center gap-2 rounded-[var(--radius-md)] pr-2 text-left transition-colors hover:bg-[var(--color-surface-hover)]"
+        aria-current={activePath === entry.path ? "location" : undefined}
+        className={`group mx-2 flex h-8 w-[calc(100%-16px)] items-center gap-2 rounded-[var(--radius-md)] pr-2 text-left transition-colors hover:bg-[var(--color-surface-hover)] ${activePath === entry.path ? "bg-[var(--color-surface-selected)]" : ""}`}
         style={{ paddingLeft: indent }}
       >
         <span aria-hidden="true" className="material-symbols-outlined shrink-0 text-[18px] text-[var(--color-text-tertiary)] transition-colors group-hover:text-[var(--color-text-primary)]">
@@ -1445,6 +1448,9 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
   const t = useTranslation()
   const addToast = useUIStore((state) => state.addToast)
   const [filterQuery, setFilterQuery] = useState('')
+  const [pluginSelectedPath, setPluginSelectedPath] = useState<string | null>(null)
+  const pluginRevealGeneration = useRef(0)
+  useEffect(() => { setPluginSelectedPath(null); pluginRevealGeneration.current++ }, [sessionId])
   const [plainTextOnly, setPlainTextOnly] = useState(true)
   const [changedVersionFilter, setChangedVersionFilter] = useState<ChangedVersionFilter>('all')
   const [versionManagement, setVersionManagement] = useState(false)
@@ -1528,6 +1534,44 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
   const navigatorWidthRef = useRef(navigatorWidth)
   navigatorWidthRef.current = navigatorWidth
 
+  const revealPluginPath = async (target: string, options?: { preserveFocus?: boolean; collapseOthers?: boolean }) => {
+    const generation = ++pluginRevealGeneration.current
+    const root = (status?.workDir || sessionRecord?.workDir || projectPath).replace(/\\/g, '/').replace(/\/+$/, '')
+    const normalized = target.replace(/\\/g, '/')
+    const absolute = /^(?:[A-Za-z]:\/|\/)/.test(normalized)
+    const sameRoot = normalized.toLowerCase().startsWith(`${root.toLowerCase()}/`)
+    if (absolute && !sameRoot) throw new Error('Target is outside this session workspace')
+    const relative = absolute ? normalized.slice(root.length + 1) : normalized
+    const parts = relative.split('/').filter(Boolean)
+    if (!parts.length || parts.some((part) => part === '.' || part === '..')) throw new Error('Invalid workspace path')
+    setActiveView(sessionId, 'all')
+    setFilterQuery('')
+    setVersionManagement(false)
+    setIsNavigatorOpen(true)
+    if (options?.collapseOthers) useWorkspacePanelStore.setState((state) => ({ expandedPathsBySession: { ...state.expandedPathsBySession, [sessionId]: [] } }))
+    await loadTree(sessionId, '')
+    let parent = ''
+    for (const part of parts.slice(0, -1)) {
+      if (generation !== pluginRevealGeneration.current) return
+      const entries = useWorkspacePanelStore.getState().treeBySessionPath[sessionId]?.[parent]?.entries ?? []
+      const entry = entries.find((candidate) => candidate.name.toLowerCase() === part.toLowerCase() && candidate.isDirectory)
+      if (!entry) throw new Error('Directory not found in workspace tree')
+      if (!(useWorkspacePanelStore.getState().expandedPathsBySession[sessionId] ?? []).includes(entry.path)) await toggleTreeNode(sessionId, entry.path)
+      else if (!useWorkspacePanelStore.getState().treeBySessionPath[sessionId]?.[entry.path]) await loadTree(sessionId, entry.path)
+      parent = entry.path
+    }
+    if (generation !== pluginRevealGeneration.current) return
+    const entries = useWorkspacePanelStore.getState().treeBySessionPath[sessionId]?.[parent]?.entries ?? []
+    const entry = entries.find((candidate) => candidate.name.toLowerCase() === parts[parts.length - 1]?.toLowerCase())
+    if (!entry) throw new Error('Target not found in workspace tree')
+    setPluginSelectedPath(entry.path)
+    requestAnimationFrame(() => {
+      if (generation !== pluginRevealGeneration.current) return
+      const items = navigatorRef.current?.querySelectorAll<HTMLElement>('[data-workspace-file-path]') ?? []
+      for (const item of items) if (item.dataset.workspaceFilePath === entry.path) { item.scrollIntoView?.({ block: 'center' }); if (!options?.preserveFocus) item.focus(); break }
+    })
+  }
+
   const rootTree = treeByPath['']
   const rootTreeKey = makeTreeStateKey(sessionId, '')
   const rootTreeLoading = treeLoadingByPath[rootTreeKey] ?? false
@@ -1569,7 +1613,7 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
   const displayedWorkspaceSearch = activeWorkspaceSearch ?? workspaceSearch
   const visibleSearchEntries = displayedWorkspaceSearch?.entries.filter(searchEntryVisible) ?? []
   const expandedPathSet = new Set(expandedPaths)
-  const activeTreePath = activePreviewTab?.path ?? null
+  const activeTreePath = pluginSelectedPath ?? activePreviewTab?.path ?? null
   const activeChangedFile = activePreviewTab
     ? status?.changedFiles.find((file) => file.path === activePreviewTab.path) ?? null
     : null
@@ -2050,6 +2094,7 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
   }
 
   const handleOpenFile = (path: string) => {
+    setPluginSelectedPath(null)
     const proceed = () => {
       if (!isVscodeLayout) setIsNavigatorOpen(false)
       void openPreview(sessionId, path, 'file')
@@ -2581,7 +2626,7 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
         >
           <FileText size={15} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
           <span className="min-w-0 truncate font-mono font-medium text-[var(--color-text-primary)]">{activePreviewTab.path}</span>
-          {activeChangedFile && (
+          {activeChangedFile && !activeChangedFile.statsUnavailable && (
             <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
               <span className="text-[var(--color-success)]">+{activeChangedFile.additions}</span>
               <span className="text-[var(--color-error)]">-{activeChangedFile.deletions}</span>
@@ -3098,6 +3143,11 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
                 </div>
               )}
             </header>
+
+            <div className="flex shrink-0 flex-wrap items-center border-b border-[var(--color-border)]">
+              <NavigatorPluginSlot slot="navigator.toolbar" context={{ sessionId, projectPath, searchQuery: filterQuery, versionManagement, revealPath: revealPluginPath, cancelReveal: () => { pluginRevealGeneration.current++ } }} />
+            </div>
+            <NavigatorPluginSlot slot="navigator.panel" context={{ sessionId, projectPath, searchQuery: filterQuery, versionManagement, revealPath: revealPluginPath, cancelReveal: () => { pluginRevealGeneration.current++ } }} />
 
             {versionManagement && status?.state === 'ok' && status.vcs === 'svn' && (
               <WorkspaceSvnCommit key={sessionId} sessionId={sessionId} workDir={status.workDir}

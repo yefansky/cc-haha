@@ -66,3 +66,14 @@ Electron 主进程另外管理系统能力、服务进程和网关凭据；浏�
 相关代码变化后，更新对应专题的结论与证据，再重新生成受影响文件的快照。不要为了让哈希检查通过而直接覆盖快照，也不要把这次文档核验改写为产品测试通过。历史来源正文保持不变，新抓取另建日期目录。
 
 本目录供 fork 内 agent 使用，没有加入公开站点 `docs/` 发布树；本次没有提交、推送或发布。这里没有复制私人大脑的人格、私人任务过程、账号或运行配置。
+
+## 安卓壳与整合网桥（2026-12-09）
+
+- [mobile-app](../mobile-app/README.md)：原生Android系统WebView壳，固定HTTPS网桥来源、独立Cookie、AndroidKeyStore加密保存登录成功的账号；不改桌面/H5实现。
+- [bridge](../bridge/UPSTREAM.md)：从独立网桥已提交基线整合的Python源码，保留原启动和测试方式，不包含运行数据；来源提交与后续同步边界见该目录说明。
+- [.github/workflows/android-apk.yml](../.github/workflows/android-apk.yml)：手机版目录变更触发独立APK构建，不改桌面版本号。
+- 验证边界：模拟器流程结果与生产APK验证状态以mobile-app验收记录为准，测试上游不冒充真实远程桌面聊天验收。
+
+- 安卓更新：`mobile-app/AppUpdater`（源码在app/src/main/java/com/cchaha/mobile）负责独立频道检查、校验下载和系统安装；`scripts/publish_release.py`维护android-v*版本Release与android-latest清单，均不占用桌面Latest；仅mobile-app目录推送触发。
+
+- 安卓窗口边距候选修复：MainActivity 根布局负责系统栏边距，向网页子视图移除已应用的系统栏及刘海边距；API30+ 保留键盘 insets。模拟输入回归已验，实际会话页面和手机视觉效果待验。

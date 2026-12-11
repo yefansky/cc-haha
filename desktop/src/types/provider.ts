@@ -45,6 +45,7 @@ export type ProviderModelCapability =
 
 export type ProviderModelCatalogEntry = {
   id: string
+  contextWindow?: number
   name?: string
   description?: string
   capabilities: ProviderModelCapability[]
@@ -84,6 +85,7 @@ export type CreateProviderInput = {
   apiFormat?: ApiFormat
   runtimeKind?: ProviderRuntimeKind
   models: ModelMapping
+  modelCatalog?: ProviderModelCatalogEntry[]
   model1mSupport?: Model1mSupport
   autoCompactWindow?: number
   modelContextWindows?: ModelContextWindows
@@ -101,6 +103,7 @@ export type UpdateProviderInput = {
   apiFormat?: ApiFormat
   runtimeKind?: ProviderRuntimeKind
   models?: ModelMapping
+  modelCatalog?: ProviderModelCatalogEntry[] | null
   model1mSupport?: Model1mSupport | null
   autoCompactWindow?: number | null
   modelContextWindows?: ModelContextWindows | null
@@ -189,6 +192,7 @@ export type CcSwitchImportResult = {
 export type ProviderModelInfo = {
   id: string
   ownedBy?: string
+  contextWindow?: number
 }
 
 export type ProviderModelsInput = {

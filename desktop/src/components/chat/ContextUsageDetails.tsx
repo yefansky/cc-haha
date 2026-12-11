@@ -1,6 +1,6 @@
 import type { ContextBreakdownRow } from '../../lib/contextBreakdown'
 
-export type ContextUsageDetailsStatus = 'ready' | 'pending' | 'loading' | 'unavailable'
+export type ContextUsageDetailsStatus = 'ready' | 'window' | 'pending' | 'loading' | 'unavailable'
 
 export type ContextUsageDetailsProps = {
   variant: 'popover' | 'sheet'
@@ -50,7 +50,7 @@ function CategoryBars({ categories, maxTokens }: {
     <div className="mt-4">
       <div data-testid="context-stacked-bar" className="mb-3 flex h-1.5 overflow-hidden rounded-full bg-[var(--color-surface-hover)]" aria-hidden="true">
         {categories.map(category => (
-          <span key={category.name} title={`${category.label}: ${exactTokens(category.tokens)}`}
+          <span key={category.name} title={category.unavailable ? category.label : `${category.label}: ${exactTokens(category.tokens)}`}
             className="h-full shrink-0" style={{ backgroundColor: category.color, width: `${maxTokens > 0 ? category.tokens / maxTokens * 100 : 0}%` }} />
         ))}
       </div>
@@ -59,9 +59,9 @@ function CategoryBars({ categories, maxTokens }: {
         {categories.map(category => {
           const row = (
             <span className="flex min-w-0 flex-1 items-center gap-2 py-1 text-xs">
-              <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: category.color }} />
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: category.color }} />
               <span className="min-w-0 flex-1 break-words text-[var(--color-text-primary)]">{category.label}</span>
-              <span title={exactTokens(category.tokens)} className="shrink-0 font-mono tabular-nums text-[var(--color-text-secondary)]">{formatTokens(category.tokens)}</span>
+              <span title={category.unavailable ? undefined : exactTokens(category.tokens)} className="shrink-0 font-mono tabular-nums text-[var(--color-text-secondary)]">{category.unavailable ? '--' : formatTokens(category.tokens)}</span>
             </span>
           )
           return category.items.length || category.hint ? (
@@ -122,7 +122,11 @@ export function ContextUsageDetails({
           )}
         </div>
 
-        {status === 'ready' ? (
+        {status === 'window' ? (
+          <div className="mt-5 text-sm text-[var(--color-text-secondary)]">
+            {labels.used} / {labels.window}: -- / {formatTokens(maxTokens, true)} Tokens
+          </div>
+        ) : status === 'ready' ? (
           <div className="mt-5">
             <div className="mb-3 text-right font-mono text-xs text-[var(--color-text-secondary)]" title={`${exactTokens(usedTokens)} / ${exactTokens(maxTokens)}`}>
               ~{formatTokens(usedTokens)} / {maxTokens > 0 ? formatTokens(maxTokens, true) : '--'} Tokens
@@ -184,7 +188,12 @@ export function ContextUsageDetails({
         </div>
       </div>
 
-      {status === 'ready' ? (
+      {status === 'window' ? (
+        <div className="mt-3 flex items-baseline justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
+          <span>{labels.used} / {labels.window}</span>
+          <span className="font-mono tabular-nums">-- / {formatTokens(maxTokens, true)} Tokens</span>
+        </div>
+      ) : status === 'ready' ? (
         <>
           <div className="mt-3 flex items-baseline justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
             <span>{labels.used} / {labels.window}</span>

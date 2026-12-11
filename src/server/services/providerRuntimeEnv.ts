@@ -3,6 +3,7 @@ import * as path from 'path'
 
 import { getClaudeCodeModelCapabilities } from '../../shared/modelReasoning.js'
 import { MODEL_CONTEXT_WINDOWS_ENV_KEY } from '../../utils/model/modelContextWindows.js'
+import { SEASUN_OFFICIAL_MAX_INPUT_TOKENS, SEASUN_OFFICIAL_MODEL_WINDOWS } from '../providerIntegrations/seasun/officialModelWindows.js'
 import {
   IMAGE_GENERATION_API_KEY_ENV_KEY,
   IMAGE_GENERATION_BASE_URL_ENV_KEY,
@@ -60,6 +61,7 @@ export const MANAGED_PROVIDER_ENV_KEYS = [
   'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
   ATTRIBUTION_HEADER_ENV_KEY,
   MODEL_CONTEXT_WINDOWS_ENV_KEY,
+  'CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS',
   OPENAI_OAUTH_PROVIDER_ENV_KEY,
   OPENAI_CODEX_OAUTH_FILE_ENV_KEY,
   GROK_OAUTH_PROVIDER_ENV_KEY,
@@ -387,6 +389,22 @@ function getPresetModelContextWindows(presetId: string): Record<string, number> 
   return PROVIDER_PRESETS.find((preset) => preset.id === presetId)?.modelContextWindows ?? {}
 }
 
+export function getProviderModelContextWindows(
+  provider: Pick<SavedProvider, 'presetId' | 'baseUrl' | 'modelCatalog' | 'modelContextWindows'>,
+): Record<string, number> {
+  const isSeasunOfficialRoute = provider.presetId === 'seasun' &&
+    ['https://aihub.seasungame.com/aidirect', 'https://aihub.seasungame.com/airoute']
+      .includes(provider.baseUrl.replace(/\/+$/, ''))
+  return {
+    ...getPresetModelContextWindows(provider.presetId),
+    ...(isSeasunOfficialRoute ? SEASUN_OFFICIAL_MODEL_WINDOWS : {}),
+    ...Object.fromEntries((provider.modelCatalog ?? [])
+      .filter((model) => Number.isSafeInteger(model.contextWindow) && model.contextWindow! >= 16000 && model.contextWindow! <= 10000000)
+      .map((model) => [model.id, model.contextWindow!])),
+    ...(provider.modelContextWindows ?? {}),
+  }
+}
+
 function getProviderCapabilityEnv(
   provider: SavedProvider,
   models: SavedProvider['models'],
@@ -467,10 +485,10 @@ export function buildProviderManagedEnv(
 
   const models = normalizeModelMapping(provider.models)
   const runtimeModels = applyModel1mSupportMapping(models, provider.model1mSupport)
-  const modelContextWindows = {
-    ...getPresetModelContextWindows(provider.presetId),
-    ...(provider.modelContextWindows ?? {}),
-  }
+  const isSeasunOfficialRoute = provider.presetId === 'seasun' &&
+    ['https://aihub.seasungame.com/aidirect', 'https://aihub.seasungame.com/airoute']
+      .includes(provider.baseUrl.replace(/\/+$/, ''))
+  const modelContextWindows = getProviderModelContextWindows(provider)
 
   const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
   const providerCapabilityEnv = getProviderCapabilityEnv(provider, models)
@@ -484,6 +502,9 @@ export function buildProviderManagedEnv(
     }),
     ...(Object.keys(modelContextWindows).length > 0 && {
       [MODEL_CONTEXT_WINDOWS_ENV_KEY]: JSON.stringify(modelContextWindows),
+    }),
+    ...(isSeasunOfficialRoute && {
+      CLAUDE_CODE_MODEL_MAX_INPUT_TOKENS: JSON.stringify(SEASUN_OFFICIAL_MAX_INPUT_TOKENS),
     }),
     ...(apiFormat === 'anthropic' && {
       ENABLE_TOOL_SEARCH: provider.toolSearchEnabled === false ? 'false' : 'true',

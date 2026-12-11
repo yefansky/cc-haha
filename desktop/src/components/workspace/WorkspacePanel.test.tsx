@@ -1,3 +1,4 @@
+import { uiPluginRegistry } from '@/pluginHost/registry'
 vi.mock('../../../../src/server/services/diagnosticsService', () => ({ diagnosticsService: {} }))
 vi.mock('../../../../src/server/services/persistentStorageMigrations', () => ({ ensurePersistentStorageUpgraded: async () => {} }))
 import * as fs from 'node:fs/promises'
@@ -429,6 +430,34 @@ describe('WorkspacePanel', () => {
     if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
     await fs.rm(foldersConfigDir, { recursive: true, force: true })
+  })
+
+  it('shares the file search with plugins and removes them from version management', async () => {
+    const dispose = uiPluginRegistry.register({ id: 'test-search-context', name: 'Test', defaultEnabled: true, contributions: [{ id: 'search', slot: 'navigator.panel', fileTreeOnly: true, component: ({ searchQuery }) => <span>Plugin query: {searchQuery}</span> }] })
+    try {
+      await act(() => useWorkspacePanelStore.getState().openPanel('plugin-session'))
+      const view = await renderPanel('plugin-session')
+      fireEvent.change(view.getByPlaceholderText('Search all files...'), { target: { value: 'needle' } })
+      expect(view.getByText('Plugin query: needle')).toBeTruthy()
+      await clickElement(view.getByRole('tab', { name: 'Source control' }))
+      expect(view.queryByText('Plugin query: needle')).toBeNull()
+    } finally { cleanup(); dispose() }
+  })
+
+  it('lets a plugin reveal a nested folder using the real tree actions', async () => {
+    const trees: Record<string, { name: string; path: string; isDirectory: boolean }[]> = {
+      '': [{ name: 'src', path: 'src', isDirectory: true }],
+      src: [{ name: 'nested', path: 'src/nested', isDirectory: true }],
+    }
+    getMocks().getWorkspaceTreeMock.mockImplementation(async (_sessionId: string, treePath = '') => ({ state: 'ok', path: treePath, entries: trees[treePath] ?? [] }))
+    const dispose = uiPluginRegistry.register({ id: 'test-reveal', name: 'Test', defaultEnabled: true, contributions: [{ id: 'button', slot: 'navigator.toolbar', component: ({ revealPath }) => <button onClick={() => void revealPath('/repo/src/nested')}>Plugin reveal</button> }] })
+    try {
+      await act(() => useWorkspacePanelStore.getState().openPanel('plugin-session'))
+      const view = await renderPanel('plugin-session')
+      await clickElement(view.getByText('Plugin reveal'))
+      await waitFor(() => expect(view.getByText('nested').closest('button')?.getAttribute('aria-current')).toBe('location'))
+      expect(getMocks().getWorkspaceTreeMock).toHaveBeenCalledWith('plugin-session', 'src')
+    } finally { cleanup(); dispose() }
   })
 
   it('stays hidden when the panel is closed', async () => {
@@ -971,6 +1000,34 @@ describe('WorkspacePanel', () => {
     expect(row.getAttribute('aria-current')).toBe('true')
     expect(row.className).toContain('bg-[var(--color-info-container)]')
     expect(view.getByLabelText(statusLabel).textContent).toBe(status === 'modified' ? 'M' : 'A')
+  })
+
+  it('keeps the status badge but hides unavailable diff counts in the tree and preview', async () => {
+    const sessionId = 'session-unavailable-stats'
+    await setWorkspaceState((state) => ({
+      ...state,
+      panelBySession: { ...state.panelBySession, [sessionId]: { isOpen: true, activeView: 'changed', hasUserSelectedView: true } },
+      statusBySession: { ...state.statusBySession, [sessionId]: {
+        state: 'ok', workDir: '/repo', repoName: 'repo', branch: null, isGitRepo: false, vcs: 'svn',
+        changedFiles: [{ path: 'src/app.ts', status: 'modified', additions: 0, deletions: 0, statsUnavailable: true }],
+      } },
+      previewTabsBySession: { ...state.previewTabsBySession, [sessionId]: [{
+        id: 'file:src/app.ts', path: 'src/app.ts', kind: 'file', title: 'app.ts', state: 'ok',
+        content: 'const app = true', language: 'typescript', size: 16,
+      }] },
+      activePreviewTabIdBySession: { ...state.activePreviewTabIdBySession, [sessionId]: 'file:src/app.ts' },
+    }))
+
+    const view = await renderPanel(sessionId)
+    await clickElement(view.getByRole('button', { name: 'Expand all' }))
+    const row = view.container.querySelector('[data-workspace-file-path="src/app.ts"]')
+    if (!row) throw new Error('Changed file row was not rendered')
+    expect(within(row as HTMLElement).getByLabelText('Modified').textContent).toBe('M')
+    expect(row.textContent).not.toContain('+0')
+    expect(row.textContent).not.toContain('-0')
+    const header = view.getByTestId('workspace-preview-header')
+    expect(header.textContent).not.toContain('+0')
+    expect(header.textContent).not.toContain('-0')
   })
 
   it('keeps navigator controls and filter feedback in one header when no file is open', async () => {

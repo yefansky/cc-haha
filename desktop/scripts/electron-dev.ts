@@ -297,7 +297,9 @@ async function main() {
     cwd: desktopRoot,
     env: childEnv,
     stdio: 'inherit',
-    windowsHide: true,
+    // This is the interactive desktop app. SW_HIDE suppresses its first show()
+    // on Windows even after the renderer has loaded successfully.
+    windowsHide: false,
   })
 
   const exitCode = await new Promise<number>((resolve, reject) => {

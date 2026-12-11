@@ -12,7 +12,7 @@ import { hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import { logError } from '../../utils/log.js'
 import { getOpenAICodexContextWindowForModel } from '../../services/openaiAuth/models.js'
-import { getConfiguredOrBuiltInModelContextWindow } from '../../utils/model/modelContextWindows.js'
+import { getConfiguredOrBuiltInModelContextWindow, getModelMaxInputTokensFromEnv } from '../../utils/model/modelContextWindows.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import { getMaxOutputTokensForModel } from '../api/claude.js'
@@ -59,7 +59,11 @@ export function getEffectiveContextWindowSize(model: string): number {
     }
   }
 
-  return contextWindow - reservedTokensForSummary
+  // Input and output share the total window, while some endpoints also impose
+  // a smaller independent input ceiling. Both must hold for the next request.
+  const totalWindowBudget = contextWindow - reservedTokensForSummary
+  const maxInputTokens = getModelMaxInputTokensFromEnv(model)
+  return maxInputTokens === undefined ? totalWindowBudget : Math.min(totalWindowBudget, maxInputTokens)
 }
 
 export type AutoCompactTrackingState = {

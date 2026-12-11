@@ -16,6 +16,7 @@ import { hasOpenAIAuthLogin } from '../../utils/auth.js'
 import { getOpenAICodexModelCatalog } from '../../services/openaiAuth/modelCatalog.js'
 import {
   OPENAI_DEFAULT_MAIN_MODEL,
+  getOpenAICodexContextWindowForModel,
   type OpenAIModelCatalogEntry,
 } from '../../services/openaiAuth/models.js'
 import {
@@ -34,7 +35,10 @@ import {
   isGrokOfficialProviderId,
 } from '../services/grokOfficialProvider.js'
 import { hahaGrokOAuthService } from '../services/hahaGrokOAuthService.js'
-import { getPresetDefaultEnv } from '../services/providerRuntimeEnv.js'
+import { getPresetDefaultEnv, getProviderModelContextWindows } from '../services/providerRuntimeEnv.js'
+import { CLAUDE_OFFICIAL_PROVIDER_ID } from '../types/provider.js'
+import { has1mContext, is1mContextDisabled, MODEL_CONTEXT_WINDOW_DEFAULT } from '../../utils/context.js'
+import { getBuiltInModelContextWindow, getModelContextWindowFromEnvValue } from '../../utils/model/modelContextWindows.js'
 import {
   getModelReasoningCapabilityOverride,
   resolveModelReasoningProfile,
@@ -273,6 +277,10 @@ export async function handleModelsApi(
       case 'current':
         return await handleCurrentModel(req)
 
+      case 'context-window':
+        if (req.method !== 'GET') throw methodNotAllowed(req.method)
+        return await handleModelContextWindow(url)
+
       default:
         throw ApiError.notFound(`Unknown models endpoint: ${sub}`)
     }
@@ -282,6 +290,25 @@ export async function handleModelsApi(
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
+
+async function handleModelContextWindow(url: URL): Promise<Response> {
+  const providerId = url.searchParams.get('providerId')?.trim()
+  const modelId = url.searchParams.get('modelId')?.trim()
+  if (!providerId || !modelId) throw ApiError.badRequest('Missing providerId or modelId')
+
+  // Derive the window without constructing a runtime environment containing
+  // credentials. Only the selected provider's model metadata participates.
+  const provider = providerId === CLAUDE_OFFICIAL_PROVIDER_ID ? null : await providerService.getProvider(providerId)
+  const windows = provider ? getProviderModelContextWindows(provider) : {}
+  let contextWindow = getModelContextWindowFromEnvValue(modelId, JSON.stringify(windows))
+    ?? (has1mContext(modelId) ? 1_000_000 : undefined)
+    ?? getBuiltInModelContextWindow(modelId)
+    ?? getOpenAICodexContextWindowForModel(modelId)
+  if (contextWindow != null && contextWindow > MODEL_CONTEXT_WINDOW_DEFAULT && is1mContextDisabled()) {
+    contextWindow = MODEL_CONTEXT_WINDOW_DEFAULT
+  }
+  return Response.json({ modelId, contextWindow: contextWindow ?? null })
+}
 
 async function handleModelsList(): Promise<Response> {
   const { providers, activeId } = await providerService.listProviders()

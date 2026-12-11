@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { SeasunAuthService } from '../providerIntegrations/seasun/auth.js'
 import { exchangeSeasunCallback, parseSeasunCallback, parseSeasunModels, SEASUN_GATEWAY, SEASUN_DIRECT_GATEWAY, fetchSeasunModels, parseSeasunRoute } from '../providerIntegrations/seasun/protocol.js'
+import { buildProviderManagedEnv } from '../services/providerRuntimeEnv.js'
 import { ProviderService } from '../services/providerService.js'
 import { matchesDesktopCapability } from '../providerIntegrations/desktopCapability.js'
 import { handleApiRequest } from '../router.js'
@@ -90,6 +91,22 @@ test('Claude Code prefers Anthropic for multi-client models without changing Cod
   ])
   expect(catalog[0]?.transport).toEqual({ apiFormat: 'anthropic', endpoint: `${SEASUN_GATEWAY}/anthropic/v1/messages` })
   expect(catalog.slice(1).map(value => value.transport?.apiFormat)).toEqual(['openai_responses', 'openai_chat', 'anthropic'])
+})
+
+test('preserves valid provider context metadata and ignores invalid values', () => {
+  const entry = { public_model: 'new-model', enabled: true, available: true, status: 'active', clients: ['claude'], capabilities: [] }
+  expect(parseSeasunModels([{ ...entry, context_length: 256_000 }])[0]?.contextWindow).toBe(256_000)
+  expect(parseSeasunModels([{ ...entry, context_length: '256000' }])[0]?.contextWindow).toBeUndefined()
+  expect(parseSeasunModels([entry])[0]?.contextWindow).toBeUndefined()
+  const model = 'deepseek-v4.1-flash-1017'
+  const catalog = parseSeasunModels([{ ...entry, public_model: model, context_length: 256_000 }])
+  const provider = { id: 'test', presetId: 'seasun', name: 'test', apiKey: 'fake', baseUrl: SEASUN_GATEWAY,
+    apiFormat: 'anthropic' as const, runtimeKind: 'anthropic_compatible' as const,
+    models: { main: model, haiku: model, sonnet: model, opus: model }, modelCatalog: catalog }
+  const windows = JSON.parse(buildProviderManagedEnv(provider).CLAUDE_CODE_MODEL_CONTEXT_WINDOWS!)
+  expect(windows[model]).toBe(256_000)
+  const overridden = JSON.parse(buildProviderManagedEnv({ ...provider, modelContextWindows: { [model]: 128_000 } }).CLAUDE_CODE_MODEL_CONTEXT_WINDOWS!)
+  expect(overridden[model]).toBe(128_000)
 })
 
 

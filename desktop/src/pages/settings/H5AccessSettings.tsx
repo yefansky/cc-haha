@@ -283,7 +283,9 @@ export function H5AccessSettings() {
           </div>
         </div>
 
-        <Card radius="xl" surface="low" padding="none" className="px-4 py-4">
+        <GatewayAccessSettings />
+
+        <Card radius="xl" surface="low" padding="none" className="mt-6 px-4 py-4">
           <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
             <label className="flex min-w-0 items-start gap-3">
               <input
@@ -562,8 +564,6 @@ export function H5AccessSettings() {
           )}
         </Card>
       </section>
-
-      <GatewayAccessSettings />
 
       <ConfirmDialog
         open={h5EnableConfirmOpen}

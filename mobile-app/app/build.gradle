@@ -1,0 +1,46 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.cchaha.mobile'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'com.cchaha.mobile'
+        minSdk 26
+        targetSdk 35
+        versionCode = (System.getenv('ANDROID_VERSION_CODE') ?: '1').toInteger()
+        versionName = '1.0.' + (System.getenv('ANDROID_VERSION_CODE') ?: '0')
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField 'String', 'UPDATE_RELEASE_URL', '"https://api.github.com/repos/yefansky/cc-haha/releases/tags/android-latest"'
+        buildConfigField 'String', 'GATEWAY_ORIGIN', '"https://111.230.136.237:8081"'
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            if (System.getenv('ANDROID_KEYSTORE')) {
+                storeFile file(System.getenv('ANDROID_KEYSTORE'))
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (project.findProperty('testUpdateRelease') == 'true') {
+                buildConfigField 'String', 'UPDATE_RELEASE_URL', '"http://127.0.0.1:18766/release"'
+            }
+            def testOrigin = project.findProperty('testGatewayOrigin')
+            if (testOrigin) {
+                if (!(testOrigin ==~ /http:\/\/127\.0\.0\.1:[0-9]+/)) throw new GradleException('Test origin must be loopback HTTP')
+                applicationIdSuffix '.testgateway'
+                buildConfigField 'String', 'GATEWAY_ORIGIN', '"' + testOrigin + '"'
+            }
+        }
+        release {
+            minifyEnabled false
+            if (System.getenv('ANDROID_KEYSTORE')) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies { implementation 'androidx.webkit:webkit:1.12.1'; implementation 'androidx.core:core:1.13.1'; androidTestImplementation 'androidx.test:runner:1.6.2' }

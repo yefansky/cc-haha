@@ -1,7 +1,11 @@
+import { ExternalUIPluginLoader } from './pluginHost/ExternalUIPluginLoader'
+import { registerBundledUIPlugins } from './pluginHost/bundled'
 import { AppShell } from './components/layout/AppShell'
 import { useScheduledTaskDesktopNotifications } from './hooks/useScheduledTaskDesktopNotifications'
 import { installDesktopNotificationNavigation } from './lib/desktopNotificationNavigation'
 import { useEffect } from 'react'
+
+registerBundledUIPlugins()
 
 export function App() {
   useScheduledTaskDesktopNotifications()
@@ -22,5 +26,5 @@ export function App() {
       cleanup?.()
     }
   }, [])
-  return <AppShell />
+  return <><ExternalUIPluginLoader /><AppShell /></>
 }

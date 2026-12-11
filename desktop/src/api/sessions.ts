@@ -306,6 +306,7 @@ export type WorkspaceChangedFile = {
   status: WorkspaceFileStatus
   additions: number
   deletions: number
+  statsUnavailable?: boolean
   isDirectory?: boolean
   isSymlink?: boolean
 }
