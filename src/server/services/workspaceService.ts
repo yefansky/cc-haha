@@ -3424,6 +3424,10 @@ export class WorkspaceService {
       if (stderr.includes('not a git repository')) {
         return { kind: 'not_git_repo' }
       }
+      if (stderr === 'GAMEBUDDY_PROJECT_GIT_UNAVAILABLE (svn:workspace)') {
+        const svnInfo = await this.getSvnWorkspaceInfo(workDir)
+        if (svnInfo.kind === 'ok') return { kind: 'not_git_repo' }
+      }
       return {
         kind: 'error',
         message: this.formatGitError(
