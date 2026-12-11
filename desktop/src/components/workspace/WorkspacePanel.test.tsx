@@ -990,6 +990,34 @@ describe('WorkspacePanel', () => {
     expect(view.getByLabelText(statusLabel).textContent).toBe(status === 'modified' ? 'M' : 'A')
   })
 
+  it('keeps the status badge but hides unavailable diff counts in the tree and preview', async () => {
+    const sessionId = 'session-unavailable-stats'
+    await setWorkspaceState((state) => ({
+      ...state,
+      panelBySession: { ...state.panelBySession, [sessionId]: { isOpen: true, activeView: 'changed', hasUserSelectedView: true } },
+      statusBySession: { ...state.statusBySession, [sessionId]: {
+        state: 'ok', workDir: '/repo', repoName: 'repo', branch: null, isGitRepo: false, vcs: 'svn',
+        changedFiles: [{ path: 'src/app.ts', status: 'modified', additions: 0, deletions: 0, statsUnavailable: true }],
+      } },
+      previewTabsBySession: { ...state.previewTabsBySession, [sessionId]: [{
+        id: 'file:src/app.ts', path: 'src/app.ts', kind: 'file', title: 'app.ts', state: 'ok',
+        content: 'const app = true', language: 'typescript', size: 16,
+      }] },
+      activePreviewTabIdBySession: { ...state.activePreviewTabIdBySession, [sessionId]: 'file:src/app.ts' },
+    }))
+
+    const view = await renderPanel(sessionId)
+    await clickElement(view.getByRole('button', { name: 'Expand all' }))
+    const row = view.container.querySelector('[data-workspace-file-path="src/app.ts"]')
+    if (!row) throw new Error('Changed file row was not rendered')
+    expect(within(row as HTMLElement).getByLabelText('Modified').textContent).toBe('M')
+    expect(row.textContent).not.toContain('+0')
+    expect(row.textContent).not.toContain('-0')
+    const header = view.getByTestId('workspace-preview-header')
+    expect(header.textContent).not.toContain('+0')
+    expect(header.textContent).not.toContain('-0')
+  })
+
   it('keeps navigator controls and filter feedback in one header when no file is open', async () => {
     const sessionId = 'session-review-toolbar'
     await setWorkspaceState((state) => ({

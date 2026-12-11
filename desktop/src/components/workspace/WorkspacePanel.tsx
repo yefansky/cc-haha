@@ -1347,10 +1347,10 @@ function TreeNode({
         {entry.isSymlink ? <Link2 size={12} aria-label="软链接" className="shrink-0 text-[var(--color-text-tertiary)]" /> : null}
         {changedFile ? (
           <>
-            <span className="shrink-0 font-[var(--font-mono)] text-[10px]">
+            {!changedFile.statsUnavailable && <span className="shrink-0 font-[var(--font-mono)] text-[10px]">
               <span className="text-[var(--color-success)]">+{changedFile.additions}</span>
               <span className="ml-1 text-[var(--color-error)]">-{changedFile.deletions}</span>
-            </span>
+            </span>}
             <FileStatusBadge status={changedFile.status} />
           </>
         ) : null}
@@ -2626,7 +2626,7 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
         >
           <FileText size={15} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
           <span className="min-w-0 truncate font-mono font-medium text-[var(--color-text-primary)]">{activePreviewTab.path}</span>
-          {activeChangedFile && (
+          {activeChangedFile && !activeChangedFile.statsUnavailable && (
             <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
               <span className="text-[var(--color-success)]">+{activeChangedFile.additions}</span>
               <span className="text-[var(--color-error)]">-{activeChangedFile.deletions}</span>
