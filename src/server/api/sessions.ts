@@ -417,11 +417,17 @@ async function getSession(sessionId: string): Promise<Response> {
 }
 
 async function getSessionMessages(req: Request, sessionId: string): Promise<Response> {
-  const [messages, taskNotifications] = await Promise.all([
-    sessionService.getSessionMessages(sessionId),
+  const [history, taskNotifications] = await Promise.all([
+    sessionService.getSessionMessagesWithEvidence(sessionId),
     sessionService.getSessionTaskNotifications(sessionId),
   ])
-  return privateJsonResponse(req, { messages, taskNotifications })
+  return privateJsonResponse(req, {
+    messages: history.messages,
+    taskNotifications,
+    ...(history.transcriptMessageCount !== undefined
+      ? { transcriptMessageCount: history.transcriptMessageCount }
+      : {}),
+  })
 }
 
 async function getSessionTrace(sessionId: string): Promise<Response> {

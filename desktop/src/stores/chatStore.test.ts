@@ -1432,19 +1432,21 @@ describe('chatStore history mapping', () => {
       workDir: null,
       workDirExists: true,
     }]
-    const partialHistory: { messages: MessageEntry[]; taskNotifications: [] } = {
+    const partialHistory: { messages: MessageEntry[]; taskNotifications: []; transcriptMessageCount: number } = {
       messages: [
         { id: 'one', type: 'user', timestamp: '2026-01-01T00:00:00.000Z', content: 'one' },
         { id: 'two', type: 'assistant', timestamp: '2026-01-01T00:00:01.000Z', content: [{ type: 'text', text: 'two' }] },
       ],
       taskNotifications: [] as [],
+      transcriptMessageCount: 2,
     }
-    const completeHistory: { messages: MessageEntry[]; taskNotifications: [] } = {
+    const completeHistory: { messages: MessageEntry[]; taskNotifications: []; transcriptMessageCount: number } = {
       messages: [
         ...partialHistory.messages,
         { id: 'three', type: 'user', timestamp: '2026-01-01T00:00:02.000Z', content: 'three' },
       ],
       taskNotifications: [] as [],
+      transcriptMessageCount: 3,
     }
     vi.mocked(sessionsApi.getMessages)
       .mockResolvedValueOnce(partialHistory)
@@ -1459,6 +1461,37 @@ describe('chatStore history mapping', () => {
     expect(sessionsApi.getMessages).toHaveBeenCalledTimes(2)
     expect(session.historyStatus).toBe('ready')
     expect(session.messages).toHaveLength(3)
+  })
+
+  it('does not confuse projected messages with the root transcript count', async () => {
+    sessionStoreSnapshot.sessions = [{
+      id: TEST_SESSION_ID,
+      title: 'session',
+      createdAt: '',
+      modifiedAt: '',
+      messageCount: 927,
+      projectPath: '',
+      workDir: null,
+      workDirExists: true,
+    }]
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      messages: Array.from({ length: 335 }, (_, index) => ({
+        id: `projected-${index}`,
+        type: 'assistant',
+        timestamp: new Date(index).toISOString(),
+        content: [{ type: 'text', text: `message ${index}` }],
+      })),
+      taskNotifications: [],
+      transcriptMessageCount: 927,
+    })
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [] }) } })
+
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(session.historyStatus).toBe('ready')
+    expect(session.historyError).toBeNull()
+    expect(session.messages).toHaveLength(335)
   })
 
   it('queues forced transcript hydration behind an in-flight live-base refresh', async () => {

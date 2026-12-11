@@ -1990,7 +1990,8 @@ describe('SessionService', () => {
       },
     ])
 
-    const messages = await service.getSessionMessages(sessionId)
+    const history = await service.getSessionMessagesWithEvidence(sessionId)
+    const messages = history.messages
     const taskNotifications = await service.getSessionTaskNotifications(sessionId)
 
     expect(messages.map((message) => message.id)).toEqual([
@@ -2003,6 +2004,7 @@ describe('SessionService', () => {
     expect(JSON.stringify(messages)).not.toContain('旧后台任务通知')
     expect(JSON.stringify(messages)).not.toContain('server restarted')
     expect(JSON.stringify(messages)).not.toContain('后台任务触发的工具调用完成')
+    expect(history.transcriptMessageCount).toBe(9)
     expect(taskNotifications).toEqual([
       {
         taskId: 'bg-1',

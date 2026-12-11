@@ -225,6 +225,7 @@ export type MessageEntry = {
 
 export type SessionMessagesWithEvidence = {
   messages: MessageEntry[]
+  transcriptMessageCount?: number
   transcriptEvidenceComplete: boolean
 }
 
@@ -3652,6 +3653,7 @@ export class SessionService {
     }
 
     const rootTranscript = await this.readJsonlFileWithDiagnostics(found.filePath)
+    const transcriptMessageCount = this.countTranscriptMessages(rootTranscript.entries)
     const subagentResult = await this.appendSubagentToolMessages(
       found.projectDir,
       sessionId,
@@ -3659,6 +3661,7 @@ export class SessionService {
     )
     return {
       messages: subagentResult.messages,
+      transcriptMessageCount,
       transcriptEvidenceComplete: rootTranscript.exists &&
         rootTranscript.parseComplete &&
         subagentResult.subagentEvidenceComplete,

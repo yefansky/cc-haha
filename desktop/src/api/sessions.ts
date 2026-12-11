@@ -32,6 +32,8 @@ export type SessionChatStatusResponse = {
 type MessagesResponse = {
   messages: MessageEntry[]
   taskNotifications?: AgentTaskNotification[]
+  /** Number of parseable root transcript entries before the UI projection filters. */
+  transcriptMessageCount?: number
 }
 type CreateSessionResponse = { sessionId: string; workDir?: string }
 export type BatchDeleteSessionsResponse = {
