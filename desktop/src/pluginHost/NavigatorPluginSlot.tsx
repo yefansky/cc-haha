@@ -89,7 +89,7 @@ export function useUIPlugins(): UIPlugin[] {
 export function NavigatorPluginSlot({ slot, context }: { slot: NavigatorContribution['slot']; context: NavigatorPluginContext }) {
   useSyncExternalStore(subscribe, snapshot, snapshot)
   const entries = uiPluginRegistry.list().filter(isUIPluginEnabled).flatMap((plugin) =>
-    plugin.contributions.filter((item) => item.slot === slot).map((item) => ({ plugin, item })),
+    plugin.contributions.filter((item) => item.slot === slot && !(context.versionManagement && item.fileTreeOnly)).map((item) => ({ plugin, item })),
   ).sort((a, b) => (a.item.order ?? 0) - (b.item.order ?? 0))
   return <>{entries.map(({ plugin, item }) => {
     const Contribution = item.component

@@ -432,6 +432,18 @@ describe('WorkspacePanel', () => {
     await fs.rm(foldersConfigDir, { recursive: true, force: true })
   })
 
+  it('shares the file search with plugins and removes them from version management', async () => {
+    const dispose = uiPluginRegistry.register({ id: 'test-search-context', name: 'Test', defaultEnabled: true, contributions: [{ id: 'search', slot: 'navigator.panel', fileTreeOnly: true, component: ({ searchQuery }) => <span>Plugin query: {searchQuery}</span> }] })
+    try {
+      await act(() => useWorkspacePanelStore.getState().openPanel('plugin-session'))
+      const view = await renderPanel('plugin-session')
+      fireEvent.change(view.getByPlaceholderText('Search all files...'), { target: { value: 'needle' } })
+      expect(view.getByText('Plugin query: needle')).toBeTruthy()
+      await clickElement(view.getByRole('tab', { name: 'Source control' }))
+      expect(view.queryByText('Plugin query: needle')).toBeNull()
+    } finally { cleanup(); dispose() }
+  })
+
   it('lets a plugin reveal a nested folder using the real tree actions', async () => {
     const trees: Record<string, { name: string; path: string; isDirectory: boolean }[]> = {
       '': [{ name: 'src', path: 'src', isDirectory: true }],

@@ -3145,9 +3145,9 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
             </header>
 
             <div className="flex shrink-0 flex-wrap items-center border-b border-[var(--color-border)]">
-              <NavigatorPluginSlot slot="navigator.toolbar" context={{ sessionId, projectPath, revealPath: revealPluginPath, cancelReveal: () => { pluginRevealGeneration.current++ } }} />
+              <NavigatorPluginSlot slot="navigator.toolbar" context={{ sessionId, projectPath, searchQuery: filterQuery, versionManagement, revealPath: revealPluginPath, cancelReveal: () => { pluginRevealGeneration.current++ } }} />
             </div>
-            <NavigatorPluginSlot slot="navigator.panel" context={{ sessionId, projectPath, revealPath: revealPluginPath, cancelReveal: () => { pluginRevealGeneration.current++ } }} />
+            <NavigatorPluginSlot slot="navigator.panel" context={{ sessionId, projectPath, searchQuery: filterQuery, versionManagement, revealPath: revealPluginPath, cancelReveal: () => { pluginRevealGeneration.current++ } }} />
 
             {versionManagement && status?.state === 'ok' && status.vcs === 'svn' && (
               <WorkspaceSvnCommit key={sessionId} sessionId={sessionId} workDir={status.workDir}
