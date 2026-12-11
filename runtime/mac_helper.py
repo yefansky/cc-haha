@@ -147,317 +147,7 @@ def normalize_key(name: str) -> str:
     return KEY_MAP[key]
 
 
-# Host-owned input ledger. No model argument can select this path or owner.
-_legacy_state_path = os.environ.get("CC_HAHA_LEGACY_INPUT_STATE")
-_legacy_owner = os.environ.get("CC_HAHA_LEGACY_INPUT_OWNER", "")
-_legacy_cancel_file = os.environ.get("CC_HAHA_LEGACY_CANCEL_FILE")
-_legacy_state = {"version": 1, "owner": _legacy_owner, "keys": [], "buttons": []}
-_legacy_release_confirmed = True
-_legacy_ignore_cancel = False
-
-
-class LegacyCancelled(RuntimeError):
-    pass
-
-
-def check_cancelled() -> None:
-    if not _legacy_ignore_cancel and any(value and Path(value).exists() for value in
-            (_legacy_cancel_file, os.environ.get("CC_HAHA_LEGACY_TURN_CANCEL_FILE"))):
-        raise LegacyCancelled("Computer Use request cancelled")
-
-
-def cooperative_sleep(seconds: float) -> None:
-    deadline = time.monotonic() + max(0.0, seconds)
-    while True:
-        check_cancelled()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return
-        time.sleep(min(0.01, remaining))
-
-
-def load_owned_input() -> None:
-    global _legacy_state, _legacy_release_confirmed
-    if not _legacy_state_path:
-        return
-    try:
-        value = json.loads(Path(_legacy_state_path).read_text(encoding="utf-8"))
-    except Exception:
-        _legacy_release_confirmed = False
-        raise
-    if (not isinstance(value, dict) or value.get("version") != 1 or value.get("owner") != _legacy_owner
-            or not isinstance(value.get("keys"), list) or not isinstance(value.get("buttons"), list)
-            or any(not isinstance(x, str) for x in value["keys"] + value["buttons"])
-            or len(value["keys"]) > 64 or any(x not in {"left", "middle", "right"} for x in value["buttons"])
-            or not isinstance(value.get("opaqueInputPending", False), bool)):
-        _legacy_release_confirmed = False
-        raise RuntimeError("Invalid host-owned input ledger")
-    _legacy_state = value
-
-
-def save_owned_input() -> None:
-    global _legacy_release_confirmed
-    if not _legacy_state_path:
-        return
-    target = Path(_legacy_state_path)
-    temporary = target.with_name(target.name + "." + str(os.getpid()) + ".tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as stream:
-            json.dump(_legacy_state, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, target)
-    except Exception:
-        _legacy_release_confirmed = False
-        raise
-    finally:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def key_is_down(key: str) -> bool:
-    mapping = getattr(getattr(pyautogui, "platformModule", None), "keyboardMapping", {})
-    code = mapping.get(key)
-    if not isinstance(code, int) or code < 0:
-        raise RuntimeError("Cannot establish input ownership for key: " + key)
-    if sys.platform == "win32":
-        import ctypes
-        return bool(ctypes.windll.user32.GetAsyncKeyState(code & 0xff) & 0x8000)
-    if sys.platform == "darwin":
-        import Quartz
-        return bool(Quartz.CGEventSourceKeyState(Quartz.kCGEventSourceStateCombinedSessionState, code))
-    raise RuntimeError("Input ownership probe is unavailable on this platform")
-
-
-def mouse_is_down(button: str) -> bool:
-    if sys.platform == "win32":
-        import ctypes
-        code = {"left": 1, "right": 2, "middle": 4}[button]
-        return bool(ctypes.windll.user32.GetAsyncKeyState(code) & 0x8000)
-    if sys.platform == "darwin":
-        import Quartz
-        code = {"left": 0, "right": 1, "middle": 2}[button]
-        return bool(Quartz.CGEventSourceButtonState(Quartz.kCGEventSourceStateCombinedSessionState, code))
-    raise RuntimeError("Input ownership probe is unavailable on this platform")
-
-
-def owned_key_down(key: str) -> None:
-    check_cancelled()
-    if key in _legacy_state["keys"]:
-        raise RuntimeError("The request already owns key: " + key)
-    if key_is_down(key):
-        raise RuntimeError("Key is already pressed outside this request: " + key)
-    _legacy_state["keys"].append(key)
-    save_owned_input()  # Ownership is recorded before an OS input can be sent.
-    pyautogui.keyDown(key)
-
-
-def owned_key_up(key: str) -> None:
-    if key not in _legacy_state["keys"]:
-        return
-    pyautogui.keyUp(key)
-    _legacy_state["keys"].remove(key)
-    save_owned_input()
-
-
-def owned_mouse_down(button: str = "left") -> None:
-    check_cancelled()
-    if button in _legacy_state["buttons"]:
-        return  # Repeated down is idempotent for this host-owned turn.
-    if mouse_is_down(button):
-        raise RuntimeError("Mouse button is already pressed outside this request: " + button)
-    _legacy_state["buttons"].append(button)
-    save_owned_input()
-    pyautogui.mouseDown(button=button)
-
-
-def owned_mouse_up(button: str = "left") -> None:
-    if button not in _legacy_state["buttons"]:
-        return
-    pyautogui.mouseUp(button=button)
-    _legacy_state["buttons"].remove(button)
-    save_owned_input()
-
-
-def release_owned_input() -> None:
-    global _legacy_release_confirmed
-    failures = []
-    for key in list(reversed(_legacy_state["keys"])):
-        try:
-            owned_key_up(key)
-        except Exception as error:
-            failures.append(str(error))
-    for button in list(reversed(_legacy_state["buttons"])):
-        try:
-            owned_mouse_up(button)
-        except Exception as error:
-            failures.append(str(error))
-    try:
-        restore_temporary_clipboard()
-    except Exception as error:
-        failures.append(str(error))
-    if _legacy_state.get("opaqueInputPending", False):
-        failures.append("A library-level input call has no confirmed completion; do not guess its released state")
-    if failures:
-        _legacy_release_confirmed = False
-        raise RuntimeError("Owned input release is unconfirmed: " + "; ".join(failures))
-
-
-def opaque_input(operation: Any) -> Any:
-    global _legacy_release_confirmed
-    check_cancelled()
-    _legacy_state["opaqueInputPending"] = True
-    save_owned_input()
-    try:
-        result = operation()
-    except Exception:
-        _legacy_release_confirmed = False
-        raise
-    _legacy_state["opaqueInputPending"] = False
-    save_owned_input()
-    return result
-
-
-def input_receipt() -> dict[str, Any] | None:
-    if not _legacy_state_path:
-        return None
-    return {"owner": _legacy_owner, "releaseConfirmed": _legacy_release_confirmed and not _legacy_state.get("opaqueInputPending", False),
-            "keys": list(_legacy_state["keys"]), "buttons": list(_legacy_state["buttons"]),
-            "clipboardPending": bool(_legacy_state.get("clipboard"))}
-
-
-def open_windows_handle(filename: str, access: int, share: int) -> int | None:
-    import ctypes
-    from ctypes import wintypes
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    kernel.CreateFileW.restype = wintypes.HANDLE
-    handle = kernel.CreateFileW(filename, access, share, None, 3, 0x80, None)
-    if handle == wintypes.HANDLE(-1).value:
-        if ctypes.get_last_error() in (32, 33):
-            return None
-        raise OSError(ctypes.get_last_error(), "Cannot acquire owned input lock")
-    return handle
-
-
-def close_windows_handle(handle: int) -> None:
-    import ctypes
-    from ctypes import wintypes
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel.CloseHandle(handle)
-
-
-def try_input_gate() -> Any:
-    filename = os.environ.get("CC_HAHA_LEGACY_EXECUTION_GATE")
-    if not filename:
-        return ("none", None)
-    if sys.platform == "win32":
-        handle = open_windows_handle(filename, 0x80000000 | 0x40000000, 0)
-        return None if handle is None else ("windows", handle)
-    import fcntl
-    descriptor = os.open(filename, os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(descriptor)
-        return None
-    return ("posix", descriptor)
-
-
-def acquire_input_gate() -> Any:
-    while True:
-        check_cancelled()
-        gate = try_input_gate()
-        if gate is not None:
-            return gate
-        time.sleep(0.01)
-
-
-def close_input_gate(gate: Any) -> None:
-    if gate is None or gate[0] == "none":
-        return
-    if gate[0] == "windows":
-        close_windows_handle(gate[1])
-    else:
-        os.close(gate[1])
-
-
-def acquire_legacy_host_lock() -> int | None:
-    if sys.platform != "win32":
-        return None
-    filename = os.environ.get("CC_HAHA_LEGACY_LOCK_PATH")
-    owner = os.environ.get("CC_HAHA_LEGACY_LOCK_OWNER")
-    host = os.environ.get("CC_HAHA_LEGACY_HOST_PID")
-    if not filename or not owner or not host:
-        raise RuntimeError("Windows input owner requires the host-issued shared lock identity")
-    handle = open_windows_handle(filename, 0x80000000, 1)  # FILE_SHARE_READ only: old hosts cannot delete or write.
-    if handle is None:
-        raise RuntimeError("Computer Use shared lock is held by another owner")
-    try:
-        import ctypes
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-        buffer = ctypes.create_string_buffer(16384)
-        length = wintypes.DWORD()
-        if not kernel.ReadFile(handle, buffer, len(buffer), ctypes.byref(length), None):
-            raise RuntimeError("Cannot read the owned Computer Use lock")
-        value = json.loads(buffer.raw[:length.value].decode("utf-8"))
-        if value.get("sessionId") != owner or value.get("pid") != int(host):
-            raise RuntimeError("Computer Use lock identity changed before the input owner became ready")
-        return handle
-    except Exception:
-        close_windows_handle(handle)
-        raise
-
-
-def cleanup_owner_main() -> int:
-    global _legacy_ignore_cancel, _legacy_release_confirmed
-    if not _legacy_state_path or not _legacy_owner or not os.environ.get("CC_HAHA_LEGACY_EXECUTION_GATE"):
-        raise RuntimeError("Cleanup owner requires a host-owned input ledger and execution gate")
-    shared_lock = acquire_legacy_host_lock()
-    gate = None
-    try:
-        json_output({"ok": True, "event": "ready", "owner": _legacy_owner})
-        # Only the host keeps this anonymous pipe's write end. EOF is a kernel lifetime signal.
-        for line in sys.stdin:
-            if line.strip() == "close":
-                break
-        try:
-            turn_cancel = os.environ.get("CC_HAHA_LEGACY_TURN_CANCEL_FILE")
-            if not turn_cancel:
-                raise RuntimeError("Cleanup owner has no turn cancellation marker")
-            Path(turn_cancel).write_text("cancelled", encoding="utf-8")
-            _legacy_ignore_cancel = True
-            gate = acquire_input_gate()  # Late helpers see cancellation after acquiring this same gate.
-            load_owned_input()
-            release_owned_input()
-        except Exception as error:
-            _legacy_release_confirmed = False
-            try:
-                error_output(str(error), code="input_release_unconfirmed")
-            except OSError:
-                pass  # Host EOF may also close stdout; keep ownership regardless.
-            # Keep the shared lock and gate while exact release remains unknown.
-            while True:
-                time.sleep(1)
-        json_output({"ok": True, "event": "released", "owner": _legacy_owner, "result": True})
-        return 0
-    finally:
-        close_input_gate(gate)
-        if shared_lock is not None:
-            close_windows_handle(shared_lock)
-
-
 def json_output(payload: dict[str, Any]) -> None:
-    if payload.get("ok"):
-        check_cancelled()
-    receipt = input_receipt()
-    if receipt is not None:
-        payload["legacyInput"] = receipt
     sys.stdout.write(json.dumps(payload, ensure_ascii=False))
     sys.stdout.write("\n")
     sys.stdout.flush()
@@ -475,29 +165,15 @@ def bool_env(name: str, default: bool = False) -> bool:
 
 
 def run_osascript(script: str) -> str:
-    check_cancelled()
-    child = subprocess.Popen(["osascript", "-e", script], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    while True:
-        try:
-            stdout, stderr = child.communicate(timeout=0.05)
-            break
-        except subprocess.TimeoutExpired:
-            try:
-                check_cancelled()
-            except LegacyCancelled:
-                try:
-                    child.terminate()
-                except ProcessLookupError:
-                    pass
-                try:
-                    child.communicate(timeout=1.0)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.communicate(timeout=1.0)
-                raise
-    if child.returncode != 0:
-        raise RuntimeError(stderr.strip() or stdout.strip() or "osascript failed")
-    return stdout.strip()
+    result = subprocess.run(
+        ["osascript", "-e", script],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "osascript failed")
+    return result.stdout.strip()
 
 
 def applescript_modifier(name: str) -> str:
@@ -524,7 +200,7 @@ def send_keystroke_via_osascript(character: str, modifiers: list[str] | None = N
         )
     else:
         script = f'tell application "System Events" to keystroke "{escaped}"'
-    opaque_input(lambda: run_osascript(script))
+    run_osascript(script)
 
 
 def get_displays() -> list[dict[str, Any]]:
@@ -812,88 +488,6 @@ def open_app(bundle_id: str) -> None:
         raise RuntimeError(str(err) if err else f"Failed to open app {bundle_id}")
 
 
-def with_clipboard_access(operation: Any) -> Any:
-    return operation()
-
-
-def clipboard_sequence() -> int:
-    return int(NSPasteboard.generalPasteboard().changeCount())
-
-
-def snapshot_clipboard_formats() -> list[list[dict[str, str]]]:
-    pb = NSPasteboard.generalPasteboard()
-    sequence = int(pb.changeCount())
-    snapshots = []
-    total = 0
-    for item in pb.pasteboardItems() or []:
-        formats = []
-        for kind in item.types() or []:
-            data = item.dataForType_(kind)
-            if data is None:
-                raise RuntimeError("Clipboard contains an unavailable format; temporary paste was not started")
-            raw = bytes(data)
-            total += len(raw)
-            if total > 16 * 1024 * 1024 or sum(len(x) for x in snapshots) + len(formats) >= 128:
-                raise RuntimeError("Clipboard snapshot exceeds the bounded temporary-paste limit")
-            formats.append({"format": str(kind), "data": base64.b64encode(raw).decode("ascii")})
-        snapshots.append(formats)
-    if int(pb.changeCount()) != sequence:
-        raise RuntimeError("Clipboard changed during snapshot; temporary paste was not started")
-    return snapshots
-
-
-def replace_clipboard_formats(value: Any) -> None:
-    from AppKit import NSPasteboardItem
-    from Foundation import NSData
-    pb = NSPasteboard.generalPasteboard()
-    if isinstance(value, str):
-        pb.clearContents()
-        if not pb.setString_forType_(value, NSPasteboardTypeString):
-            raise RuntimeError("Temporary clipboard write failed")
-    else:
-        items = []
-        for formats in value:
-            item = NSPasteboardItem.alloc().init()
-            for entry in formats:
-                raw = base64.b64decode(entry["data"])
-                if not item.setData_forType_(NSData.dataWithBytes_length_(raw, len(raw)), entry["format"]):
-                    raise RuntimeError("Clipboard snapshot format could not be prepared")
-            items.append(item)
-        pb.clearContents()
-        if items and not pb.writeObjects_(items):
-            raise RuntimeError("Clipboard snapshot restoration failed")
-
-
-def begin_temporary_clipboard(text: str) -> None:
-    check_cancelled()
-    if not _legacy_state_path or _legacy_state.get("clipboard"):
-        raise RuntimeError("Temporary clipboard requires an unused host-owned turn")
-    def begin() -> None:
-        snapshot = snapshot_clipboard_formats()
-        _legacy_state["clipboard"] = {"snapshot": snapshot, "sequence": None}
-        save_owned_input()  # Persist ownership before changing any clipboard contents.
-        replace_clipboard_formats(text)
-        _legacy_state["clipboard"]["sequence"] = clipboard_sequence()
-        save_owned_input()
-    with_clipboard_access(begin)
-
-
-def restore_temporary_clipboard() -> None:
-    saved = _legacy_state.get("clipboard")
-    if not saved:
-        return
-    def restore() -> None:
-        sequence = saved.get("sequence")
-        if sequence is None:
-            raise RuntimeError("Temporary clipboard write completion is unconfirmed")
-        if clipboard_sequence() == sequence:
-            replace_clipboard_formats(saved["snapshot"])
-        # A newer sequence belongs to an external writer and must remain untouched.
-        _legacy_state.pop("clipboard", None)
-        save_owned_input()
-    with_clipboard_access(restore)
-
-
 def read_clipboard() -> str:
     pb = NSPasteboard.generalPasteboard()
     value = pb.stringForType_(NSPasteboardTypeString)
@@ -989,92 +583,59 @@ def check_permissions() -> dict[str, bool | None]:
 
 
 def click(x: int, y: int, button: str, count: int, modifiers: list[str] | None) -> None:
-    check_cancelled()
-    if button in _legacy_state["buttons"]:
-        raise RuntimeError("Release the owned mouse button before clicking it")
     pyautogui.moveTo(x, y)
-    try:
-        for key in [normalize_key(m) for m in (modifiers or [])]:
-            owned_key_down(key)
-        for index in range(max(1, count)):
-            owned_mouse_down(button)
-            owned_mouse_up(button)
-            if index + 1 < count:
-                cooperative_sleep(0.08)
-    finally:
-        for key in list(reversed(_legacy_state["keys"])):
-            owned_key_up(key)
-        owned_mouse_up(button)
+    if modifiers:
+        normalized = [normalize_key(m) for m in modifiers]
+        for key in normalized:
+            pyautogui.keyDown(key)
+        try:
+            pyautogui.click(x=x, y=y, button=button, clicks=count, interval=0.08)
+        finally:
+            for key in reversed(normalized):
+                pyautogui.keyUp(key)
+    else:
+        pyautogui.click(x=x, y=y, button=button, clicks=count, interval=0.08)
 
 
 def scroll(x: int, y: int, delta_x: int, delta_y: int) -> None:
-    check_cancelled()
     pyautogui.moveTo(x, y)
     if delta_y:
-        check_cancelled()
         pyautogui.scroll(int(delta_y), x=x, y=y)
     if delta_x:
-        check_cancelled()
         pyautogui.hscroll(int(delta_x), x=x, y=y)
 
 
 def key_action(sequence: str, repeat: int = 1) -> None:
     parts = [normalize_key(part) for part in sequence.split("+") if part.strip()]
     for _ in range(max(1, repeat)):
-        if parts in (["command", "v"], ["command", "a"], ["command", "c"], ["command", "x"]):
-            check_cancelled()
-            send_keystroke_via_osascript(parts[1], ["command"])
+        if parts == ["command", "v"]:
+            paste_clipboard()
+        elif parts == ["command", "a"]:
+            send_keystroke_via_osascript("a", ["command"])
+        elif parts == ["command", "c"]:
+            send_keystroke_via_osascript("c", ["command"])
+        elif parts == ["command", "x"]:
+            send_keystroke_via_osascript("x", ["command"])
+        elif len(parts) == 1:
+            pyautogui.press(parts[0])
         else:
-            try:
-                for key in parts:
-                    owned_key_down(key)
-                    cooperative_sleep(0.02)
-            finally:
-                for key in reversed(parts):
-                    owned_key_up(key)
-        cooperative_sleep(0.01)
+            pyautogui.hotkey(*parts, interval=0.02)
+        time.sleep(0.01)
 
 
 def hold_keys(keys: list[str], duration_ms: int) -> None:
     normalized = [normalize_key(k) for k in keys]
+    for key in normalized:
+        pyautogui.keyDown(key)
     try:
-        for key in normalized:
-            owned_key_down(key)
-        cooperative_sleep(max(duration_ms, 0) / 1000)
+        time.sleep(max(duration_ms, 0) / 1000)
     finally:
         for key in reversed(normalized):
-            owned_key_up(key)
+            pyautogui.keyUp(key)
 
 
 def type_text(text: str) -> None:
-    global _legacy_release_confirmed
-    for character in text:
-        check_cancelled()
-        try:
-            opaque_input(lambda: pyautogui.write(character, interval=0))
-        except Exception:
-            # A library-level partial press cannot be reconstructed from a failed call.
-            _legacy_release_confirmed = False
-            raise
-        cooperative_sleep(0.008)
-
-
-def drag_to(from_point: dict[str, Any] | None, to_point: dict[str, Any]) -> None:
-    check_cancelled()
-    if "left" in _legacy_state["buttons"]:
-        raise RuntimeError("Release the owned mouse button before starting a new drag")
-    if from_point:
-        pyautogui.moveTo(int(from_point["x"]), int(from_point["y"]))
-    start_x, start_y = pyautogui.position()
-    try:
-        owned_mouse_down("left")
-        for step in range(1, 21):
-            check_cancelled()
-            pyautogui.moveTo(round(start_x + (int(to_point["x"]) - start_x) * step / 20),
-                             round(start_y + (int(to_point["y"]) - start_y) * step / 20))
-            cooperative_sleep(0.01)
-    finally:
-        owned_mouse_up("left")
+    pyautogui.write(text, interval=0.008)
 
 
 def main() -> int:
@@ -1084,30 +645,8 @@ def main() -> int:
     args = parser.parse_args()
     payload = json.loads(args.payload)
 
-    global _legacy_ignore_cancel, _legacy_release_confirmed
-    gate = None
     try:
         command = args.command
-        if command == "cleanup_owner":
-            return cleanup_owner_main()
-        if command in {"release_owned_input", "temporary_clipboard_restore"}:
-            _legacy_ignore_cancel = True
-        gate = acquire_input_gate()
-        load_owned_input()
-        if command == "release_owned_input":
-            _legacy_ignore_cancel = True
-            release_owned_input()
-            json_output({"ok": True, "result": True})
-            return 0
-        if command == "temporary_clipboard_restore":
-            restore_temporary_clipboard()
-            json_output({"ok": True, "result": True})
-            return 0
-        check_cancelled()
-        if command == "temporary_clipboard_begin":
-            begin_temporary_clipboard(str(payload["text"]))
-            json_output({"ok": True, "result": True})
-            return 0
         if command == "check_permissions":
             perms = check_permissions()
             json_output({"ok": True, "result": perms})
@@ -1172,7 +711,10 @@ def main() -> int:
             json_output({"ok": True, "result": True})
             return 0
         if command == "drag":
-            drag_to(payload.get("from"), payload["to"])
+            from_point = payload.get("from")
+            if from_point:
+                pyautogui.moveTo(int(from_point["x"]), int(from_point["y"]))
+            pyautogui.dragTo(int(payload["to"]["x"]), int(payload["to"]["y"]), duration=0.2, button="left")
             json_output({"ok": True, "result": True})
             return 0
         if command == "move_mouse":
@@ -1184,11 +726,11 @@ def main() -> int:
             json_output({"ok": True, "result": True})
             return 0
         if command == "mouse_down":
-            owned_mouse_down("left")
+            pyautogui.mouseDown(button="left")
             json_output({"ok": True, "result": True})
             return 0
         if command == "mouse_up":
-            owned_mouse_up("left")
+            pyautogui.mouseUp(button="left")
             json_output({"ok": True, "result": True})
             return 0
         if command == "cursor_position":
@@ -1225,18 +767,8 @@ def main() -> int:
         error_output(f"Unknown command: {command}", code="bad_command")
         return 2
     except Exception as exc:
-        try:
-            if gate is not None:
-                release_owned_input()
-            else:
-                _legacy_release_confirmed = False
-        except Exception as release_error:
-            error_output(str(exc) + "; " + str(release_error), code="input_release_unconfirmed")
-            return 1
-        error_output(str(exc), code="cancelled" if isinstance(exc, LegacyCancelled) else "runtime_error")
+        error_output(str(exc))
         return 1
-    finally:
-        close_input_gate(gate)
 
 
 if __name__ == "__main__":

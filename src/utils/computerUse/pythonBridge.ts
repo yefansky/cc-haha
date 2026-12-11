@@ -274,7 +274,35 @@ async function invokeLegacy<T>(command: string, payload: Record<string, unknown>
   }
 }
 
+/** Keep the existing non-Windows helper protocol independent of Windows native coexistence. */
+async function callOriginalPlatformHelper<T>(command: string, payload: Record<string, unknown> = {}): Promise<T> {
+  await ensureBootstrapped()
+  const { code, stdout, stderr } = await execFileNoThrow(
+    pythonBinPath(),
+    [helperPath, command, '--payload', JSON.stringify(payload)],
+    { useCwd: false, env: getPythonCommandEnv() },
+  )
+
+  if (code !== 0 && !stdout.trim()) {
+    throw new Error(stderr || `Python helper ${command} failed with code ${code}`)
+  }
+
+  let parsed: { ok: boolean; result?: T; error?: { message?: string } }
+  try {
+    parsed = JSON.parse(stdout)
+  } catch {
+    throw new Error(stderr || stdout || `Python helper ${command} returned invalid JSON`)
+  }
+
+  if (!parsed.ok) {
+    throw new Error(parsed.error?.message || `Python helper ${command} failed`)
+  }
+
+  return parsed.result as T
+}
+
 export async function callPythonHelper<T>(command: string, payload: Record<string, unknown> = {}): Promise<T> {
+  if (!isWindows) return callOriginalPlatformHelper<T>(command, payload)
   legacyHelperTimeout(command, payload)
   const signal = assertComputerUseRequestActive()
   if (isLegacyComputerUseIsolated()) throw new Error('Legacy Computer Use remains isolated until owned input and processes are cleaned up')
@@ -308,6 +336,7 @@ export async function callPythonHelper<T>(command: string, payload: Record<strin
 
 /** The cleanup capability is fixed to this turn's ledger; callers cannot pass new clipboard contents. */
 export async function withLegacyTemporaryClipboard<T>(text: string, run: () => Promise<T>): Promise<T> {
+  if (!isWindows) throw new Error('Owned temporary clipboard protocol is Windows-only')
   const signal = assertComputerUseRequestActive()
   if (!signal) throw new Error('Temporary clipboard requires a current Computer Use request')
   try {
@@ -327,7 +356,7 @@ export async function withLegacyTemporaryClipboard<T>(text: string, run: () => P
 
 /** Cleanup is intentionally independent of the cancelled signal and current session. */
 export async function cleanupLegacyComputerUseAfterTurn(signal?: AbortSignal): Promise<void> {
-  if (!signal) return
+  if (!isWindows || !signal) return
   await preparingTurns.get(signal)
   const turn = turns.get(signal)
   if (!turn) return

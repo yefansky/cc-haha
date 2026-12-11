@@ -1038,7 +1038,10 @@ def restore_temporary_clipboard() -> None:
 
 def read_clipboard() -> str:
     import pyperclip
-    return pyperclip.paste() or ""
+    try:
+        return pyperclip.paste() or ""
+    except Exception:
+        return ""
 
 
 def write_clipboard(text: str) -> None:

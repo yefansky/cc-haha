@@ -7,7 +7,7 @@ import path from 'node:path'
 const fakeClipboardRegression = String.raw`
 import ast,json,os,pathlib,sys,time
 root=pathlib.Path(sys.argv[1]);scratch=pathlib.Path(sys.argv[2]);passed=[]
-for name in ['win_helper.py','mac_helper.py']:
+for name in ['win_helper.py']:
  for case in ['normal','cancel','newer-copy','snapshot-error','restore-error']:
   state=scratch/(name+'-'+case+'.json');cancel=scratch/(name+'-'+case+'.cancel')
   state.write_text(json.dumps({'version':1,'owner':case,'keys':[],'buttons':[]}))
@@ -53,7 +53,7 @@ for name in ['win_helper.py','mac_helper.py']:
 print(json.dumps({'passed':passed}))
 `
 
-test('both production Python helpers preserve clipboard ownership through cancellation and newer copies', async () => {
+test('Windows production helper preserves clipboard ownership through cancellation and newer copies', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'legacy-python-clipboard-'))
   const env: Record<string, string> = {}
   for (const key of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP']) if (process.env[key]) env[key] = process.env[key]!
@@ -61,7 +61,7 @@ test('both production Python helpers preserve clipboard ownership through cancel
     const child = Bun.spawn([process.platform === 'win32' ? 'python' : 'python3', '-c', fakeClipboardRegression, path.resolve(import.meta.dir, '../../..'), directory], { env, stdout: 'pipe', stderr: 'pipe' })
     const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     expect({ code, stderr }).toEqual({ code: 0, stderr: '' })
-    expect(JSON.parse(stdout).passed).toHaveLength(10)
+    expect(JSON.parse(stdout).passed).toHaveLength(5)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 

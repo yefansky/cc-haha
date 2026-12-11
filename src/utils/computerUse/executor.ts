@@ -79,20 +79,28 @@ async function writeClipboard(text: string): Promise<void> {
 }
 
 async function typeViaClipboard(text: string): Promise<void> {
-  await withLegacyTemporaryClipboard(text, async () => {
-    if (process.platform === 'darwin') {
-      // Give NSPasteboard a beat before paste, then keep the new contents
-      // resident long enough for Electron/WebView fields to consume them.
+  if (process.platform === 'darwin') {
+    // Preserve the existing Mac text-only, best-effort clipboard contract.
+    let saved: string | undefined
+    try { saved = await readClipboard() } catch {}
+    try {
+      await writeClipboard(text)
       await sleep(40)
       await callPythonHelper('paste_clipboard', {})
       await sleep(180)
-    } else {
-      await callPythonHelper('key', {
-        keySequence: 'ctrl+v',
-        repeat: 1,
-      })
-      await sleep(100)
+    } finally {
+      if (typeof saved === 'string') {
+        try { await writeClipboard(saved) } catch {}
+      }
     }
+    return
+  }
+  await withLegacyTemporaryClipboard(text, async () => {
+    await callPythonHelper('key', {
+      keySequence: 'ctrl+v',
+      repeat: 1,
+    })
+    await sleep(100)
   })
 }
 

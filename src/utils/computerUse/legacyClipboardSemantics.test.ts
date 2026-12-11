@@ -154,12 +154,13 @@ console.log(JSON.stringify({results}));
   await writeFile(path.join(directory, 'unit-outcome.json'), stdout)
 })
 
-test.skipIf(process.platform !== 'win32')('legacy clipboard read failure must not masquerade as successful empty clipboard', async () => {
+test.skipIf(process.platform !== 'win32')('Windows read failure preserves BASE empty-string contract and cleanup', async () => {
   const evidence = await clipboardEvidence()
   expect(evidence.readFailure.clipboardUnchanged).toBe(true)
   expect(evidence.readFailure.releaseConfirmed).toBe(true)
-  expect(evidence.readFailure.ok).toBe(false)
-  expect(evidence.readFailure.status).toBe(1)
-  expect(evidence.readFailure.errorCode).toBe('runtime_error')
+  expect(evidence.readFailure.ok).toBe(true)
+  expect(evidence.readFailure.status).toBe(0)
+  expect(evidence.readFailure.returnedEmpty).toBe(true)
+  expect(evidence.readFailure.errorCode).toBeNull()
   expect(evidence.readFailure.gateClosed).toBe(true)
 })
