@@ -1,3 +1,5 @@
+import { PDF_TARGET_RAW_SIZE } from '../../constants/apiLimits.js'
+import { createHash } from 'node:crypto'
 import { dirname, sep } from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
 import { z } from 'zod/v4'
@@ -185,11 +187,16 @@ export const FileWriteTool = buildTool({
 
     const fs = getFsImplementation()
     let fileMtimeMs: number
+    let fileSize: number
     try {
       const fileStat = await fs.stat(fullFilePath)
       fileMtimeMs = fileStat.mtimeMs
+      fileSize = fileStat.size
     } catch (e) {
       if (isENOENT(e)) {
+        if (toolUseContext.readFileState.get(fullFilePath)?.pdfSha256) {
+          return { result: false, message: 'File has been removed since read. Read it again before writing.', errorCode: 3 }
+        }
         return { result: true }
       }
       throw e
@@ -202,6 +209,18 @@ export const FileWriteTool = buildTool({
         message:
           'File has not been read yet. Read it first before writing to it.',
         errorCode: 2,
+      }
+    }
+
+    if (readTimestamp.pdfSha256) {
+      try {
+        const readLimit = Math.min(fileSize, PDF_TARGET_RAW_SIZE) + 1
+        const current = await fs.readFileBytes(fullFilePath, readLimit)
+        if (current.length >= readLimit || createHash('sha256').update(current).digest('hex') !== readTimestamp.pdfSha256) {
+          return { result: false, message: 'File has been modified since read. Read it again before writing.', errorCode: 3 }
+        }
+      } catch {
+        return { result: false, message: 'Unable to verify file since read. Read it again before writing.', errorCode: 3 }
       }
     }
 
@@ -265,11 +284,17 @@ export const FileWriteTool = buildTool({
 
     // Load current state and confirm no changes since last read.
     // Please avoid async operations between here and writing to disk to preserve atomicity.
+    const lastRead = readFileState.get(fullFilePath)
     let meta: ReturnType<typeof readFileSyncWithMetadata> | null
+    let pdfReadLimit: number | undefined
     try {
-      meta = readFileSyncWithMetadata(fullFilePath)
+      if (lastRead?.pdfSha256) {
+        pdfReadLimit = Math.min(getFsImplementation().statSync(fullFilePath).size, PDF_TARGET_RAW_SIZE)
+      }
+      meta = readFileSyncWithMetadata(fullFilePath, pdfReadLimit)
     } catch (e) {
       if (isENOENT(e)) {
+        if (lastRead?.pdfSha256) throw new Error(FILE_UNEXPECTEDLY_MODIFIED_ERROR)
         meta = null
       } else {
         throw e
@@ -278,7 +303,12 @@ export const FileWriteTool = buildTool({
 
     if (meta !== null) {
       const lastWriteTime = getFileModificationTime(fullFilePath)
-      const lastRead = readFileState.get(fullFilePath)
+      if (lastRead?.pdfSha256) {
+        const { buffer, bytesRead } = getFsImplementation().readSync(fullFilePath, { length: pdfReadLimit! + 1 })
+        if (bytesRead > pdfReadLimit! || createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('hex') !== lastRead.pdfSha256) {
+          throw new Error(FILE_UNEXPECTEDLY_MODIFIED_ERROR)
+        }
+      }
       if (!lastRead || lastWriteTime > lastRead.timestamp) {
         // Timestamp indicates modification, but on Windows timestamps can change
         // without content changes (cloud sync, antivirus, etc.). For full reads,
