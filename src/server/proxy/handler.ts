@@ -9,6 +9,7 @@
  * Original work by Jason Young, MIT License
  */
 
+import { prepareSeasunComputerUseImages } from '../../utils/computerUse/seasunImageCompatibility.js'
 import { ProviderService } from '../services/providerService.js'
 import { providerRuntimeSnapshots } from './runtimeSnapshots.js'
 import { resolveModelTransport, resolveProtocolEndpoint } from './modelTransport.js'
@@ -299,6 +300,7 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
     const transport = resolveModelTransport(config, body.model)
     const format = transport?.apiFormat ?? config.apiFormat
     if (format === 'anthropic' && transport) {
+      const upstreamBody = prepareSeasunComputerUseImages(body, config.presetId, transport.endpoint)
       const requestHeaders = {
         'content-type': 'application/json',
         'anthropic-version': '2023-06-01',
@@ -311,13 +313,13 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
           context: traceContext,
           model: body.model,
           url: transport.endpoint,
-          upstreamRequest: body,
+          upstreamRequest: upstreamBody,
           requestHeaders,
           init: {
             method: 'POST',
             redirect: 'error',
             headers: requestHeaders,
-            body: JSON.stringify(body),
+            body: JSON.stringify(upstreamBody),
             ...getNetworkProxyFetchOptions(networkSettings, transport.endpoint),
           },
           networkSettings,
