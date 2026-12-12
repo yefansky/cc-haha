@@ -35,7 +35,6 @@ export const kr: Record<TranslationKey, string> = {
   'settings.gateway.bound': "바인딩됨",
   'settings.gateway.copyUrl': "URL 복사",
   'settings.gateway.openBrowser': "브라우저에서 열기",
-  'settings.gateway.opened': "기본 브라우저에서 게이트웨이 로그인 페이지를 열도록 요청했습니다.",
   'settings.gateway.qrAlt': "게이트웨이 주소 QR 코드",
   'settings.gateway.qrHint': "휴대폰으로 스캔하면 같은 게이트웨이가 열립니다. QR 코드에는 접속 키가 포함되지 않습니다.",
   'settings.gateway.saveBookmark': "휴대폰 브라우저에 저장하세요. 나중에 여기서 다시 찾을 수 있습니다.",

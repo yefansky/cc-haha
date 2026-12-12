@@ -156,11 +156,10 @@ export function GatewayAccessSettings() {
     if (!loginUrl) return
     try {
       await host.shell.open(loginUrl)
-    } catch {
-      // The Electron navigation guard routes this fallback to the system browser.
-      window.open(loginUrl, '_blank', 'noopener,noreferrer')
+      setError(null)
+    } catch (reason) {
+      setError(safeCode(reason))
     }
-    setNotice(t('settings.gateway.opened'))
   }
 
   async function run(action: () => Promise<void>) {
@@ -203,7 +202,7 @@ export function GatewayAccessSettings() {
               await host.clipboard.writeText(loginUrl)
               setNotice(t('settings.gateway.copied'))
             })} icon={<Copy size={14} aria-hidden="true" />}>{t('settings.gateway.copyUrl')}</Button>
-            <Button size="sm" variant="secondary" onClick={() => void run(openGatewayLogin)}
+            <Button size="sm" variant="secondary" onClick={() => void openGatewayLogin()}
               icon={<ExternalLink size={14} aria-hidden="true" />}>{t('settings.gateway.openBrowser')}</Button>
           </div>
           {qrDataUrl && <div className="flex items-center gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] p-3">

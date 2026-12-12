@@ -5,6 +5,7 @@ import process from 'node:process'
 import type { AppModeConfig, AppModeSetInput } from '../../src/lib/desktopHost/types'
 
 const APP_MODE_FILE = 'app-mode.json'
+const startupPortableModeFallbackApps = new WeakSet<object>()
 
 export type AppModeAppLike = {
   getPath(name: 'exe' | 'home' | 'userData'): string
@@ -54,6 +55,25 @@ function assertWritableDataDir(configDir: string): void {
     }
   } catch {
     throw new Error(`Data storage directory is not writable: ${configDir}`)
+  }
+}
+
+function assertExistingWritableDataDir(configDir: string): void {
+  try {
+    if (!fs.statSync(configDir).isDirectory()) throw new Error('not a directory')
+    fs.accessSync(configDir, fs.constants.R_OK | fs.constants.W_OK)
+  } catch {
+    throw new Error('Data storage directory is unavailable')
+  }
+}
+
+function fallBackToDefaultMode(app: AppModeAppLike): void {
+  startupPortableModeFallbackApps.add(app)
+  try {
+    writeAppModeConfig(app.getPath('userData'), { mode: 'default', portable_dir: null })
+  } catch {
+    // The current process still uses the default directory; retry persistence
+    // on the next launch without blocking recovery UI from opening.
   }
 }
 
@@ -112,11 +132,18 @@ export function determineStartupPortableDir(
   if (env.CLAUDE_CONFIG_DIR) return null
 
   const config = readAppModeConfig(app.getPath('userData'))
-  if (config?.mode !== 'portable' || !config.portable_dir || !path.isAbsolute(config.portable_dir)) return null
+  if (config?.mode !== 'portable') return null
+  if (!config.portable_dir || !path.isAbsolute(config.portable_dir)) {
+    fallBackToDefaultMode(app)
+    return null
+  }
 
   try {
-    return normalizedCustomDir(app, config.portable_dir)
+    const customDir = normalizedCustomDir(app, config.portable_dir)
+    assertExistingWritableDataDir(customDir)
+    return customDir
   } catch {
+    fallBackToDefaultMode(app)
     return null
   }
 }
@@ -136,7 +163,12 @@ export function applyStartupPortableMode(
   if (!customDir) return null
 
   const webViewDataDir = path.join(customDir, 'EBWebView')
-  fs.mkdirSync(webViewDataDir, { recursive: true })
+  try {
+    fs.mkdirSync(webViewDataDir, { recursive: true })
+  } catch {
+    fallBackToDefaultMode(app)
+    return null
+  }
   env.CLAUDE_CONFIG_DIR = customDir
   env.CC_HAHA_APP_PORTABLE_DIR = '1'
   env.WEBVIEW2_USER_DATA_FOLDER = webViewDataDir
@@ -147,6 +179,15 @@ export function getAppMode(
   app: AppModeAppLike,
   env: NodeJS.ProcessEnv = process.env,
 ): AppModeConfig {
+  if (startupPortableModeFallbackApps.has(app) && !env.CLAUDE_CONFIG_DIR) {
+    return {
+      mode: 'default',
+      portableDir: null,
+      activeConfigDir: systemClaudeConfigDir(app),
+      configDirSource: 'system',
+    }
+  }
+
   const envConfigDir = env.CLAUDE_CONFIG_DIR
     ? normalizedCustomDir(app, env.CLAUDE_CONFIG_DIR)
     : null
@@ -182,6 +223,7 @@ export function setAppMode(
 
   if (input.mode === 'default') {
     writeAppModeConfig(app.getPath('userData'), { mode: 'default', portable_dir: null })
+    startupPortableModeFallbackApps.delete(app)
     return
   }
   if (input.mode !== 'portable') throw new Error(`Unsupported app mode: ${String(input.mode)}`)
@@ -195,4 +237,5 @@ export function setAppMode(
     mode: 'portable',
     portable_dir: selectedDir,
   })
+  startupPortableModeFallbackApps.delete(app)
 }

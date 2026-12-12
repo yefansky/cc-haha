@@ -70,6 +70,7 @@ describe('Electron app mode service', () => {
   it('activates only an explicit absolute custom directory persisted in userData', () => {
     const fakeApp = app()
     const customDir = path.join(fakeApp.root, 'custom-data')
+    fs.mkdirSync(customDir, { recursive: true })
     writeMode(fakeApp, { mode: 'portable', portable_dir: customDir })
     const env: NodeJS.ProcessEnv = {}
 
@@ -160,6 +161,7 @@ describe('Electron app mode service', () => {
   it('replaces an inherited app-managed env with the newly persisted custom directory', () => {
     const fakeApp = app()
     const newCustomDir = path.join(fakeApp.root, 'new-custom')
+    fs.mkdirSync(newCustomDir, { recursive: true })
     writeMode(fakeApp, { mode: 'portable', portable_dir: newCustomDir })
     const env: NodeJS.ProcessEnv = {
       CLAUDE_CONFIG_DIR: path.join(fakeApp.root, 'old-custom'),
@@ -258,13 +260,15 @@ describe('Electron app mode service', () => {
   it('does not partially mutate process.env when custom startup preparation fails', () => {
     const fakeApp = app()
     const customDir = path.join(fakeApp.root, 'custom-data')
+    fs.mkdirSync(customDir, { recursive: true })
     writeMode(fakeApp, { mode: 'portable', portable_dir: customDir })
     const env: NodeJS.ProcessEnv = {}
     vi.spyOn(fs, 'mkdirSync').mockImplementation(() => {
       throw new Error('mkdir failed')
     })
 
-    expect(() => applyStartupPortableMode(fakeApp, env)).toThrow('mkdir failed')
+    expect(applyStartupPortableMode(fakeApp, env)).toBeNull()
+    expect(getAppMode(fakeApp, env)).toMatchObject({ mode: 'default', configDirSource: 'system' })
     expect(env.CLAUDE_CONFIG_DIR).toBeUndefined()
     expect(env.CC_HAHA_APP_PORTABLE_DIR).toBeUndefined()
     expect(env.WEBVIEW2_USER_DATA_FOLDER).toBeUndefined()

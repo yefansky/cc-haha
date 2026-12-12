@@ -67,9 +67,67 @@ try {
     $_.CommandLine.IndexOf($desktopRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
   } | Select-Object -First 1
   if ($runningDesktop) {
+    # Electron can outlive its Vite child after an interrupted source launch.
+    # Focusing that orphan only preserves a white window, so verify both the
+    # page and its real bootstrap module before using the single-instance path.
+    $rendererUrl = if ([string]::IsNullOrWhiteSpace($env:ELECTRON_RENDERER_URL)) {
+      'http://127.0.0.1:1420'
+    } else {
+      $env:ELECTRON_RENDERER_URL.TrimEnd('/')
+    }
+    $rendererReady = $true
+    foreach ($rendererPath in @('/', '/src/main.tsx')) {
+      try {
+        $response = Invoke-WebRequest -Uri "$rendererUrl$rendererPath" -UseBasicParsing -TimeoutSec 2
+        if ($response.StatusCode -ne 200) { $rendererReady = $false; break }
+      } catch {
+        $rendererReady = $false
+        break
+      }
+    }
+
+    if (-not $rendererReady) {
+      Write-Host "Claude Code Haha renderer is unavailable; restarting the stale source desktop (PID: $($runningDesktop.ProcessId))..." -ForegroundColor Yellow
+      $launcherProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($runningDesktop.ParentProcessId)" -ErrorAction SilentlyContinue
+      $restartTarget = if ($launcherProcess -and $launcherProcess.Name -eq 'bun.exe' -and $launcherProcess.CommandLine -match 'electron-dev\.ts') {
+        $launcherProcess
+      } else {
+        $runningDesktop
+      }
+
+      if ($restartTarget.ProcessId -eq $runningDesktop.ProcessId) {
+        $windowProcess = Get-Process -Id $runningDesktop.ProcessId -ErrorAction SilentlyContinue
+        if ($windowProcess) { [void]$windowProcess.CloseMainWindow() }
+        Start-Sleep -Milliseconds 1200
+        $stillRunning = Get-CimInstance Win32_Process -Filter "ProcessId=$($runningDesktop.ProcessId)" -ErrorAction SilentlyContinue
+        if ($stillRunning) {
+          & taskkill.exe /T /F /PID $runningDesktop.ProcessId 2>$null | Out-Null
+        }
+      } else {
+        & taskkill.exe /T /F /PID $restartTarget.ProcessId 2>$null | Out-Null
+      }
+
+      $deadline = (Get-Date).AddSeconds(10)
+      do {
+        Start-Sleep -Milliseconds 250
+        $runningDesktop = Get-CimInstance Win32_Process | Where-Object {
+          $_.Name -eq 'electron.exe' -and
+          -not [string]::IsNullOrWhiteSpace($_.CommandLine) -and
+          $_.CommandLine.IndexOf($desktopRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        } | Select-Object -First 1
+      } while ($runningDesktop -and (Get-Date) -lt $deadline)
+
+      if ($runningDesktop) {
+        throw "Could not close the stale Claude Code Haha window (PID: $($runningDesktop.ProcessId)). Close it, then run startup.bat again."
+      }
+      $allProcesses = @(Get-CimInstance Win32_Process)
+    }
+  }
+
+  if ($runningDesktop) {
     Write-Host "Claude Code Haha is already running (PID: $($runningDesktop.ProcessId))." -ForegroundColor Yellow
-    # Reuse Electron's existing single-instance handler to restore and focus its
-    # main window. Returning here alone leaves a minimized or hidden app unseen.
+    # Reuse Electron's existing single-instance handler only after confirming
+    # its renderer is healthy. Returning here otherwise leaves a white window.
     $electronExe = Join-Path $desktopRoot 'node_modules\electron\dist\electron.exe'
     $mainEntry = Join-Path $desktopRoot 'electron-dist\main.cjs'
     if ($env:CC_HAHA_ELECTRON_DISABLE_SINGLE_INSTANCE_LOCK -eq '1') {

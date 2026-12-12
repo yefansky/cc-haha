@@ -75,3 +75,5 @@ Electron 主进程另外管理系统能力、服务进程和网关凭据；浏�
 - 验证边界：模拟器流程结果与生产APK验证状态以mobile-app验收记录为准，测试上游不冒充真实远程桌面聊天验收。
 
 - 安卓更新：`mobile-app/AppUpdater`（源码在app/src/main/java/com/cchaha/mobile）负责独立频道检查、校验下载和系统安装；`scripts/publish_release.py`维护android-v*版本Release与android-latest清单，均不占用桌面Latest；仅mobile-app目录推送触发。
+
+- 安卓窗口边距候选修复：MainActivity 根布局负责系统栏边距，向网页子视图移除已应用的系统栏及刘海边距；API30+ 保留键盘 insets。模拟输入回归已验，实际会话页面和手机视觉效果待验。

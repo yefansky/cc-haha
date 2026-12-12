@@ -462,6 +462,21 @@ function unsupported(name: string): never {
   throw new Error(`${name} is not implemented in the Electron host yet`)
 }
 
+function externalOpenTargetLabel(target: unknown): string {
+  try {
+    const url = new URL(String(target))
+    return `${url.protocol}//${url.host}`
+  } catch {
+    return '[invalid-url]'
+  }
+}
+
+function recordExternalOpenDiagnostic(message: string) {
+  const detail = `[external-open] ${message}`
+  appendHostDiagnostic(electronHostDiagnosticsFile(process.env), detail)
+  console.info(detail)
+}
+
 function emitNotificationAction(payload: unknown) {
   showMainWindow(mainWindow, app)
   mainWindow?.webContents.send(ELECTRON_EVENT_CHANNELS.notificationAction, payload)
@@ -601,7 +616,19 @@ function registerIpcHandlers() {
   registerHandler(ELECTRON_IPC_CHANNELS.commandInvoke, (_event, payload) => handleCommandInvoke(payload))
   registerHandler(ELECTRON_IPC_CHANNELS.clipboardReadText, () => clipboard.readText())
   registerHandler(ELECTRON_IPC_CHANNELS.clipboardWriteText, (_event, payload) => clipboard.writeText(String(payload)))
-  registerHandler(ELECTRON_IPC_CHANNELS.shellOpen, (_event, payload) => openExternalUrl(String(payload)))
+  registerHandler(ELECTRON_IPC_CHANNELS.shellOpen, async (_event, payload) => {
+    const target = String(payload)
+    const label = externalOpenTargetLabel(target)
+    recordExternalOpenDiagnostic(`requested target=${label}`)
+    try {
+      await openExternalUrl(target)
+      recordExternalOpenDiagnostic(`OS handoff resolved target=${label}; browser visibility is unverified`)
+    } catch (error) {
+      const name = error instanceof Error ? error.name : typeof error
+      recordExternalOpenDiagnostic(`OS handoff rejected target=${label}; error=${name}`)
+      throw error
+    }
+  })
   registerHandler(ELECTRON_IPC_CHANNELS.shellOpenPath, (_event, payload) => openSystemPath(String(payload)))
   registerHandler(ELECTRON_IPC_CHANNELS.traceOpenWindow, (_event, payload) => openTraceWindow(String(payload)))
   registerHandler(ELECTRON_IPC_CHANNELS.petsList, () => listCustomPets())

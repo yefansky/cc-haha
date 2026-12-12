@@ -35,7 +35,6 @@ export const zh: Record<TranslationKey, string> = {
   'settings.gateway.bound': "已绑定",
   'settings.gateway.copyUrl': "复制网址",
   'settings.gateway.openBrowser': "用浏览器打开",
-  'settings.gateway.opened': "已请求在默认浏览器打开网关登录页。",
   'settings.gateway.qrAlt': "网关地址二维码",
   'settings.gateway.qrHint': "用手机扫码打开同一个网关地址。二维码不含接入 Key。",
   'settings.gateway.saveBookmark': "建议在手机浏览器中收藏此地址，以后也可以从这里找回。",

@@ -65,6 +65,15 @@ describe('GatewayAccessSettings', () => {
     return userEvent.setup()
   }
 
+  it('opens the login URL derived from the saved gateway origin through the native shell', async () => {
+    const open = vi.spyOn(window.desktopHost!.shell, 'open').mockResolvedValue(undefined)
+    const user = await ready()
+
+    await user.click(screen.getByRole('button', { name: 'Open in browser' }))
+
+    await waitFor(() => expect(open).toHaveBeenCalledWith('https://gateway.example/gateway/login'))
+  })
+
   it('binds from one code and shows only the saved gateway origin after success', async () => {
     config = { gatewayUrl: '', hasKey: false, credentialStorage: 'none', autoStart: false }
     render(<GatewayAccessSettings />)

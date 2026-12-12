@@ -34,7 +34,6 @@ export const en = {
   'settings.gateway.bound': "Bound",
   'settings.gateway.copyUrl': "Copy URL",
   'settings.gateway.openBrowser': "Open in browser",
-  'settings.gateway.opened': "Requested the gateway login page in your default browser.",
   'settings.gateway.qrAlt': "QR code for the gateway address",
   'settings.gateway.qrHint': "Scan with your phone to open the same gateway address. The code contains no access key.",
   'settings.gateway.saveBookmark': "Save this address in your phone browser. You can find it here again later.",
