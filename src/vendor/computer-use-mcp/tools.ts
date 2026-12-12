@@ -155,8 +155,8 @@ export function buildComputerUseTools(
 
   const screenshotDesc =
     caps.screenshotFiltering === "native"
-      ? "Take a screenshot of the primary display. Applications not in the session allowlist are excluded at the compositor level — only granted apps and the desktop are visible."
-      : "Take a screenshot of the primary display. On this platform, screenshots are NOT filtered — all open windows are visible. Input actions targeting apps not in the session allowlist are rejected.";
+      ? "Take a screenshot of the selected display. Applications not in the session allowlist are excluded at the compositor level — only granted apps and the desktop are visible."
+      : "Take a screenshot of the selected display. On this platform, screenshots are NOT filtered — all open windows are visible. Input actions targeting apps not in the session allowlist are rejected.";
 
   return [
     {
@@ -209,14 +209,18 @@ export function buildComputerUseTools(
       name: "screenshot",
       description:
         screenshotDesc +
-        " Returns an error if the allowlist is empty. The returned image is what subsequent click coordinates are relative to.",
+        " Returns an inline image, not a saved file path. Returns an error if the allowlist is empty. The returned image is what subsequent click coordinates are relative to. " +
+        "A text-only preview does not mean the image attachment is missing; inspect the returned image attachment first. " +
+        "If no image attachment is available to inspect, treat this as an image-delivery problem, not evidence of the wrong monitor. " +
+        "If a structured desktop inspection tool is available, prefer its current snapshot refs or selectors to locate controls; obtain a new snapshot after UI changes rather than reusing stale refs. " +
+        "Report the missing image rather than repeatedly capturing, switching displays, or blindly trying another capture method without new evidence.",
       inputSchema: {
         type: "object" as const,
         properties: {
           save_to_disk: {
             type: "boolean",
             description:
-              "Save the image to disk so it can be attached to a message for the user. Returns the saved path in the tool result. Only set this when you intend to share the image — screenshots you're just looking at don't need saving.",
+              "Deprecated reserved compatibility flag. This host returns inline images and does not return a saved file path for this flag. Omit it; changing it will not repair missing image delivery. If a file is required, use an explicitly available authorized host image-saving facility; do not assume this flag writes one.",
           },
         },
         required: [],
@@ -242,7 +246,7 @@ export function buildComputerUseTools(
           save_to_disk: {
             type: "boolean",
             description:
-              "Save the image to disk so it can be attached to a message for the user. Returns the saved path in the tool result. Only set this when you intend to share the image.",
+              "Deprecated reserved compatibility flag. This host returns inline images and does not return a saved file path for this flag. Omit it; changing it will not repair missing image delivery. If a file is required, use an explicitly available authorized host image-saving facility; do not assume this flag writes one.",
           },
         },
         required: ["region"],
@@ -424,7 +428,7 @@ export function buildComputerUseTools(
       name: "switch_display",
       description:
         "Switch which monitor subsequent screenshots capture. Use this when the " +
-        "application you need is on a different monitor than the one shown. " +
+        "visible image shows that the application you need is on a different monitor than the one shown. " +
         "The screenshot tool tells you which monitor it captured and lists " +
         "other attached monitors by name — pass one of those names here. " +
         "After switching, call screenshot to see the new monitor. " +
@@ -556,7 +560,9 @@ export function buildComputerUseTools(
         "batching a predictable sequence eliminates all but one. Use this whenever you can predict the outcome of several actions ahead — " +
         "e.g. click a field, type into it, press Return. Actions execute sequentially and stop on the first error. " +
         `${FRONTMOST_GATE_DESC} The frontmost check runs before EACH action inside the batch — if an action opens a non-allowed app, the next action's gate fires and the batch stops there. ` +
-        "Mid-batch screenshot actions are allowed for inspection but coordinates in subsequent clicks always refer to the PRE-BATCH full-screen screenshot.",
+        "Intermediate screenshots are returned only after the whole batch completes; they cannot guide decisions inside that same batch. " +
+        "End the batch when you need to observe a changed screen before choosing the next action. " +
+        "Coordinates in subsequent clicks always refer to the PRE-BATCH full-screen screenshot.",
       inputSchema: {
         type: "object" as const,
         properties: {
