@@ -65,6 +65,7 @@ export function ComputerUseSettings() {
   const [computerUseEnabled, setComputerUseEnabled] = useState(true)
   const [clipboardAccess, setClipboardAccess] = useState(true)
   const [systemKeys, setSystemKeys] = useState(true)
+  const [globalDesktop, setGlobalDesktop] = useState(false)
   const [pythonPathDraft, setPythonPathDraft] = useState('')
   const [pythonPathSaved, setPythonPathSaved] = useState('')
   const [pythonPathSaving, setPythonPathSaving] = useState(false)
@@ -92,6 +93,7 @@ export function ComputerUseSettings() {
     setAuthorizedBundleIds(new Set(configResult.authorizedApps.map(a => a.bundleId)))
     setClipboardAccess(configResult.grantFlags.clipboardRead)
     setSystemKeys(configResult.grantFlags.systemKeyCombos)
+    setGlobalDesktop(configResult.grantFlags.globalDesktop === true)
     setPythonPathDraft(configResult.pythonPath ?? '')
     setPythonPathSaved(configResult.pythonPath ?? '')
   }, [])
@@ -169,17 +171,20 @@ export function ComputerUseSettings() {
     // Auto-save
     computerUseApi.setAuthorizedApps({
       authorizedApps: newAuthorized,
-      grantFlags: { clipboardRead: clipboardAccess, clipboardWrite: clipboardAccess, systemKeyCombos: systemKeys },
+      grantFlags: { clipboardRead: clipboardAccess, clipboardWrite: clipboardAccess, systemKeyCombos: systemKeys,
+        ...(status?.platform === 'win32' && status.arch === 'x64' ? { globalDesktop } : {}),
+      },
     }).then(() => {
       setAppsSaved(true)
       setTimeout(() => setAppsSaved(false), 1500)
     })
   }
 
-  const toggleFlag = (flag: 'clipboard' | 'systemKeys', value: boolean) => {
+  const toggleFlag = (flag: 'clipboard' | 'systemKeys' | 'globalDesktop', value: boolean) => {
     configMutationSeqRef.current += 1
     if (flag === 'clipboard') setClipboardAccess(value)
-    else setSystemKeys(value)
+    else if (flag === 'systemKeys') setSystemKeys(value)
+    else setGlobalDesktop(value)
 
     computerUseApi.setAuthorizedApps({
       authorizedApps,
@@ -187,6 +192,8 @@ export function ComputerUseSettings() {
         clipboardRead: flag === 'clipboard' ? value : clipboardAccess,
         clipboardWrite: flag === 'clipboard' ? value : clipboardAccess,
         systemKeyCombos: flag === 'systemKeys' ? value : systemKeys,
+        ...(status?.platform === 'win32' && status.arch === 'x64'
+          ? { globalDesktop: flag === 'globalDesktop' ? value : globalDesktop } : {}),
       },
     })
   }
@@ -519,7 +526,7 @@ export function ComputerUseSettings() {
               </div>
 
               {/* Grant flags */}
-              <div className="flex gap-4">
+              <div className="flex flex-wrap gap-4">
                 <label className="flex items-center gap-2 text-sm text-[var(--color-text-secondary)] cursor-pointer">
                   <input
                     type="checkbox"
@@ -538,6 +545,12 @@ export function ComputerUseSettings() {
                   />
                   {t('settings.computerUse.flagSystemKeys')}
                 </label>
+                {status?.platform === 'win32' && status.arch === 'x64' && <label className="flex items-center gap-2 text-sm text-[var(--color-text-secondary)] cursor-pointer">
+                  <input type="checkbox" checked={globalDesktop}
+                    onChange={e => toggleFlag('globalDesktop', e.target.checked)}
+                    className="rounded border-[var(--color-border)] accent-[var(--color-brand)]" />
+                  全桌面控制（所有应用、全屏截图、通知及全局输入）
+                </label>}
               </div>
 
               {/* Search */}

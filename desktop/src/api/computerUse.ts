@@ -2,6 +2,7 @@ import { api } from './client'
 
 export type ComputerUseStatus = {
   platform: string
+  arch?: string
   supported: boolean
   python: {
     installed: boolean
@@ -54,6 +55,8 @@ export type ComputerUseConfig = {
     clipboardRead: boolean
     clipboardWrite: boolean
     systemKeyCombos: boolean
+  /** Explicit consent for full-screen capture, system surfaces and global input. */
+  globalDesktop?: boolean
   }
   pythonPath: string | null
 }

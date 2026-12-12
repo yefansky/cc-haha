@@ -222,7 +222,7 @@ function ComputerUseAppListPanel(t0) {
   const [checked] = useState(t1);
   let t2;
   if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
-    t2 = ["clipboardRead", "clipboardWrite", "systemKeyCombos"];
+    t2 = ["clipboardRead", "clipboardWrite", "systemKeyCombos", "globalDesktop"];
     $[2] = t2;
   } else {
     t2 = $[2];
@@ -424,7 +424,7 @@ function ComputerUseAppListPanel(t0) {
   return t21;
 }
 function _temp4(flag) {
-  return <Text key={flag} dimColor={true}>{"  "}· {flag}</Text>;
+  return <Text key={flag} dimColor={true}>{"  "}· {flag === "globalDesktop" ? "Full desktop control: all applications, screen capture, notifications and global input" : flag}</Text>;
 }
 function _temp3(k_0) {
   return [k_0, true] as const;

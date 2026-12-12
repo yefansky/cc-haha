@@ -82,11 +82,20 @@ jobs:
           SIDECAR_TARGET_TRIPLE: x86_64-pc-windows-msvc
         run: bun run prepare:ripgrep
 
+      - name: Setup native computer use Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Prepare native computer use dependencies
+        run: cargo +stable fetch --locked --manifest-path native/agent-desktop/Cargo.toml --target x86_64-pc-windows-msvc
+
       - name: Build sidecars
         working-directory: desktop
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
           SIDECAR_TARGET_TRIPLE: x86_64-pc-windows-msvc
+          CC_HAHA_SOURCE_REVISION: ${{ github.sha }}
         run: bun run build:sidecars
 
       - name: Verify compiled Windows sidecar startup
@@ -108,6 +117,26 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: node ./node_modules/electron-builder/out/cli/cli.js --win nsis --x64 --publish never
+
+      - name: Verify packaged native computer use component
+        shell: pwsh
+        env:
+          CC_HAHA_SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          $nativeDir = Join-Path $PWD 'desktop/build-artifacts/electron/win-unpacked/resources/app.asar.unpacked/src-tauri/binaries'
+          $exe = Join-Path $nativeDir 'agent-desktop.exe'
+          $manifest = Join-Path $nativeDir 'agent-desktop-manifest.json'
+          if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $manifest)) { throw 'Native computer use executable or manifest is missing' }
+          $info = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+          if ($info.commit -ne '9eb9b296192fcb70bda25e918cd6dd66abfa3d0d' -or $info.sourceRevision -ne $env:CC_HAHA_SOURCE_REVISION -or $info.targetTriple -ne 'x86_64-pc-windows-msvc') { throw 'Native computer use manifest mismatch' }
+          # Detect accidental mismatches only; this is not a signature or code audit.
+          $expectedHash = $info.sha256.'agent-desktop.exe'
+          if ($expectedHash -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -cne $expectedHash) { throw 'Native computer use SHA-256 mismatch' }
+          foreach ($notice in @('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES', 'UPSTREAM.json', 'PATCHES.md')) {
+            if (!(Test-Path -LiteralPath (Join-Path $nativeDir "agent-desktop-licenses/$notice"))) { throw "Missing native computer use notice: $notice" }
+          }
+          $version = & $exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne 'agent-desktop 1.0.2') { throw "Native computer use startup failed: $version" }
 
       - name: Verify Windows installer execution
         id: installer_smoke

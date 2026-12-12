@@ -1,3 +1,4 @@
+import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 /**
  * The `.call()` override — thin adapter between `ToolUseContext` and
  * `bindSessionContext`. Spread into the MCP tool object in `client.ts`
@@ -24,12 +25,17 @@ import type { Tool, ToolUseContext } from '../../Tool.js';
 import { logForDebugging } from '../debug.js';
 import { checkComputerUseLock, tryAcquireComputerUseLock } from './computerUseLock.js';
 import { registerEscHotkey } from './escHotkey.js';
-import { getChicagoCoordinateMode } from './gates.js';
+import { executeProductDesktop, cleanupProductDesktop, recordProductDesktopConsent, getProductDesktopConfigGeneration, recordComputerUseTurnOwner, isProductDesktopIsolated } from './nativeProductHost.js';
+import { cleanupLegacyComputerUseAfterTurn, isLegacyComputerUseIsolated, hasLegacyHeldInput } from './pythonBridge.js';
+import { assertComputerUseRequestActive, withComputerUseRequest } from './requestGuard.js';
+import { ComputerUseTurnQueue } from './turnQueue.js';
+import { getChicagoEnabled, getChicagoCoordinateMode } from './gates.js';
 import { getComputerUseHostAdapter } from './hostAdapter.js';
 import { getComputerUseMCPRenderingOverrides } from './toolRendering.js';
 import {
   buildPreAuthorizedAppGrants,
   loadStoredComputerUseConfig,
+  isStoredComputerUseEnabledNow,
 } from './preauthorizedConfig.js';
 type CallOverride = Pick<Tool, 'call'>['call'];
 type Binding = {
@@ -93,7 +99,7 @@ export function buildSessionContext(): ComputerUseSessionContext {
       const prevApps = cu?.allowedApps;
       const prevFlags = cu?.grantFlags;
       const sameApps = prevApps?.length === apps.length && apps.every((a, i) => prevApps[i]?.bundleId === a.bundleId);
-      const sameFlags = prevFlags?.clipboardRead === flags.clipboardRead && prevFlags?.clipboardWrite === flags.clipboardWrite && prevFlags?.systemKeyCombos === flags.systemKeyCombos;
+      const sameFlags = prevFlags?.clipboardRead === flags.clipboardRead && prevFlags?.clipboardWrite === flags.clipboardWrite && prevFlags?.systemKeyCombos === flags.systemKeyCombos && prevFlags?.globalDesktop === flags.globalDesktop;
       return sameApps && sameFlags ? prev : {
         ...prev,
         computerUseMcpState: {
@@ -241,10 +247,14 @@ async function runDesktopPermissionDialog(
     throw new Error('Desktop server URL is not configured')
   }
 
-  const response = await fetch(`${desktopServerUrl}/api/computer-use/request-access`, {
+  const endpoint = new URL('/api/computer-use/request-access', desktopServerUrl);
+  const loopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(endpoint.hostname);
+  const localToken = loopback ? process.env.CC_HAHA_LOCAL_ACCESS_TOKEN : undefined;
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      ...(localToken ? { Authorization: `Bearer ${localToken}` } : {}),
     },
     body: JSON.stringify({
       sessionId: getSessionId(),
@@ -285,13 +295,14 @@ async function loadPreAuthorizedApps(): Promise<void> {
   // desktop settings immediately, even when no apps are pre-authorized yet.
   currentToolUseContext.setAppState(prev => {
     const existing = prev.computerUseMcpState?.allowedApps ?? []
-    const existingIds = new Set(existing.map(a => a.bundleId))
+    const existingIds = new Set(existing.map((a: { bundleId: string }) => a.bundleId))
     const merged = [...existing, ...apps.filter(a => !existingIds.has(a.bundleId))]
     const currentFlags = prev.computerUseMcpState?.grantFlags
     const sameFlags =
       currentFlags?.clipboardRead === flags.clipboardRead &&
       currentFlags?.clipboardWrite === flags.clipboardWrite &&
-      currentFlags?.systemKeyCombos === flags.systemKeyCombos
+      currentFlags?.systemKeyCombos === flags.systemKeyCombos &&
+      currentFlags?.globalDesktop === flags.globalDesktop
     const sameApps = existing.length === merged.length
 
     if (sameFlags && sameApps) {
@@ -313,7 +324,25 @@ async function loadPreAuthorizedApps(): Promise<void> {
   )
 }
 
-let preAuthLoaded = false
+const permissionStates = new WeakMap<ToolUseContext['getAppState'], { sessionId: string; generation: string }>()
+let bindingSession: string | undefined
+const callQueue = new ComputerUseTurnQueue()
+
+/** Serializes old and native actions so per-call UI state cannot be borrowed by another call. */
+export async function settleComputerUseCalls(signal?: AbortSignal, finish?: (ownerSessionId: string) => Promise<void>): Promise<string | undefined> {
+  return callQueue.settle(signal, async () => {
+  const failures: unknown[] = [];
+  try { await cleanupLegacyComputerUseAfterTurn(signal); } catch (error) { failures.push(error); }
+  let owner: string | undefined;
+  try { owner = await cleanupProductDesktop(getSessionId(), signal); } catch (error) { failures.push(error); }
+  if (failures.length) throw new AggregateError(failures, 'Computer Use cleanup is unconfirmed; the shared lock remains held');
+  // Cache/serialize the ENTIRE turn teardown, including the shared lock. A
+  // duplicate old-turn cleanup must never release a later turn's same-session lock.
+  if (owner) await finish?.(owner);
+  return owner;
+  });
+}
+
 
 function getOrBind(): Binding {
   if (binding) return binding;
@@ -332,19 +361,55 @@ function getOrBind(): Binding {
  */
 type ComputerUseMCPToolOverrides = ReturnType<typeof getComputerUseMCPRenderingOverrides> & {
   call: CallOverride;
+  mapToolResultToToolResultBlockParam?: Tool['mapToolResultToToolResultBlockParam'];
 };
 export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCPToolOverrides {
-  const call: CallOverride = async (args, context: ToolUseContext) => {
+  const invoke: CallOverride = async (args, context: ToolUseContext, canUseTool, parentMessage) => {
+    if (isProductDesktopIsolated() || isLegacyComputerUseIsolated()) throw new Error('Computer Use remains isolated until its owned resources and input release are confirmed');
+    if (context.abortController.signal.aborted || !getChicagoEnabled() || !isStoredComputerUseEnabledNow()) throw new Error('Computer Use call disabled or cancelled');
+    const sessionId = getSessionId();
+    if (bindingSession !== sessionId) {
+      binding = undefined;
+      bindingSession = sessionId;
+    }
     currentToolUseContext = context;
+    const generation = getProductDesktopConfigGeneration();
+    const permissions = permissionStates.get(context.getAppState);
+    if (!permissions || permissions.sessionId !== sessionId || permissions.generation !== generation) {
+      // Settings changes revoke temporary approvals as well as old persisted
+      // grants. Rebuild from the current file rather than unioning stale state.
+      context.setAppState(previous => ({ ...previous, computerUseMcpState: {
+        ...previous.computerUseMcpState, allowedApps: [], grantFlags: { ...DEFAULT_GRANT_FLAGS },
+      } }));
+      await loadPreAuthorizedApps();
+      assertComputerUseRequestActive();
+      permissionStates.set(context.getAppState, { sessionId, generation });
+    }
+    if (toolName === 'desktop') {
+      if (hasLegacyHeldInput()) throw new Error('Release held keys or mouse buttons with the legacy tools before using desktop commands');
+      const result = await executeProductDesktop(args, context, sessionId, async filename => {
+        if (!canUseTool || !parentMessage) throw new Error('File read approval is unavailable for this desktop request');
+        const { FileReadTool } = await import('../../tools/FileReadTool/FileReadTool.js');
+        const toolUseId = context.toolUseId;
+        if (!toolUseId || !parentMessage.message.content.some((block: { type: string; id?: string }) => block.type === 'tool_use' && block.id === toolUseId)) {
+          throw new Error('File read approval requires a current tool use');
+        }
+        const decision = await canUseTool(FileReadTool, { file_path: filename }, context, parentMessage, toolUseId);
+        if (decision.behavior !== 'allow' || context.abortController.signal.aborted || getSessionId() !== sessionId) {
+          throw new Error('File read permission denied or desktop request cancelled');
+        }
+        const approved = decision.updatedInput?.file_path ?? filename;
+        if (typeof approved !== 'string') throw new Error('Invalid approved file path');
+        return approved;
+      });
+      return { data: result.content.map(item => item.type === 'image' ? {
+        type: 'image' as const, source: { type: 'base64' as const, media_type: item.mimeType ?? 'image/png', data: item.data }
+      } : { type: 'text' as const, text: item.type === 'text' ? item.text : '' }) };
+    }
     const {
       dispatch
     } = getOrBind();
 
-    // Load pre-authorized apps on first tool call
-    if (!preAuthLoaded) {
-      preAuthLoaded = true;
-      await loadPreAuthorizedApps();
-    }
     const {
       telemetry,
       ...result
@@ -374,8 +439,36 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
       data
     };
   };
+  const call: CallOverride = (...parameters) => {
+    const sessionId = getSessionId();
+    recordComputerUseTurnOwner(parameters[1].abortController.signal, sessionId);
+    const run = callQueue.run(parameters[1].abortController.signal, async () => {
+      if (sessionId !== getSessionId()) throw new Error('Computer Use session changed before execution');
+      const generation = getProductDesktopConfigGeneration();
+      return withComputerUseRequest({ signal: parameters[1].abortController.signal, isCurrent: () => sessionId === getSessionId(), isAvailable: () => generation === getProductDesktopConfigGeneration() && !isProductDesktopIsolated() && !isLegacyComputerUseIsolated() }, () => invoke(...parameters));
+    });
+    return run;
+  };
   return {
     ...getComputerUseMCPRenderingOverrides(toolName),
+    ...(toolName === 'desktop' ? {
+      mapToolResultToToolResultBlockParam(content, toolUseID) {
+        let failed = false;
+        if (Array.isArray(content)) {
+          const text = content.find(item => item.type === 'text');
+          try { failed = typeof text?.text === 'string' && JSON.parse(text.text).ok === false; } catch { /* Native help is plain text. */ }
+        }
+        if (typeof content !== 'string' && !Array.isArray(content)) throw new TypeError('Invalid desktop tool content');
+        // The native call above constructs only API text/image blocks; validate the shape at this serializer boundary.
+        if (Array.isArray(content) && content.some(item => !item || (item.type !== 'text' && item.type !== 'image')
+          || (item.type === 'text' && typeof item.text !== 'string')
+          || (item.type === 'image' && (item.source?.type !== 'base64' || typeof item.source.data !== 'string'
+            || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(item.source.media_type))))) {
+          throw new TypeError('Invalid desktop text or image block');
+        }
+        return { tool_use_id: toolUseID, type: 'tool_result' as const, content: content as ToolResultBlockParam['content'], ...(failed ? { is_error: true } : {}) };
+      },
+    } satisfies Partial<Pick<Tool, 'mapToolResultToToolResultBlockParam'>> : {}),
     call
   };
 }
@@ -388,16 +481,24 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
  * is now in the package's `bindSessionContext` → `onAllowedAppsChanged`.
  */
 async function runPermissionDialog(req: CuPermissionRequest): Promise<CuPermissionResponse> {
+  assertComputerUseRequestActive();
   const context = tuc();
+  const approvalSessionId = getSessionId();
+  const approvalGeneration = getProductDesktopConfigGeneration();
   let desktopBridgeError: Error | undefined;
   if (desktopServerUrl) {
     try {
-      return await runDesktopPermissionDialog(req, context.abortController.signal);
+      const sessionId = getSessionId();
+      const response = await runDesktopPermissionDialog(req, context.abortController.signal);
+      if (sessionId !== getSessionId() || context.abortController.signal.aborted) throw new Error('Computer Use approval is no longer current');
+      recordProductDesktopConsent(context, response, approvalGeneration);
+      return response;
     } catch (error) {
       desktopBridgeError = error instanceof Error ? error : new Error(String(error));
       logForDebugging(`[Computer Use] Desktop approval bridge failed: ${desktopBridgeError.message}`);
     }
   }
+  if (approvalGeneration !== getProductDesktopConfigGeneration()) throw new Error('Computer Use settings changed while approval was pending');
   const setToolJSX = context.setToolJSX;
   if (!setToolJSX) {
     if (desktopBridgeError) {
@@ -429,6 +530,11 @@ async function runPermissionDialog(req: CuPermissionRequest): Promise<CuPermissi
           request: req,
           onDone: (resp: CuPermissionResponse) => {
             signal.removeEventListener('abort', onAbort);
+            if (signal.aborted || approvalSessionId !== getSessionId()) {
+              reject(new Error('Computer Use approval is no longer current'));
+              return;
+            }
+            try { recordProductDesktopConsent(context, resp, approvalGeneration); } catch (error) { reject(error); return; }
             resolve(resp);
           }
         }),

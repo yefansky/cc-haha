@@ -10,6 +10,7 @@ import {
   getCliComputerUseCapabilities,
 } from './common.js'
 import { getChicagoCoordinateMode } from './gates.js'
+import { isNativeDesktopSupported } from './nativePlatform.js'
 
 /**
  * Build the dynamic MCP config + allowed tool names. Mirror of
@@ -31,6 +32,8 @@ export function setupComputerUseMCP(): {
     getCliComputerUseCapabilities(),
     getChicagoCoordinateMode(),
   ).map(t => buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, t.name))
+
+  if (isNativeDesktopSupported()) allowedTools.push(buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, 'desktop'))
 
   // command/args are never spawned — client.ts intercepts by name and
   // uses the in-process server. The config just needs to exist with
