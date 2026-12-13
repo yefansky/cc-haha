@@ -8,6 +8,7 @@
 
 import * as path from 'path'
 import * as fs from 'fs/promises'
+import { decodeTextFile } from '../../utils/textEncoding.js'
 import { parseFrontmatter } from '../../utils/frontmatterParser.js'
 import { getCwd } from '../../utils/cwd.js'
 import {
@@ -107,7 +108,7 @@ async function loadSkillMeta(
 ): Promise<SkillMeta | null> {
   const skillFile = path.join(skillDir, 'SKILL.md')
   try {
-    const raw = await fs.readFile(skillFile, 'utf-8')
+    const raw = decodeTextFile(await fs.readFile(skillFile)).content.replace(/^\uFEFF/, '')
     const { frontmatter, body } = normalizeFrontmatter(raw, skillFile)
 
     const description =
@@ -181,8 +182,10 @@ async function buildFileTree(
         try {
           const stat = await fs.stat(fullPath)
           if (stat.size <= MAX_FILE_SIZE) {
-            const content = await fs.readFile(fullPath, 'utf-8')
             const language = detectLanguage(entry.name)
+            const content = language === 'markdown'
+              ? decodeTextFile(await fs.readFile(fullPath)).content.replace(/^\uFEFF/, '')
+              : await fs.readFile(fullPath, 'utf-8')
             const isEntry = relPath === 'SKILL.md'
 
             if (isEntry && language === 'markdown') {

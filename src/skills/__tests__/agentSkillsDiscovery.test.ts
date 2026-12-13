@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import iconv from 'iconv-lite'
 import {
   getAdditionalDirectoriesForClaudeMd,
   getCwdState,
@@ -111,6 +112,18 @@ describe('.agents/skills discovery', () => {
     resetSettingsCache()
     clearSkillCaches()
     await fs.rm(tmpHome, { recursive: true, force: true })
+  })
+
+  it('loads the description and prompt of a GBK skill', async () => {
+    const dir = path.join(agentsSkillsDir(), 'encoded')
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'SKILL.md'), iconv.encode('---\ndescription: 中文技能\n---\n\n技能正文', 'gbk'))
+    const command = (await getSkillDirCommands(await userScopeCwd())).find(c => c.name === 'encoded')
+    expect(command?.description).toBe('中文技能')
+    expect(command?.type).toBe('prompt')
+    if (command?.type !== 'prompt') throw new Error('missing prompt')
+    const prompt = await command.getPromptForCommand('', {} as any)
+    expect(JSON.stringify(prompt)).toContain('技能正文')
   })
 
   describe('new discovery', () => {

@@ -45,6 +45,7 @@ import {
   splitPathInFrontmatter,
 } from '../utils/frontmatterParser.js'
 import { getFsImplementation } from '../utils/fsOperations.js'
+import { decodeTextFile } from '../utils/textEncoding.js'
 import { isPathGitignored } from '../utils/git/gitignore.js'
 import { logError } from '../utils/log.js'
 import {
@@ -449,7 +450,7 @@ async function loadSkillsFromSkillsDir(
 
         let content: string
         try {
-          content = await fs.readFile(skillFilePath, { encoding: 'utf-8' })
+          content = decodeTextFile(await fs.readFileBytes(skillFilePath)).content.replace(/^\uFEFF/, '')
         } catch (e: unknown) {
           // SKILL.md doesn't exist, skip this entry. Log non-ENOENT errors
           // (EACCES/EPERM/EIO) so permission/IO problems are diagnosable.
