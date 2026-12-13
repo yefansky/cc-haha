@@ -99,4 +99,21 @@ describe('BrowserAddressBar', () => {
     expect(screen.queryByTestId('browser-loading-bar')).not.toBeInTheDocument()
     expect(screen.getByLabelText('刷新')).toHaveAttribute('aria-busy', 'false')
   })
+
+  it('shows the system-browser button in ordinary browsers', () => {
+    render(<BrowserAddressBar {...baseProps} />)
+    expect(screen.getByLabelText('系统浏览器')).toBeInTheDocument()
+  })
+
+  it('keeps the system-browser button inside the cc-haha Android app shell', () => {
+    const ua = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (Linux; Android 15; wv) Chrome/124.0 Mobile Safari/537.36 CcHahaMobile/1',
+    )
+    try {
+      render(<BrowserAddressBar {...baseProps} />)
+      expect(screen.getByLabelText('系统浏览器')).toBeInTheDocument()
+    } finally {
+      ua.mockRestore()
+    }
+  })
 })
