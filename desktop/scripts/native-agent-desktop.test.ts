@@ -12,6 +12,7 @@ import {
   AGENT_DESKTOP_UPSTREAM_COMMIT,
   buildNativeAgentDesktop,
   nativeAgentDesktopTarget,
+  normalizeNativeWindowsImage,
   prepareNativeComputerUseForTarget,
   verifyNativeAgentDesktopStaging,
 } from './native-agent-desktop'
@@ -117,7 +118,8 @@ describe('native agent-desktop sidecar build', () => {
     const config = { ...process.env, ...toolPaths, CARGO_HOME: paths.repoRoot, CARGO_TARGET_DIR: paths.repoRoot, TEMP: paths.repoRoot, TMP: paths.repoRoot }
     const script = path.join(import.meta.dirname, 'native-build-prerequisites.ps1')
     const check = (env: NodeJS.ProcessEnv) => spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', script], { env, encoding: 'utf8', windowsHide: true })
-    expect(check(config).status).toBe(0)
+    const configured = check(config)
+    expect(configured.status, configured.stderr).toBe(0)
     for (const variable of ['CC_HAHA_NATIVE_CARGO', 'RUSTC', 'RUSTDOC', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'TEMP', 'TMP']) {
       const result = check({ ...config, [variable]: '' })
       expect(result.status).not.toBe(0)
@@ -287,5 +289,23 @@ describe('native agent-desktop sidecar build', () => {
 
   it('refuses unsupported targets instead of retaining a different platform binary', () => {
     expect(() => nativeAgentDesktopTarget('x86_64-unknown-freebsd')).toThrow('Unsupported target triple')
+  })
+})
+
+describe('generated native image integrity', () => {
+  it('targets one generated executable without changing directory ACLs recursively', () => {
+    const calls: Array<{ command: string; args: string[] }> = []
+    const filename = path.resolve('fixture/binaries/agent-desktop.exe')
+    normalizeNativeWindowsImage(filename, (command, args) => { calls.push({ command, args }); return { status: 0 } })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.command).toBe('icacls')
+    expect(calls[0]?.args[0]).toBe(filename)
+    expect(calls[0]?.args).not.toContain('/T')
+    expect(calls[0]?.args).not.toContain('/grant')
+    expect(calls[0]?.args).toContain('/setintegritylevel')
+    expect(calls[0]?.args).toContain('Medium')
+  })
+  it('fails the build rather than staging an image with unconfirmed integrity', () => {
+    expect(() => normalizeNativeWindowsImage(path.resolve('agent-desktop.exe'), () => ({ status: 1, stderr: 'access denied' }))).toThrow('could not be set')
   })
 })

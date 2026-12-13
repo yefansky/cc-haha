@@ -125,11 +125,11 @@ describe('desktop dev launcher environment', () => {
   it('reuses the absolute Bun runtime path when rebuilding the sidecar on Windows', () => {
     expect(resolveSidecarBuildCommand('C:\\tools\\bun\\bun.exe')).toEqual({
       command: 'C:\\tools\\bun\\bun.exe',
-      args: ['run', 'build:sidecars'],
+      args: ['run', 'source:build'],
     })
   })
 
-  it('rebuilds the development sidecar only when server sources are newer than the executable', () => {
+  it('requires a successful complete-build receipt even when the executable timestamp is newer', () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'cc-haha-sidecar-freshness-'))
     const desktopRoot = path.join(repoRoot, 'desktop')
     const source = path.join(repoRoot, 'src', 'server', 'services', 'workspaceService.ts')
@@ -143,7 +143,7 @@ describe('desktop dev launcher environment', () => {
 
     utimesSync(source, older, older)
     utimesSync(binary, newer, newer)
-    expect(isSidecarBuildStale(desktopRoot, 'win32', 'x64')).toBe(false)
+    expect(isSidecarBuildStale(desktopRoot, 'win32', 'x64')).toBe(true)
 
     utimesSync(source, newer, newer)
     utimesSync(binary, older, older)

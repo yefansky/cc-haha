@@ -155,3 +155,5 @@ Additional invariants:
 - Package scripts and path routing: `package.json` and `scripts/pr/change-policy.ts`
 - PR evidence contract: `.github/pull_request_template.md`
 - Desktop release and auto-update runbook: `docs/desktop/10-release-auto-update.md`
+
+- [源码版启动与构建](源码版启动构建说明.md)

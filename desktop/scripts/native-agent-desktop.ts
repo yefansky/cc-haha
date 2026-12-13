@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -53,6 +53,18 @@ async function runCommand(args: string[], options: {
       else reject(new Error(`[native-agent-desktop] cargo failed (${signal ?? code})`))
     })
   })
+}
+
+/** Normalize only our generated image; never relabel its parent or user data. */
+export function normalizeNativeWindowsImage(
+  executable: string,
+  run: (command: string, args: string[]) => { status: number | null; error?: Error; stderr?: string } =
+    (command, args) => spawnSync(command, args, { encoding: 'utf8', windowsHide: true }),
+): void {
+  const result = run('icacls', [executable, '/setintegritylevel', 'Medium'])
+  if (result.error || result.status !== 0) {
+    throw new Error(`Native desktop image integrity could not be set: ${result.error?.message ?? result.stderr ?? result.status}`)
+  }
 }
 
 export async function stageNativeAgentDesktopLicenses(
@@ -130,6 +142,10 @@ export async function buildNativeAgentDesktop({
     }
     await copyFile(binary.source, binary.destination)
     await chmod(binary.destination, 0o755)
+    // A copied image inherits the destination directory's Low mandatory label.
+    // Windows can then lower the helper token, even when its host is Medium.
+    // Match the existing sidecar image policy without changing any directory DACL.
+    if (target.platform === 'win32' && process.platform === 'win32') normalizeNativeWindowsImage(binary.destination)
   }
   await stageNativeAgentDesktopLicenses(sourceRoot, binariesDir)
   const sha256 = Object.fromEntries(await Promise.all(built.map(async binary => [

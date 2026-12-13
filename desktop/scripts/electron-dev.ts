@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer, type ViteDevServer } from 'vite'
+import { ensureSourceBuild, sourceBuildState } from './source-build'
 
 export const DEFAULT_RENDERER_URL = 'http://127.0.0.1:1420'
 export const LOCAL_NO_PROXY_ENTRIES = ['localhost', '127.0.0.1', '::1']
@@ -162,58 +163,13 @@ export function resolveSidecarExecutable(
   )
 }
 
-function latestSourceMtime(target: string): number {
-  if (!existsSync(target)) return 0
-  const stats = statSync(target)
-  if (!stats.isDirectory()) return stats.mtimeMs
-  let latest = 0
-  for (const entry of readdirSync(target, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === '.git' || entry.name.includes('.test.')) continue
-    latest = Math.max(latest, latestSourceMtime(path.join(target, entry.name)))
-  }
-  return latest
-}
-
-export function isSidecarBuildStale(
-  desktopRoot: string,
-  platform = process.platform,
-  arch = process.arch,
-) {
-  const executable = resolveSidecarExecutable(desktopRoot, platform, arch)
-  if (!existsSync(executable)) return true
-  const repoRoot = path.resolve(desktopRoot, '..')
-  const sourceMtime = Math.max(
-    latestSourceMtime(path.join(repoRoot, 'src')),
-    latestSourceMtime(path.join(desktopRoot, 'sidecars')),
-    latestSourceMtime(path.join(desktopRoot, 'scripts', 'build-sidecars.ts')),
-    latestSourceMtime(path.join(repoRoot, 'package.json')),
-    latestSourceMtime(path.join(desktopRoot, 'package.json')),
-  )
-  return sourceMtime > statSync(executable).mtimeMs
+/** Compatibility export: a timestamp alone no longer establishes freshness. */
+export function isSidecarBuildStale(desktopRoot: string, _platform = process.platform, _arch = process.arch) {
+  return !sourceBuildState(path.resolve(desktopRoot, '..')).fresh
 }
 
 export function resolveSidecarBuildCommand(runtimeExecutable = process.execPath) {
-  return {
-    command: runtimeExecutable,
-    args: ['run', 'build:sidecars'],
-  }
-}
-
-async function ensureFreshSidecar(desktopRoot: string) {
-  if (!isSidecarBuildStale(desktopRoot)) return
-  console.log('[electron-dev] Server sources changed; rebuilding the development sidecar...')
-  const buildCommand = resolveSidecarBuildCommand()
-  const build = spawn(buildCommand.command, buildCommand.args, {
-    cwd: desktopRoot,
-    env: process.env,
-    stdio: 'inherit',
-    windowsHide: true,
-  })
-  const exitCode = await new Promise<number>((resolve, reject) => {
-    build.once('error', reject)
-    build.once('exit', code => resolve(code ?? 0))
-  })
-  if (exitCode !== 0) throw new Error(`Development sidecar build failed (exit ${exitCode})`)
+  return { command: runtimeExecutable, args: ['run', 'source:build'] }
 }
 
 export function rendererReadinessUrls(rendererUrl: string) {
@@ -271,7 +227,7 @@ async function main() {
   process.env.NO_PROXY = childEnv.NO_PROXY
   process.env.no_proxy = childEnv.no_proxy
 
-  await ensureFreshSidecar(desktopRoot)
+  await ensureSourceBuild(path.resolve(desktopRoot, '..'))
   console.log('[electron-dev] Starting Vite development server...')
   const vite = await startVite(desktopRoot)
   const supervisor = createElectronDevSupervisor()
