@@ -15,15 +15,20 @@ use crate::system::close_outcome::CloseOutcome;
 pub(crate) mod tcp_listener;
 
 impl SystemOps for WindowsAdapter {
+    fn prepare_observation(
+        &self,
+        observation: &agent_desktop_core::context::observation::ObservationBinding,
+        deadline: Deadline,
+    ) {
+        crate::input::observation_guard::prepare(observation, deadline);
+    }
+
     fn update_cursor_overlay(
         &self,
         control: &agent_desktop_core::CursorOverlayControl,
     ) -> Result<(), AdapterError> {
         if crate::host_policy::active() {
             crate::host_policy::check()?;
-            if !control.is_disable() && !control.is_hide() {
-                crate::host_policy::global()?;
-            }
         }
         crate::system::cursor_overlay::spawn::update(control)?;
         #[cfg(target_os = "windows")]
@@ -97,12 +102,6 @@ impl SystemOps for WindowsAdapter {
         process: ProcessIdentity,
         lease: &InteractionLease,
     ) -> Result<(), AdapterError> {
-        crate::host_policy::process(
-            process.pid,
-            Some(&process.instance),
-            crate::host_policy::Tier::Read,
-        )?;
-
         self.note_renderer_activation_attempted(process);
         let settled = lease.deadline().remaining();
         if settled.is_zero() {
@@ -170,8 +169,6 @@ impl SystemOps for WindowsAdapter {
         policy: InteractionPolicy,
         lease: &InteractionLease,
     ) -> Result<WindowInfo, AdapterError> {
-        crate::host_policy::global()?;
-
         crate::system::shell::shell_surface_open::open_surface(surface, policy, lease.deadline())
     }
 
@@ -196,12 +193,6 @@ impl SystemOps for WindowsAdapter {
         process: ProcessIdentity,
         deadline: Deadline,
     ) -> Result<ProcessState, AdapterError> {
-        crate::host_policy::process(
-            process.pid,
-            Some(&process.instance),
-            crate::host_policy::Tier::Read,
-        )?;
-
         crate::system::process_state::process_state_impl(process, deadline)
     }
 
@@ -218,11 +209,10 @@ impl SystemOps for WindowsAdapter {
         options: &LaunchOptions,
         lease: &InteractionLease,
     ) -> Result<agent_desktop_core::system::launch_result::LaunchResult, AdapterError> {
-        let resolved_id = crate::host_policy::resolve_launch(id)?;
         #[cfg(target_os = "windows")]
         crate::host_clipboard::restore_before_full_action(lease.deadline())?;
 
-        crate::system::launch::launch_app_with_lease(&resolved_id, options, lease)
+        crate::system::launch::launch_app_with_lease(id, options, lease)
     }
 
     fn process_owns_tcp_listener(
@@ -231,12 +221,6 @@ impl SystemOps for WindowsAdapter {
         port: u16,
         deadline: Deadline,
     ) -> Result<bool, AdapterError> {
-        crate::host_policy::process(
-            process.pid,
-            Some(&process.instance),
-            crate::host_policy::Tier::Read,
-        )?;
-
         tcp_listener::owns_listener(&process, port, deadline)
     }
 
@@ -248,11 +232,6 @@ impl SystemOps for WindowsAdapter {
         force: bool,
         lease: &InteractionLease,
     ) -> Result<OperationReport, AdapterError> {
-        crate::host_policy::process(
-            app.pid,
-            app.process_instance.as_deref(),
-            crate::host_policy::Tier::Full,
-        )?;
         #[cfg(target_os = "windows")]
         crate::host_clipboard::restore_before_full_action(lease.deadline())?;
 
@@ -269,7 +248,6 @@ impl SystemOps for WindowsAdapter {
         op: WindowOp,
         lease: &InteractionLease,
     ) -> Result<OperationReport, AdapterError> {
-        crate::host_policy::window(win, crate::host_policy::Tier::Full)?;
         #[cfg(target_os = "windows")]
         crate::host_clipboard::restore_before_full_action(lease.deadline())?;
 
@@ -284,13 +262,10 @@ impl SystemOps for WindowsAdapter {
         win: &WindowInfo,
         deadline: Deadline,
     ) -> Result<WindowInfo, AdapterError> {
-        crate::host_policy::window(win, crate::host_policy::Tier::Read)?;
-
         crate::system::window::window_resolve::resolve_window_strict(win, deadline)
     }
 
     fn focus_window(&self, win: &WindowInfo, lease: &InteractionLease) -> Result<(), AdapterError> {
-        crate::host_policy::window(win, crate::host_policy::Tier::Full)?;
         #[cfg(target_os = "windows")]
         crate::host_clipboard::restore_before_full_action(lease.deadline())?;
 
@@ -309,14 +284,17 @@ impl SystemOps for WindowsAdapter {
         target: ScreenshotTarget,
         deadline: Deadline,
     ) -> Result<ImageBuffer, AdapterError> {
-        match &target {
-            ScreenshotTarget::ExactWindow(win) => {
-                crate::host_policy::window(win, crate::host_policy::Tier::Read)?
-            }
-            _ => crate::host_policy::global()?,
-        }
-
         crate::system::capture::screenshot::screenshot(target, deadline)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn screenshot_with_capture(
+        &self,
+        target: ScreenshotTarget,
+        target_window: Option<&WindowInfo>,
+        deadline: Deadline,
+    ) -> Result<(ImageBuffer, Option<agent_desktop_core::CaptureMetadata>), AdapterError> {
+        crate::system::capture::capture_observation::screenshot(target, target_window, deadline)
     }
 
     #[cfg(target_os = "windows")]
@@ -325,8 +303,6 @@ impl SystemOps for WindowsAdapter {
         window: &WindowInfo,
         deadline: Deadline,
     ) -> Result<ImageBuffer, AdapterError> {
-        crate::host_policy::window(window, crate::host_policy::Tier::Read)?;
-
         crate::system::capture::screenshot::capture_window(window, deadline)
     }
 
@@ -340,16 +316,17 @@ impl SystemOps for WindowsAdapter {
         policy: InteractionPolicy,
         lease: &InteractionLease,
     ) -> Result<ActionResult, AdapterError> {
-        crate::host_policy::process(
-            process.pid,
-            Some(&process.instance),
-            crate::host_policy::Tier::Full,
-        )?;
-        crate::host_policy::key(combo)?;
         #[cfg(target_os = "windows")]
         crate::host_clipboard::restore_before_full_action(lease.deadline())?;
 
-        crate::system::key_dispatch::press_for_app_impl(process, combo, policy, lease.deadline())
+        crate::input::send_count::action(|| {
+            crate::system::key_dispatch::press_for_app_impl(
+                process,
+                combo,
+                policy,
+                lease.deadline(),
+            )
+        })
     }
 
     /// The core default blocks nothing; Windows ships its own dangerous-combo
@@ -378,12 +355,6 @@ impl SystemOps for WindowsAdapter {
         open: bool,
         deadline: Deadline,
     ) -> Result<(), AdapterError> {
-        crate::host_policy::process(
-            process.pid,
-            Some(&process.instance),
-            crate::host_policy::Tier::Read,
-        )?;
-
         crate::system::wait::wait_for_menu(process, open, deadline)
     }
 
@@ -396,8 +367,6 @@ impl SystemOps for WindowsAdapter {
         filter: &SignalFilter,
         deadline: Deadline,
     ) -> Result<SignalBaseline, AdapterError> {
-        crate::host_policy::global()?;
-
         crate::system::signal::signals::capture_signal_baseline_impl(filter, deadline)
     }
 
@@ -414,8 +383,6 @@ impl SystemOps for WindowsAdapter {
         deadline: Deadline,
         lease: Option<&InteractionLease>,
     ) -> Result<Vec<NotificationInfo>, AdapterError> {
-        crate::host_policy::global()?;
-
         if policy.allow_focus_steal && lease.is_none() {
             return Err(AdapterError::internal(
                 "Headed notification observation requires an interaction lease",
@@ -433,8 +400,6 @@ impl SystemOps for WindowsAdapter {
         request: DismissNotificationRequest<'_>,
         _lease: &InteractionLease,
     ) -> Result<NotificationInfo, AdapterError> {
-        crate::host_policy::global()?;
-
         crate::notifications::actions::dismiss_notification(
             request.index,
             request.app_filter,
@@ -449,8 +414,6 @@ impl SystemOps for WindowsAdapter {
         request: DismissAllNotificationsRequest<'_>,
         _lease: &InteractionLease,
     ) -> Result<(Vec<NotificationInfo>, Vec<String>), AdapterError> {
-        crate::host_policy::global()?;
-
         crate::notifications::actions::dismiss_all(
             request.app_filter,
             request.policy,
@@ -463,8 +426,6 @@ impl SystemOps for WindowsAdapter {
         request: NotificationActionRequest<'_>,
         _lease: &InteractionLease,
     ) -> Result<ActionResult, AdapterError> {
-        crate::host_policy::global()?;
-
         crate::notifications::actions::notification_action(
             request.index,
             Some(request.identity),

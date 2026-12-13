@@ -10,7 +10,7 @@ use crate::cli_args::{
     FindArgs, GetArgs, IsArgs, ListSurfacesArgs, RefArgs, ScreenshotArgs, SnapshotArgs,
     actions::{
         HoverArgs, KeyComboArgs, MouseClickArgs, MouseMoveArgs, MousePointArgs, PressArgs,
-        ScrollArgs, SelectArgs, SetValueArgs, TypeArgs,
+        ScrollArgs, SelectArgs, SetValueArgs, TextInputArgs, TypeArgs,
     },
     batch::BatchArgs,
     cursor_overlay::CursorOverlayArgs,
@@ -56,6 +56,10 @@ pub(crate) enum Commands {
     RightClick(RefArgs),
     #[command(about = "Insert text into a text target")]
     Type(TypeArgs),
+    #[command(
+        about = "Type Unicode text into current focus without a control ref; requires --headed"
+    )]
+    TextInput(TextInputArgs),
     #[command(about = "Set element value directly via accessibility attribute")]
     SetValue(SetValueArgs),
     #[command(about = "Clear element value to empty string")]
@@ -196,6 +200,7 @@ impl Commands {
             Self::TripleClick(_) => CommandMetadata::new("triple-click", true),
             Self::RightClick(_) => CommandMetadata::new("right-click", true),
             Self::Type(_) => CommandMetadata::new("type", true),
+            Self::TextInput(_) => CommandMetadata::new("text-input", false),
             Self::SetValue(_) => CommandMetadata::new("set-value", true),
             Self::Clear(_) => CommandMetadata::new("clear", true),
             Self::Focus(_) => CommandMetadata::new("focus", true),
@@ -273,6 +278,7 @@ impl Commands {
             | Self::TripleClick(_)
             | Self::RightClick(_)
             | Self::Type(_)
+            | Self::TextInput(_)
             | Self::SetValue(_)
             | Self::Clear(_)
             | Self::Focus(_)

@@ -58,8 +58,13 @@ test('screenshot guidance distinguishes absent image delivery from an observed w
     expect(description).toMatch(/inspect the returned image attachment first/i)
     expect(description).toMatch(/no image.*delivery/i)
     expect(description).toMatch(/not.*wrong monitor/i)
-    expect(description).toMatch(/if a structured desktop inspection tool is available.*current snapshot refs/i)
-    expect(description).toMatch(/new snapshot after UI changes.*stale refs/i)
+    if (filtering === 'native') {
+      expect(description).toMatch(/if a structured desktop inspection tool is available.*current snapshot refs/i)
+      expect(description).toMatch(/new snapshot after UI changes.*stale refs/i)
+    } else {
+      expect(description).toMatch(/coordinates and computer_batch/i)
+      expect(description).toMatch(/when the next action needs new information/i)
+    }
     expect(description).not.toMatch(/primary display/i)
     const switchDisplay = tools(filtering).find(tool => tool.name === 'switch_display')!
     expect(switchDisplay.description).toMatch(/visible image.*different monitor/i)

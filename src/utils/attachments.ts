@@ -2696,6 +2696,13 @@ async function getSkillListingAttachments(
     sentSkillNames.set(agentKey, sent)
   }
 
+  // A skill that disappears and is enabled again must be discoverable again.
+  // Keep stable skills in the set so ordinary turns still avoid repetitions.
+  const visibleNames = new Set(allCommands.map(cmd => cmd.name))
+  for (const name of sent) {
+    if (!visibleNames.has(name)) sent.delete(name)
+  }
+
   // Resume path: prior process already injected a listing; it's in the
   // transcript. Mark everything current as sent so only post-resume deltas
   // (skills loaded later via /reload-plugins etc) get announced.

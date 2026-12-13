@@ -66,6 +66,7 @@ pub mod skills;
 pub mod snapshot;
 pub mod status;
 pub(crate) mod surface_scope;
+pub mod text_input;
 pub mod toggle;
 pub mod trace;
 pub mod triple_click;

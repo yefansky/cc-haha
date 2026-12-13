@@ -1,5 +1,5 @@
 //! Physical keyboard legs for `TypeText` and `PressKey`: focus-fallback
-//! policy, keyboard-focus verification, elevation gate, then `SendInput`
+//! policy, keyboard-focus verification, then `SendInput`
 //! synthesis. Null-handle `PressKey` synthesizes globally with no element
 //! gate.
 

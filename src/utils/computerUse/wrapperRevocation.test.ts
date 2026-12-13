@@ -16,7 +16,8 @@ test('real legacy wrapper reloads app and flag revocations in an isolated proces
     const logger={silly(){},debug(){},info(){},warn(){},error(){}};
     mock.module(root+'/src/utils/computerUse/hostAdapter.ts',()=>({getComputerUseHostAdapter:()=>({serverName:'computer-use',logger,executor:{capabilities:{platform:'win32',screenshotFiltering:'none',hostBundleId:'review-host'},listRunningApps:async()=>[],listInstalledApps:async()=>[]},ensureOsPermissions:async()=>({granted:true}),isDisabled:()=>false,getSubGates:()=>({}),getAutoUnhideEnabled:()=>true,cropRawPatch:()=>null})}));
     mock.module(root+'/src/utils/computerUse/gates.ts',()=>({getChicagoCoordinateMode:()=> 'pixels',getChicagoEnabled:()=>true,getChicagoSubGates:()=>({})}));
-    const {getComputerUseMCPToolOverrides,settleComputerUseCalls}=await import(root+'/src/utils/computerUse/wrapper.tsx');
+    mock.module(root+'/src/utils/computerUse/nativeArtifact.ts',()=>({resolveNativeArtifact:async()=>{throw Error('Native execution is forbidden in this read-only wrapper fixture')}}));
+const {getComputerUseMCPToolOverrides,settleComputerUseCalls}=await import(root+'/src/utils/computerUse/wrapper.tsx');
     const abort=new AbortController();let state={computerUseMcpState:{allowedApps:[],grantFlags:{}}};
     const ctx={abortController:abort,getAppState:()=>state,setAppState:f=>{state=f(state)},setToolJSX:()=>{},sendOSNotification:()=>{}};
     const tool=getComputerUseMCPToolOverrides('list_granted_applications');

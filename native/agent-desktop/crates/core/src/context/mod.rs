@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 mod cursor;
+pub mod observation;
 mod options;
 mod session_scope;
 mod wait_selector;
@@ -25,6 +26,7 @@ pub struct CommandContext {
     trace: TraceConfig,
     artifacts_full: bool,
     options: CommandOptions,
+    observation: Option<std::sync::Arc<observation::ObservationBinding>>,
 }
 
 /// Emits `command.start` on construction and `command.end` on `complete`.
@@ -99,6 +101,7 @@ impl CommandContext {
             session,
             pinned_session_namespace: false,
             inherited_deadline: None,
+            observation: None,
             trace: TraceConfig::build(trace_path, segment_dir, trace_strict)?,
             artifacts_full,
             options: CommandOptions {
@@ -107,6 +110,23 @@ impl CommandContext {
                 ..CommandOptions::default()
             },
         })
+    }
+
+    pub fn with_observation_json(self, json: Option<&str>) -> Result<Self, AppError> {
+        Ok(self.with_observation(
+            json.map(observation::ObservationBinding::parse)
+                .transpose()?,
+        ))
+    }
+    pub fn with_observation(mut self, binding: Option<observation::ObservationBinding>) -> Self {
+        self.observation = binding.map(std::sync::Arc::new);
+        self
+    }
+    pub fn observation(&self) -> Option<&observation::ObservationBinding> {
+        self.observation.as_deref()
+    }
+    pub fn enter_observation(&self) -> observation::ObservationScope {
+        observation::ObservationScope::enter(self.observation.clone())
     }
 
     pub fn with_headed(mut self, headed: bool) -> Self {
@@ -287,6 +307,7 @@ impl CommandContext {
             inherited_deadline: self.inherited_deadline,
             trace,
             artifacts_full,
+            observation: self.observation.clone(),
             options: self.options.for_batch(cursor_overlay),
         })
     }

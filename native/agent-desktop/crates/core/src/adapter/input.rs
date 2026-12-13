@@ -32,6 +32,16 @@ pub trait InputOps: Send + Sync {
         Err(AdapterError::not_supported("mouse_event"))
     }
 
+    /// Physical Unicode insertion into the current focus; never activates a window.
+    fn text_input(
+        &self,
+        _text: &str,
+        _window: Option<&crate::WindowInfo>,
+        _lease: &InteractionLease,
+    ) -> Result<crate::ActionResult, AdapterError> {
+        Err(AdapterError::not_supported("text_input").unsent())
+    }
+
     fn key_event(
         &self,
         _combo: &KeyCombo,

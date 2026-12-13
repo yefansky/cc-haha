@@ -187,7 +187,10 @@ export function bindSessionContext(
     // Blob-first; dims-fallback with base64:"" when the closure cell is
     // unset (cross-respawn). scaleCoord reads dims; pixelCompare sees "" →
     // isEmpty → skip.
-    const dimsFallback = lastScreenshot
+    const projectedScreenshot = ctx.getUnifiedScreenshot
+      ? ctx.getUnifiedScreenshot()
+      : lastScreenshot;
+    const dimsFallback = ctx.getUnifiedScreenshot || projectedScreenshot
       ? undefined
       : ctx.getLastScreenshotDims?.();
 
@@ -205,8 +208,9 @@ export function bindSessionContext(
       displayPinnedByModel: ctx.getDisplayPinnedByModel?.(),
       displayResolvedForApps: ctx.getDisplayResolvedForApps?.(),
       lastScreenshot:
-        lastScreenshot ??
+        projectedScreenshot ??
         (dimsFallback ? { ...dimsFallback, base64: "" } : undefined),
+      unifiedTeaching: ctx.unifiedTeaching,
       onPermissionRequest: wrapPermission
         ? (req) => wrapPermission(req, dialogAbort.signal)
         : undefined,
@@ -239,7 +243,12 @@ export function bindSessionContext(
       const result = await handleToolCall(adapter, name, args, overrides);
 
       if (result.screenshot) {
-        lastScreenshot = result.screenshot;
+        if (ctx.getUnifiedScreenshot) {
+          // Host teaching tails already went through its unified observe; only
+          // raw compatibility captures need importing into that same source.
+          const hostObserved = ctx.unifiedTeaching && (name === "teach_step" || name === "teach_batch");
+          if (!hostObserved) ctx.onUnifiedScreenshot?.(result.screenshot);
+        } else lastScreenshot = result.screenshot;
         const { base64: _blob, ...dims } = result.screenshot;
         logger.debug(`[${serverName}] screenshot dims: ${JSON.stringify(dims)}`);
         ctx.onScreenshotCaptured?.(dims);

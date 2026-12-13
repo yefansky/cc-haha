@@ -92,9 +92,6 @@ pub trait TreeSource {
     ///
     /// The properties come back so the wrapper predicate can consume the same
     /// read set without a second fetch.
-    fn authorize(&self, _node: &Self::Node) -> Result<(), AdapterError> {
-        Ok(())
-    }
 
     fn evidence(
         &self,

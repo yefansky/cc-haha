@@ -1,14 +1,4 @@
-//! The one seam that calls `SendInput` for mouse events.
-//!
-//! `SendInput`'s return value is never treated as delivery evidence (A9-3:
-//! it reports success in both the delivered and UIPI-blocked arms), so this
-//! module does not surface it as a `Result` - callers post best-effort and
-//! judge effect upstream where a re-read exists.
-//!
-//! The real native call lives behind `#[cfg(not(test))]`, so no test in this
-//! crate can reach it: that is a compile-time guarantee, not a runtime
-//! check that a careless test could bypass. Test builds record into a
-//! thread-local fake sink instead.
+//! SendInput acceptance is reported separately from application effects.
 
 pub(crate) const MOUSEEVENTF_MOVE: u32 = 0x0001;
 pub(crate) const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
@@ -46,8 +36,12 @@ pub(crate) struct MouseInputEvent {
     pub(crate) flags: u32,
 }
 
-pub(crate) fn post_mouse_inputs(events: &[MouseInputEvent]) {
-    imp::post_mouse_inputs(events);
+pub(crate) fn post_mouse_inputs(
+    events: &[MouseInputEvent],
+) -> Result<(), agent_desktop_core::AdapterError> {
+    let (accepted, error) = imp::post_mouse_inputs(events);
+    crate::input::release_ack::mouse(events, accepted);
+    crate::input::send_count::posted(events.len(), accepted, error)
 }
 
 /// Absolute-move input for an already-normalized point.
@@ -85,14 +79,14 @@ pub(crate) fn button_input(flag: u32) -> MouseInputEvent {
 mod imp {
     use super::MouseInputEvent;
 
-    pub(super) fn post_mouse_inputs(events: &[MouseInputEvent]) {
+    pub(super) fn post_mouse_inputs(events: &[MouseInputEvent]) -> (usize, u32) {
         #[cfg(test)]
         {
-            super::mouse_send_fake_sink::record(events);
+            (super::mouse_send_fake_sink::record(events), 0)
         }
         #[cfg(not(test))]
         {
-            native::send(events);
+            native::send(events)
         }
     }
 
@@ -103,17 +97,18 @@ mod imp {
             INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT, SendInput,
         };
 
-        pub(super) fn send(events: &[MouseInputEvent]) {
+        pub(super) fn send(events: &[MouseInputEvent]) -> (usize, u32) {
             if events.is_empty() {
-                return;
+                return (0, 0);
             }
             let raw: Vec<INPUT> = events.iter().copied().map(to_raw).collect();
             unsafe {
-                SendInput(
+                let accepted = SendInput(
                     raw.len() as u32,
                     raw.as_ptr(),
                     core::mem::size_of::<INPUT>() as i32,
-                );
+                ) as usize;
+                (accepted, windows_sys::Win32::Foundation::GetLastError())
             }
         }
 
@@ -139,7 +134,9 @@ mod imp {
 mod imp {
     use super::MouseInputEvent;
 
-    pub(super) fn post_mouse_inputs(_events: &[MouseInputEvent]) {}
+    pub(super) fn post_mouse_inputs(_events: &[MouseInputEvent]) -> (usize, u32) {
+        (0, 0)
+    }
 }
 
 crate::input::define_input_fake_sink!(

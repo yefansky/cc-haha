@@ -1,25 +1,20 @@
 //! Bounded, lossless access for the host's private clipboard stash.
 //!
-//! Capture is read-only and happens on one worker that owns its clipboard
-//! lock. A timed-out worker never clears or writes anything. Restore validates
-//! and allocates every payload before its first EmptyClipboard call. Raw bytes
+//! Restore validates and allocates every payload before its first EmptyClipboard
+//! call. Raw bytes
 //! stay inside the native private stash; diagnostics never include them.
 
 use agent_desktop_core::{AdapterError, Deadline, DeliverySemantics, ErrorCode};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::collections::HashSet;
-use std::sync::mpsc::{RecvTimeoutError, channel};
-use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
 use windows_sys::Win32::System::DataExchange::{
-    EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW,
-    GetClipboardSequenceNumber, RegisterClipboardFormatW,
+    EmptyClipboard, GetClipboardSequenceNumber, RegisterClipboardFormatW,
 };
-use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
 use crate::host_clipboard_state::FormatPayload;
 use crate::input::clipboard::clipboard_guard::MoveableMemory;
 use crate::input::clipboard::clipboard_session::ClipboardSession;
-use crate::input::clipboard::clipboard_worker_state::{WorkerTicket, ensure_no_outstanding_worker};
+use crate::input::clipboard::clipboard_worker_state::ensure_no_outstanding_worker;
 
 const MAX_FORMATS: usize = 64;
 const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
@@ -34,148 +29,6 @@ const REGISTERED_HGLOBAL_FORMATS: &[&str] = &[
     "text/html",
     "text/rtf",
 ];
-
-pub(crate) struct Snapshot {
-    pub sequence: u32,
-    pub formats: Vec<FormatPayload>,
-}
-
-/// Captures without mutating the clipboard. The worker retains its outstanding
-/// ticket if a delayed-rendering owner parks inside GetClipboardData, so this
-/// invocation cannot begin another clipboard operation after a timeout.
-pub(crate) fn capture(deadline: Deadline) -> Result<Snapshot, AdapterError> {
-    deadline.ensure_remaining().map_err(not_delivered)?;
-    ensure_no_outstanding_worker()?;
-    let (sender, receiver) = channel();
-    let ticket = WorkerTicket::arm();
-    std::thread::Builder::new()
-        .name("cc-haha-clipboard-stash-capture".into())
-        .spawn(move || {
-            let result = {
-                let _ticket = ticket;
-                capture_on_worker(deadline)
-            };
-            let _ = sender.send(result);
-        })
-        .map_err(|_| {
-            not_delivered(AdapterError::internal(
-                "Could not start the clipboard stash capture worker",
-            ))
-        })?;
-    match receiver.recv_timeout(deadline.remaining()) {
-        Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(not_delivered(
-            deadline.timeout_error().with_platform_detail(
-                "The read-only clipboard stash worker exceeded its deadline; no clipboard write was attempted",
-            ),
-        )),
-        Err(RecvTimeoutError::Disconnected) => Err(not_delivered(AdapterError::internal(
-            "The read-only clipboard stash worker exited without a snapshot",
-        ))),
-    }
-}
-
-fn capture_on_worker(deadline: Deadline) -> Result<Snapshot, AdapterError> {
-    deadline.ensure_remaining().map_err(not_delivered)?;
-    crate::input::clipboard::ensure_owner_responsive()?;
-    let _clipboard = ClipboardSession::open_for_read(deadline)?;
-    let sequence = checked_sequence()?;
-    let identities = enumerate_supported_formats(deadline)?;
-    let mut formats = Vec::with_capacity(identities.len());
-    let mut remaining = MAX_TOTAL_BYTES;
-    for (format, identity) in identities {
-        deadline.ensure_remaining().map_err(not_delivered)?;
-        let bytes = copy_format_bytes(format, remaining)?;
-        remaining -= bytes.len();
-        formats.push(FormatPayload {
-            format,
-            name: identity.registered_name(),
-            data: STANDARD.encode(bytes),
-        });
-    }
-    deadline.ensure_remaining().map_err(not_delivered)?;
-    if checked_sequence()? != sequence {
-        return Err(not_delivered(AdapterError::new(
-            ErrorCode::ActionFailed,
-            "Clipboard contents changed while the private snapshot was captured",
-        )));
-    }
-    Ok(Snapshot { sequence, formats })
-}
-
-fn enumerate_supported_formats(
-    deadline: Deadline,
-) -> Result<Vec<(u32, FormatIdentity)>, AdapterError> {
-    let mut formats = Vec::new();
-    let mut previous = 0;
-    loop {
-        deadline.ensure_remaining().map_err(not_delivered)?;
-        unsafe { SetLastError(0) };
-        let format = unsafe { EnumClipboardFormats(previous) };
-        if format == 0 {
-            if unsafe { GetLastError() } != 0 {
-                return Err(not_delivered(AdapterError::internal(
-                    "Could not enumerate every clipboard format before stashing",
-                )));
-            }
-            return Ok(formats);
-        }
-        if formats.len() >= MAX_FORMATS {
-            return Err(unsupported_snapshot(
-                "Clipboard has more than 64 formats; its original contents were not cleared",
-            ));
-        }
-        let name = if is_registered_format(format) {
-            Some(registered_name(format)?)
-        } else {
-            None
-        };
-        let identity = format_identity(format, name.as_deref())?;
-        formats.push((format, identity));
-        previous = format;
-    }
-}
-
-fn registered_name(format: u32) -> Result<String, AdapterError> {
-    let mut name = [0u16; 256];
-    let count = unsafe { GetClipboardFormatNameW(format, name.as_mut_ptr(), name.len() as i32) };
-    if count <= 0 || count as usize >= name.len() {
-        return Err(unsupported_snapshot(
-            "A registered clipboard format could not be identified; the clipboard was not cleared",
-        ));
-    }
-    String::from_utf16(&name[..count as usize]).map_err(|_| {
-        unsupported_snapshot(
-            "A registered clipboard format name was invalid; the clipboard was not cleared",
-        )
-    })
-}
-
-fn copy_format_bytes(format: u32, remaining: usize) -> Result<Vec<u8>, AdapterError> {
-    let handle = unsafe { GetClipboardData(format) };
-    if handle.is_null() {
-        return Err(unsupported_snapshot(
-            "A clipboard format did not provide restorable data; the clipboard was not cleared",
-        ));
-    }
-    let size = unsafe { GlobalSize(handle as _) };
-    if size == 0 || size > remaining {
-        return Err(unsupported_snapshot(
-            "Clipboard data is empty, unrestorable, or exceeds the 4 MiB stash budget; the clipboard was not cleared",
-        ));
-    }
-    let pointer = unsafe { GlobalLock(handle as _) };
-    if pointer.is_null() {
-        return Err(unsupported_snapshot(
-            "A clipboard payload could not be copied completely; the clipboard was not cleared",
-        ));
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) }.to_vec();
-    unsafe {
-        let _ = GlobalUnlock(handle as _);
-    }
-    Ok(bytes)
-}
 
 /// The caller keeps this object alive across its sequence check, private stash
 /// commit, clear, and recording of the resulting owned sequence number.
@@ -256,13 +109,6 @@ enum FormatIdentity {
 }
 
 impl FormatIdentity {
-    fn registered_name(self) -> Option<String> {
-        match self {
-            Self::Builtin(_) => None,
-            Self::Registered(name) => Some(name),
-        }
-    }
-
     fn key(&self) -> String {
         match self {
             Self::Builtin(id) => format!("builtin:{id}"),
@@ -341,17 +187,6 @@ fn prepare_restore(formats: &[FormatPayload]) -> Result<Vec<DecodedPayload>, Ada
         decoded.push(DecodedPayload { identity, bytes });
     }
     Ok(decoded)
-}
-
-fn checked_sequence() -> Result<u32, AdapterError> {
-    let sequence = unsafe { GetClipboardSequenceNumber() };
-    if sequence == 0 {
-        return Err(not_delivered(AdapterError::new(
-            ErrorCode::ActionFailed,
-            "Clipboard sequence number is unavailable; a safe private stash could not be established",
-        )));
-    }
-    Ok(sequence)
 }
 
 fn unsupported_snapshot(message: &'static str) -> AdapterError {

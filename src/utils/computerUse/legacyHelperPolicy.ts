@@ -1,5 +1,10 @@
 /** Validate long-running legacy input before any bootstrap or child dispatch. */
 export function legacyHelperTimeout(command: string, payload: Record<string, unknown>): number {
+  if (command === 'input_batch' && Array.isArray(payload.actions)) {
+    const waits = payload.actions.reduce((total, action) => total +
+      (action?.command === 'wait' ? Number(action.payload?.durationMs ?? 0) : 0), 0)
+    return Math.max(90_000, Math.ceil(waits) + 10_000)
+  }
   if (command !== 'hold_key') return 90_000
   const duration = payload.durationMs
   if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0 || duration > 100_000 ||

@@ -171,7 +171,7 @@ mod imp {
             let walker = client
                 .get_raw_view_walker()
                 .map_err(|error| uia_error(&error, "open the raw view tree walker"))?;
-            let cache = if policy_for_root(root).batches() && !crate::host_policy::active() {
+            let cache = if policy_for_root(root).batches() {
                 Some(build_walk_cache_request(&client)?)
             } else {
                 None
@@ -204,6 +204,9 @@ mod imp {
 
         /// Whether the root this source walks carries Chromium provenance; the
         /// wrapper-depth skip only fires when this is true.
+        #[cfg(test)]
+        pub(crate) fn property_batches_enabled(&self) -> bool { self.cache.is_some() }
+
         #[cfg(test)]
         pub(crate) fn chromium_provenance(&self) -> bool {
             self.chromium_provenance
@@ -239,9 +242,6 @@ mod imp {
             same_element(&self.client, left, right)
         }
 
-        fn authorize(&self, node: &UIAElement) -> Result<(), AdapterError> {
-            crate::host_policy::element(node, crate::host_policy::Tier::Read)
-        }
 
         fn evidence(
             &self,

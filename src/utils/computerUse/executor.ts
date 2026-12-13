@@ -16,6 +16,7 @@ import type {
   ScreenshotResult,
 } from '../../vendor/computer-use-mcp/index.js'
 import { API_RESIZE_PARAMS, targetImageSize } from '../../vendor/computer-use-mcp/index.js'
+import type { InputBatchAction, InputBatchResult, OpenApplicationResult } from '../../vendor/computer-use-mcp/executor.js'
 import { sleep } from '../sleep.js'
 import {
   CLI_HOST_BUNDLE_ID,
@@ -173,8 +174,8 @@ export function createCliExecutor(_opts: {
       const display = await this.getDisplaySize(displayId)
       const [outW, outH] = computeTargetDims(regionLogical.w, regionLogical.h, display.scaleFactor)
       return callPythonHelper('zoom', {
-        x: regionLogical.x,
-        y: regionLogical.y,
+        x: regionLogical.x + (process.platform === 'win32' ? display.originX : 0),
+        y: regionLogical.y + (process.platform === 'win32' ? display.originY : 0),
         width: regionLogical.w,
         height: regionLogical.h,
         targetWidth: outW,
@@ -229,7 +230,8 @@ export function createCliExecutor(_opts: {
     },
 
     async scroll(x, y, dx, dy): Promise<void> {
-      await callPythonHelper('scroll', { x, y, deltaX: dx, deltaY: dy })
+      // Executor callers use positive Y for down; Win32 WHEEL uses positive up.
+      await callPythonHelper('scroll', { x, y, deltaX: dx, deltaY: process.platform === 'win32' ? -dy || 0 : dy })
     },
 
     async getFrontmostApp(): Promise<FrontmostApp | null> {
@@ -248,9 +250,16 @@ export function createCliExecutor(_opts: {
       return callPythonHelper('list_running_apps', {})
     },
 
-    async openApp(bundleId: string): Promise<void> {
-      await callPythonHelper('open_app', { bundleId })
+    async openApp(bundleId: string): Promise<OpenApplicationResult | void> {
+      return callPythonHelper('open_app', { bundleId })
     },
+
+    ...(process.platform === 'win32' ? {
+      async inputBatch(actions: InputBatchAction[]): Promise<InputBatchResult> {
+        return callPythonHelper('input_batch', { actions: actions.map(action => action.command === 'scroll' && typeof action.payload.deltaY === 'number'
+          ? { ...action, payload: { ...action.payload, deltaY: -action.payload.deltaY || 0 } } : action) })
+      },
+    } : {}),
   }
 }
 

@@ -10,37 +10,41 @@ use std::path::PathBuf;
 const PROCESS_STATE_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct ScreenshotArgs {
+    pub target_window_id: Option<String>,
     pub app: Option<String>,
     pub window_id: Option<String>,
     pub screen: Option<usize>,
+    pub display_id: Option<String>,
     pub output_path: Option<PathBuf>,
 }
 
 pub fn execute(args: ScreenshotArgs, adapter: &dyn PlatformAdapter) -> Result<Value, AppError> {
     let deadline = crate::Deadline::standard()?;
+    if args.target_window_id.is_some() && (args.window_id.is_some() || args.app.is_some()) {
+        return Err(AppError::invalid_input(
+            "--target-window-id is only valid for display captures",
+        ));
+    }
     let target = resolve_target(&args, adapter, deadline)?;
-    let buf = adapter.screenshot(target, deadline)?;
-
-    if let Some(path) = args.output_path {
+    let target_window = args
+        .target_window_id
+        .as_deref()
+        .map(|id| crate::snapshot::resolve_window(adapter, None, Some(id), deadline))
+        .transpose()?;
+    let (buf, capture) =
+        adapter.screenshot_with_capture(target, target_window.as_ref(), deadline)?;
+    let mut body = if let Some(path) = args.output_path {
         crate::refs::write_user_file(&path, &buf.data)
             .map_err(|error| crate::refs::unwritable_output("the screenshot", &path, error))?;
-        Ok(json!({
-            "path": path.to_string_lossy(),
-            "format": buf.format.as_str(),
-            "width": buf.width,
-            "height": buf.height,
-            "scale_factor": buf.scale_factor
-        }))
+        json!({"path":path.to_string_lossy(),"format":buf.format.as_str(),"width":buf.width,"height":buf.height,"scale_factor":buf.scale_factor})
     } else {
         let encoded = base64::engine::general_purpose::STANDARD.encode(&buf.data);
-        Ok(json!({
-            "data": encoded,
-            "format": buf.format.as_str(),
-            "width": buf.width,
-            "height": buf.height,
-            "scale_factor": buf.scale_factor
-        }))
+        json!({"data":encoded,"format":buf.format.as_str(),"width":buf.width,"height":buf.height,"scale_factor":buf.scale_factor})
+    };
+    if let Some(capture) = capture {
+        body["capture"] = serde_json::to_value(capture)?;
     }
+    Ok(body)
 }
 
 fn resolve_target(
@@ -48,14 +52,39 @@ fn resolve_target(
     adapter: &dyn PlatformAdapter,
     deadline: crate::Deadline,
 ) -> Result<ScreenshotTarget, AppError> {
-    if args.screen.is_some() && (args.app.is_some() || args.window_id.is_some()) {
+    if args.screen.is_some() && args.display_id.is_some() {
+        return Err(AppError::invalid_input(
+            "--screen cannot be combined with --display-id",
+        ));
+    }
+    if (args.screen.is_some() || args.display_id.is_some())
+        && (args.app.is_some() || args.window_id.is_some())
+    {
         return Err(AppError::invalid_input_with_suggestion(
-            "--screen cannot be combined with --app or --window-id",
+            "A display selector cannot be combined with --app or --window-id",
             "Choose exactly one display target or one app/window target.",
         ));
     }
-    if let Some(screen) = args.screen {
+    if args.screen.is_some() || args.display_id.is_some() {
         let displays = adapter.list_displays(deadline).map_err(AppError::from)?;
+        let screen = if let Some(id) = args.display_id.as_deref() {
+            displays
+                .iter()
+                .position(|display| display.id == id)
+                .ok_or_else(|| {
+                    AppError::Adapter(
+                        AdapterError::new(
+                            ErrorCode::InvalidArgs,
+                            format!("Display '{id}' is no longer active"),
+                        )
+                        .with_suggestion("Run 'list-displays' to choose an active display")
+                        .with_details(json!({"kind":"display_not_found","display_id":id}))
+                        .with_disposition(crate::DeliverySemantics::not_delivered()),
+                    )
+                })?
+        } else {
+            args.screen.expect("one display selector is present")
+        };
         if screen >= displays.len() {
             return Err(AppError::Adapter(
                 AdapterError::new(

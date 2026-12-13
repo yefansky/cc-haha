@@ -23,6 +23,23 @@ fn default_ref_timeout_ms() -> u64 {
 
 #[derive(Parser, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct TextInputArgs {
+    #[arg(
+        value_name = "TEXT",
+        allow_hyphen_values = true,
+        help = "Unicode text to type into current focus without using the clipboard"
+    )]
+    pub text: String,
+    #[arg(
+        long = "window-id",
+        help = "Constrain input to this already-active window; never activates it"
+    )]
+    #[serde(default)]
+    pub window_id: Option<String>,
+}
+
+#[derive(Parser, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TypeArgs {
     #[arg(
         value_name = "REF",

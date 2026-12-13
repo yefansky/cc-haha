@@ -23,13 +23,12 @@ test('source Bun CLI and compiled sidecar without embedded resources use their r
   expect(await resolveNativeArtifact('file:///virtual/desktop/nativeProductHost.ts', join(f.stage, 'claude-sidecar.exe'), false)).toBe(join(f.stage, 'agent-desktop.exe'))
   expect(nativeArtifactDirectory(f.sourceUrl, join(f.stage, 'claude-sidecar.exe'), true)).toBe(f.stage)
 })
-test('installed sidecar validates its own manifest and never falls back to an older source helper', async () => {
+test('installed helper path does not add manifest or binary hashing before every action', async () => {
   const f = await fixture(), installed = join(f.root, 'installation'); await mkdir(installed)
   const executable = join(installed, 'claude-sidecar.exe')
-  await expect(resolveNativeArtifact(f.sourceUrl, executable, false)).rejects.toThrow()
-  await writeFile(join(installed, 'agent-desktop-manifest.json'), JSON.stringify({ ...f.manifest, commit: 'wrong' }))
-  await expect(resolveNativeArtifact(f.sourceUrl, executable, false)).rejects.toThrow('supported build')
-  await writeFile(join(installed, 'agent-desktop-manifest.json'), JSON.stringify(f.manifest))
-  await writeFile(join(installed, 'agent-desktop.exe'), 'wrong bytes')
-  await expect(resolveNativeArtifact(f.sourceUrl, executable, false)).rejects.toThrow('build manifest')
+  // Missing or obsolete metadata is handled by build/install; invocation resolves its own executable.
+  expect(await resolveNativeArtifact(f.sourceUrl, executable, false)).toBe(join(installed, 'agent-desktop.exe'))
+  await writeFile(join(installed, 'agent-desktop-manifest.json'), JSON.stringify({ ...f.manifest, commit: 'old metadata' }))
+  await writeFile(join(installed, 'agent-desktop.exe'), 'current executable')
+  expect(await resolveNativeArtifact(f.sourceUrl, executable, false)).toBe(join(installed, 'agent-desktop.exe'))
 })

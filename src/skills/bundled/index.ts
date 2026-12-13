@@ -10,12 +10,15 @@ import { shouldAutoEnableClaudeInChrome } from 'src/utils/claudeInChrome/setup.j
  * 2. Export a register function that calls registerBundledSkill()
  * 3. Import and call that function here
  */
-export function initBundledSkills(): void {
+export function initBundledSkills(
+  options: { computerUseEnabledForSession?: boolean } = {},
+): void {
   /* eslint-disable @typescript-eslint/no-require-imports */
   require('./updateConfig.js').registerUpdateConfigSkill()
   require('./keybindings.js').registerKeybindingsSkill()
   require('./verify.js').registerVerifySkill()
   require('./imagegen.js').registerImagegenSkill()
+  require('./computerUse.js').registerComputerUseSkill(options.computerUseEnabledForSession ?? false)
   require('./debug.js').registerDebugSkill()
   require('./loremIpsum.js').registerLoremIpsumSkill()
   require('./skillify.js').registerSkillifySkill()

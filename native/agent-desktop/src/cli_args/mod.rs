@@ -231,6 +231,12 @@ pub(crate) struct FindArgs {
 #[derive(Parser, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ScreenshotArgs {
+    #[arg(
+        long = "target-window-id",
+        help = "Read-only target context for a display capture; with no display selector choose its display"
+    )]
+    #[serde(default)]
+    pub target_window_id: Option<String>,
     #[command(flatten)]
     #[serde(flatten)]
     pub scope: WindowScope,
@@ -239,6 +245,13 @@ pub(crate) struct ScreenshotArgs {
         help = "Capture display by index (from list-displays; 0 = primary)"
     )]
     pub screen: Option<usize>,
+    #[arg(
+        long,
+        conflicts_with = "screen",
+        help = "Capture display by its current list-displays ID"
+    )]
+    #[serde(default)]
+    pub display_id: Option<String>,
     #[arg(value_name = "PATH", help = "Save to file instead of returning base64")]
     pub output_path: Option<std::path::PathBuf>,
 }

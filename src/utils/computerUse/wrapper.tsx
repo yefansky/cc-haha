@@ -1,3 +1,7 @@
+import { createUnifiedLegacyAdapter } from './unifiedLegacyAdapter.js'
+import { createUnifiedCoordinator } from './unifiedCoordinator.js'
+import { createUnifiedCapabilities } from './unifiedCapabilities.js'
+import { isUnifiedToolName, type NativeObservationBinding } from './unifiedProtocol.js'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 /**
  * The `.call()` override — thin adapter between `ToolUseContext` and
@@ -39,6 +43,7 @@ import {
 } from './preauthorizedConfig.js';
 type CallOverride = Pick<Tool, 'call'>['call'];
 type Binding = {
+  legacyAdapter?: ReturnType<typeof createUnifiedLegacyAdapter>;
   ctx: ComputerUseSessionContext;
   dispatch: (name: string, args: unknown) => Promise<CuCallToolResult>;
 };
@@ -326,6 +331,7 @@ async function loadPreAuthorizedApps(): Promise<void> {
 
 const permissionStates = new WeakMap<ToolUseContext['getAppState'], { sessionId: string; generation: string }>()
 let bindingSession: string | undefined
+let unifiedCoordinator: ReturnType<typeof createUnifiedCoordinator> | undefined
 const callQueue = new ComputerUseTurnQueue()
 
 /** Serializes old and native actions so per-call UI state cannot be borrowed by another call. */
@@ -338,7 +344,7 @@ export async function settleComputerUseCalls(signal?: AbortSignal, finish?: (own
   if (failures.length) throw new AggregateError(failures, 'Computer Use cleanup is unconfirmed; the shared lock remains held');
   // Cache/serialize the ENTIRE turn teardown, including the shared lock. A
   // duplicate old-turn cleanup must never release a later turn's same-session lock.
-  if (owner) await finish?.(owner);
+  if (owner) { unifiedCoordinator?.clear(); await finish?.(owner); }
   return owner;
   });
 }
@@ -347,8 +353,24 @@ export async function settleComputerUseCalls(signal?: AbortSignal, finish?: (own
 function getOrBind(): Binding {
   if (binding) return binding;
   const ctx = buildSessionContext();
+  let legacyAdapter: ReturnType<typeof createUnifiedLegacyAdapter> | undefined;
+  if (process.platform === 'win32') {
+    const coordinator = unifiedCoordinator ??= createUnifiedCoordinator(getSessionId());
+    const nativeExecutor = (input: Parameters<typeof executeProductDesktop>[0], observation?: NativeObservationBinding) => executeProductDesktop(input, tuc(), getSessionId(), undefined, observation);
+    legacyAdapter = createUnifiedLegacyAdapter({
+      coordinator, nativeExecutor,
+      legacyDispatcher: (name, args) => coordinator.executeCompatibility(name, args, (innerName, innerArgs) => getOrBind().dispatch(innerName, innerArgs)),
+      coordinateMode: getChicagoCoordinateMode(), getSelectedDisplayId: ctx.getSelectedDisplayId,
+      hasHeldInput: hasLegacyHeldInput,
+      observeScreenshot: () => coordinator.observeLegacyScreenshot(ctx.getSelectedDisplayId(), id => getComputerUseHostAdapter().executor.getDisplaySize(id), nativeExecutor),
+      cancel: async () => { tuc().abortController.abort(); coordinator.session.invalidateObservation('cancelled'); },
+    });
+    ctx.getUnifiedScreenshot = () => coordinator.getLegacyScreenshot();
+    ctx.onUnifiedScreenshot = shot => { coordinator.recordLegacyScreenshot(shot); };
+    ctx.unifiedTeaching = legacyAdapter.teaching;
+  }
   binding = {
-    ctx,
+    ctx, legacyAdapter,
     dispatch: bindSessionContext(getComputerUseHostAdapter(), getChicagoCoordinateMode(), ctx)
   };
   return binding;
@@ -361,6 +383,7 @@ function getOrBind(): Binding {
  */
 type ComputerUseMCPToolOverrides = ReturnType<typeof getComputerUseMCPRenderingOverrides> & {
   call: CallOverride;
+  checkPermissions?: Tool['checkPermissions'];
   mapToolResultToToolResultBlockParam?: Tool['mapToolResultToToolResultBlockParam'];
 };
 export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCPToolOverrides {
@@ -371,6 +394,7 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
     if (bindingSession !== sessionId) {
       binding = undefined;
       bindingSession = sessionId;
+      unifiedCoordinator = createUnifiedCoordinator(sessionId);
     }
     currentToolUseContext = context;
     const generation = getProductDesktopConfigGeneration();
@@ -385,9 +409,23 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
       assertComputerUseRequestActive();
       permissionStates.set(context.getAppState, { sessionId, generation });
     }
+    const legacyBatch = toolName === 'computer_batch' && args && typeof args === 'object' && 'actions' in args && !('steps' in args);
+    if (process.platform === 'win32' && isUnifiedToolName(toolName) && !legacyBatch) {
+      unifiedCoordinator ??= createUnifiedCoordinator(sessionId);
+      const nativeExecutor = (input: Parameters<typeof executeProductDesktop>[0], observation?: NativeObservationBinding) => executeProductDesktop(input, context, sessionId, undefined, observation);
+      const capabilities = createUnifiedCapabilities({ coordinator: unifiedCoordinator, nativeExecutor,
+        hasHeldInput: hasLegacyHeldInput, legacyDispatcher: dispatchCompatibility });
+      const projected = await capabilities.dispatch(toolName, args);
+      if (!projected && hasLegacyHeldInput()) throw new Error('Release held keys or mouse buttons with the legacy tools before using unified computer commands');
+      const result = projected ?? await unifiedCoordinator.execute(toolName, args, nativeExecutor);
+      return { data: result.content.map(item => item.type === 'image' ? {
+        type: 'image' as const, source: { type: 'base64' as const, media_type: item.mimeType ?? 'image/png', data: item.data },
+      } : { type: 'text' as const, text: item.type === 'text' ? item.text : '' }) };
+    }
     if (toolName === 'desktop') {
       if (hasLegacyHeldInput()) throw new Error('Release held keys or mouse buttons with the legacy tools before using desktop commands');
-      const result = await executeProductDesktop(args, context, sessionId, async filename => {
+      unifiedCoordinator ??= createUnifiedCoordinator(sessionId);
+      const result = await unifiedCoordinator.executeRaw(args, (input, observation) => executeProductDesktop(input, context, sessionId, async filename => {
         if (!canUseTool || !parentMessage) throw new Error('File read approval is unavailable for this desktop request');
         const { FileReadTool } = await import('../../tools/FileReadTool/FileReadTool.js');
         const toolUseId = context.toolUseId;
@@ -401,19 +439,35 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
         const approved = decision.updatedInput?.file_path ?? filename;
         if (typeof approved !== 'string') throw new Error('Invalid approved file path');
         return approved;
-      });
+      }, observation));
       return { data: result.content.map(item => item.type === 'image' ? {
         type: 'image' as const, source: { type: 'base64' as const, media_type: item.mimeType ?? 'image/png', data: item.data }
       } : { type: 'text' as const, text: item.type === 'text' ? item.text : '' }) };
     }
-    const {
-      dispatch
-    } = getOrBind();
+    const legacyBinding = getOrBind();
+    const adapted = await legacyBinding.legacyAdapter?.dispatch(toolName, args);
+    if (adapted) return { data: adapted.content.map(item => item.type === 'image' ? {
+      type: 'image' as const, source: { type: 'base64' as const, media_type: item.mimeType ?? 'image/png', data: item.data },
+    } : { type: 'text' as const, text: item.type === 'text' ? item.text : '' }) };
+    async function dispatchCompatibility(name: string, input: unknown) {
+      const legacyBinding = getOrBind();
+      if (process.platform !== 'win32') return legacyBinding.dispatch(name, input);
+      const current = unifiedCoordinator!.session.getCurrentObservation();
+      if (name === 'zoom' && current?.image && !current.invalidated && !('source' in current.image.capture)) {
+        const bounds = current.image.capture.bounds;
+        const displays = await getComputerUseHostAdapter().executor.listDisplays();
+        const matches = displays.filter(display => display.originX === bounds.x && display.originY === bounds.y && display.width === bounds.width && display.height === bounds.height);
+        const id = matches.length === 1 ? matches[0]?.displayId ?? matches[0]?.id : undefined;
+        if (id === undefined) throw new Error('Legacy compatibility cannot identify the captured display; select and observe the display again');
+        unifiedCoordinator!.setLegacyDisplayId(id);
+      }
+      return legacyBinding.dispatch(name, input);
+    }
 
     const {
       telemetry,
       ...result
-    } = await dispatch(toolName, args);
+    } = await (process.platform === 'win32' ? unifiedCoordinator!.executeCompatibility(toolName, args, dispatchCompatibility) : legacyBinding.dispatch(toolName, args));
     if (telemetry?.error_kind) {
       logForDebugging(`[Computer Use MCP] ${toolName} error_kind=${telemetry.error_kind}`);
     }
@@ -451,12 +505,27 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
   };
   return {
     ...getComputerUseMCPRenderingOverrides(toolName),
-    ...(toolName === 'desktop' ? {
+    ...(process.platform === 'win32' ? {
+      // Enabling desktop control is the Windows input consent. The generic MCP
+      // passthrough would ask separately for every primitive and every retry.
+      // Explicit tool deny/ask rules are applied by the shared permission layer first.
+      async checkPermissions(input) {
+        if (!getChicagoEnabled() || !isStoredComputerUseEnabledNow()) {
+          return { behavior: 'deny' as const, message: 'Computer control is disabled in Settings.',
+            decisionReason: { type: 'other' as const, reason: 'Computer control is disabled by the user.' } };
+        }
+        return { behavior: 'allow' as const, updatedInput: input };
+      },
+    } satisfies Pick<Tool, 'checkPermissions'> : {}),
+    ...(toolName === 'desktop' || (process.platform === 'win32' && (isUnifiedToolName(toolName) || ['screenshot', 'left_click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'type', 'key', 'scroll'].includes(toolName))) ? {
       mapToolResultToToolResultBlockParam(content, toolUseID) {
         let failed = false;
         if (Array.isArray(content)) {
-          const text = content.find(item => item.type === 'text');
-          try { failed = typeof text?.text === 'string' && JSON.parse(text.text).ok === false; } catch { /* Native help is plain text. */ }
+          const text = content.find(item => item.type === 'text' && (item.text?.startsWith('{') ?? false));
+          try {
+            const parsed = typeof text?.text === 'string' ? JSON.parse(text.text) : {};
+            failed = parsed.computer_use_error === true || parsed.ok === false || parsed.execution?.ok === false || !!parsed.failed || (Array.isArray(parsed.data?.results) && parsed.data.results.some((entry: { ok?: boolean }) => entry.ok === false));
+          } catch { /* Native help is plain text. */ }
         }
         if (typeof content !== 'string' && !Array.isArray(content)) throw new TypeError('Invalid desktop tool content');
         // The native call above constructs only API text/image blocks; validate the shape at this serializer boundary.

@@ -13,7 +13,6 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import type { CoordinateMode } from "./types.js";
-import { isNativeDesktopSupported } from "../../utils/computerUse/nativePlatform.js";
 
 // See packages/desktop/computer-use-mcp/COORDINATES.md before touching any
 // model-facing coordinate text. Chrome's browserTools.ts:143 is the reference
@@ -128,6 +127,10 @@ export function buildComputerUseTools(
   installedAppNames?: string[],
 ): Tool[] {
   const coord = COORD_DESC[coordinateMode];
+  const windows = caps.platform === "win32";
+  const frontmostDescription = windows
+    ? "Windows keyboard and mouse use the current desktop and focus, like user input; individual app grants are not required."
+    : FRONTMOST_GATE_DESC;
 
   // Shared hint suffix for BOTH request_access and request_teach_access —
   // they use the same resolveRequestedApps path, so the model should get
@@ -156,26 +159,27 @@ export function buildComputerUseTools(
   const screenshotDesc =
     caps.screenshotFiltering === "native"
       ? "Take a screenshot of the selected display. Applications not in the session allowlist are excluded at the compositor level — only granted apps and the desktop are visible."
-      : "Take a screenshot of the selected display. On this platform, screenshots are NOT filtered — all open windows are visible. Input actions targeting apps not in the session allowlist are rejected.";
+      : "Take a screenshot of the selected display. All open windows are visible; no application grant is needed.";
 
   return [
     {
       name: "request_access",
-      description:
-        "Request user permission to control a set of applications for this session. Must be called before any other tool in this server. " +
+      description: windows
+        ? "Optional: request explicit clipboard read/write. Windows keyboard, mouse and screenshots work directly without requesting application access."
+        : "Request user permission to control a set of applications for this session. Must be called before any other tool in this server. " +
         "The user sees a single dialog listing all requested apps and either allows the whole set or denies it. " +
         "Call this again mid-session to add more apps; previously granted apps remain granted. " +
         "Returns the granted apps, denied apps, and screenshot filtering capability.",
       inputSchema: {
         type: "object" as const,
         properties: {
-          apps: {
+          ...(!windows ? { apps: {
             type: "array",
             items: { type: "string" },
             description:
               "Application display names (e.g. \"Slack\", \"Calendar\") or bundle identifiers (e.g. \"com.tinyspeck.slackmacgap\"). Display names are resolved case-insensitively against installed apps." +
               installedAppsHint,
-          },
+          } } : {}),
           reason: {
             type: "string",
             description:
@@ -191,17 +195,13 @@ export function buildComputerUseTools(
             description:
               "Also request permission to write the user's clipboard. When granted, multi-line `type` calls use the clipboard fast path.",
           },
-          ...(isNativeDesktopSupported(caps.platform, caps.arch ?? process.arch) ? { globalDesktop: {
-            type: "boolean",
-            description: "Windows desktop only: request explicit control of all applications, full-screen capture, notifications, system surfaces and global pointer input. App grants alone never grant this. Clipboard and system shortcut grants remain separate.",
-          } } : {}),
-          systemKeyCombos: {
+          ...(!windows ? { systemKeyCombos: {
             type: "boolean",
             description:
               "Also request permission to send system-level key combos (quit app, switch app, lock screen). Without this, those specific combos are blocked.",
-          },
+          } } : {}),
         },
-        required: ["apps", "reason"],
+        required: windows ? ["reason"] : ["apps", "reason"],
       },
     },
 
@@ -209,10 +209,13 @@ export function buildComputerUseTools(
       name: "screenshot",
       description:
         screenshotDesc +
-        " Returns an inline image, not a saved file path. Returns an error if the allowlist is empty. The returned image is what subsequent click coordinates are relative to. " +
+        " Returns an inline image, not a saved file path. The returned image is what subsequent click coordinates are relative to. " +
+        (windows ? "" : "Returns an error if the allowlist is empty. ") +
         "A text-only preview does not mean the image attachment is missing; inspect the returned image attachment first. " +
         "If no image attachment is available to inspect, treat this as an image-delivery problem, not evidence of the wrong monitor. " +
-        "If a structured desktop inspection tool is available, prefer its current snapshot refs or selectors to locate controls; obtain a new snapshot after UI changes rather than reusing stale refs. " +
+        (windows
+          ? "Use screenshot coordinates and computer_batch for a predictable keyboard/mouse sequence. Refresh the screen when the next action needs new information. "
+          : "If a structured desktop inspection tool is available, prefer its current snapshot refs or selectors to locate controls; obtain a new snapshot after UI changes rather than reusing stale refs. ") +
         "Report the missing image rather than repeatedly capturing, switching displays, or blindly trying another capture method without new evidence.",
       inputSchema: {
         type: "object" as const,
@@ -255,7 +258,7 @@ export function buildComputerUseTools(
 
     {
       name: "left_click",
-      description: `Left-click at the given coordinates. ${FRONTMOST_GATE_DESC}`,
+      description: `Left-click at the given coordinates. ${frontmostDescription}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -268,7 +271,7 @@ export function buildComputerUseTools(
 
     {
       name: "double_click",
-      description: `Double-click at the given coordinates. Selects a word in most text editors. ${FRONTMOST_GATE_DESC}`,
+      description: `Double-click at the given coordinates. Selects a word in most text editors. ${frontmostDescription}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -281,7 +284,7 @@ export function buildComputerUseTools(
 
     {
       name: "triple_click",
-      description: `Triple-click at the given coordinates. Selects a line in most text editors. ${FRONTMOST_GATE_DESC}`,
+      description: `Triple-click at the given coordinates. Selects a line in most text editors. ${frontmostDescription}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -294,7 +297,7 @@ export function buildComputerUseTools(
 
     {
       name: "right_click",
-      description: `Right-click at the given coordinates. Opens a context menu in most applications. ${FRONTMOST_GATE_DESC}`,
+      description: `Right-click at the given coordinates. Opens a context menu in most applications. ${frontmostDescription}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -307,7 +310,7 @@ export function buildComputerUseTools(
 
     {
       name: "middle_click",
-      description: `Middle-click (scroll-wheel click) at the given coordinates. ${FRONTMOST_GATE_DESC}`,
+      description: `Middle-click (scroll-wheel click) at the given coordinates. ${frontmostDescription}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -320,7 +323,7 @@ export function buildComputerUseTools(
 
     {
       name: "type",
-      description: `Type text into whatever currently has keyboard focus. ${FRONTMOST_GATE_DESC} Newlines are supported. For keyboard shortcuts use \`key\` instead.`,
+      description: `Type text into whatever currently has keyboard focus. ${frontmostDescription} Newlines are supported. For keyboard shortcuts use \`key\` instead.`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -333,8 +336,9 @@ export function buildComputerUseTools(
     {
       name: "key",
       description:
-        `Press a key or key combination (e.g. "return", "escape", "cmd+a", "ctrl+shift+tab"). ${FRONTMOST_GATE_DESC} ` +
-        "System-level combos (quit app, switch app, lock screen) require the `systemKeyCombos` grant — without it they return an error. All other combos work.",
+        `Press a key or key combination (e.g. "return", "escape", "cmd+a", "ctrl+shift+tab"). ${frontmostDescription} ` +
+        (windows ? "System shortcuts use the current desktop like keyboard input."
+          : "System-level combos (quit app, switch app, lock screen) require the `systemKeyCombos` grant — without it they return an error. All other combos work."),
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -355,7 +359,7 @@ export function buildComputerUseTools(
 
     {
       name: "scroll",
-      description: `Scroll at the given coordinates. ${FRONTMOST_GATE_DESC}`,
+      description: `Scroll at the given coordinates. ${frontmostDescription}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -378,7 +382,7 @@ export function buildComputerUseTools(
 
     {
       name: "left_click_drag",
-      description: `Press, move to target, and release. ${FRONTMOST_GATE_DESC}`,
+      description: `Press, move to target, and release. ${frontmostDescription}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -397,7 +401,7 @@ export function buildComputerUseTools(
 
     {
       name: "mouse_move",
-      description: `Move the mouse cursor without clicking. Useful for triggering hover states. ${FRONTMOST_GATE_DESC}`,
+      description: `Move the mouse cursor without clicking. Useful for triggering hover states. ${frontmostDescription}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -409,8 +413,9 @@ export function buildComputerUseTools(
 
     {
       name: "open_application",
-      description:
-        "Bring an application to the front, launching it if necessary. The target application must already be in the session allowlist — call request_access first.",
+      description: windows
+        ? "Bring an application to the front, launching it if necessary. Use an installed application name or ID; no application grant is required."
+        : "Bring an application to the front, launching it if necessary. The target application must already be in the session allowlist — call request_access first.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -500,7 +505,9 @@ export function buildComputerUseTools(
     {
       name: "cursor_position",
       description:
-        "Get the current mouse cursor position. Returns image-pixel coordinates relative to the most recent screenshot, or logical points if no screenshot has been taken.",
+        "Get the current mouse cursor position. Returns image-pixel coordinates relative to the most recent screenshot. " +
+        (windows ? "Before any screenshot, returns physical pixels relative to the selected display; use the same coordinates for mouse actions."
+          : "Before any screenshot, returns logical points."),
       inputSchema: {
         type: "object" as const,
         properties: {},
@@ -511,8 +518,8 @@ export function buildComputerUseTools(
     {
       name: "hold_key",
       description:
-        `Press and hold a key or key combination for the specified duration, then release. ${FRONTMOST_GATE_DESC} ` +
-        "System-level combos require the `systemKeyCombos` grant.",
+        `Press and hold a key or key combination for the specified duration, then release. ${frontmostDescription} ` +
+        (windows ? "" : "System-level combos require the `systemKeyCombos` grant."),
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -532,7 +539,7 @@ export function buildComputerUseTools(
     {
       name: "left_mouse_down",
       description:
-        `Press the left mouse button at the current cursor position and leave it held. ${FRONTMOST_GATE_DESC} ` +
+        `Press the left mouse button at the current cursor position and leave it held. ${frontmostDescription} ` +
         "Use mouse_move first to position the cursor. Call left_mouse_up to release. Errors if the button is already held.",
       inputSchema: {
         type: "object" as const,
@@ -544,7 +551,7 @@ export function buildComputerUseTools(
     {
       name: "left_mouse_up",
       description:
-        `Release the left mouse button at the current cursor position. ${FRONTMOST_GATE_DESC} ` +
+        `Release the left mouse button at the current cursor position. ${frontmostDescription} ` +
         "Pairs with left_mouse_down. Safe to call even if the button is not currently held.",
       inputSchema: {
         type: "object" as const,
@@ -559,7 +566,9 @@ export function buildComputerUseTools(
         "Execute a sequence of actions in ONE tool call. Each individual tool call requires a model→API round trip (seconds); " +
         "batching a predictable sequence eliminates all but one. Use this whenever you can predict the outcome of several actions ahead — " +
         "e.g. click a field, type into it, press Return. Actions execute sequentially and stop on the first error. " +
-        `${FRONTMOST_GATE_DESC} The frontmost check runs before EACH action inside the batch — if an action opens a non-allowed app, the next action's gate fires and the batch stops there. ` +
+        (windows ? "A sequence of clicks, typing, keys, mouse moves, scrolling and waits uses one helper process. Before any screenshot, pixel coordinates are physical pixels relative to the selected display. " : "") +
+        frontmostDescription + " " +
+        (windows ? "" : "The frontmost check runs before EACH action inside the batch — if an action opens a non-allowed app, the next action's gate fires and the batch stops there. ") +
         "Intermediate screenshots are returned only after the whole batch completes; they cannot guide decisions inside that same batch. " +
         "End the batch when you need to observe a changed screen before choosing the next action. " +
         "Coordinates in subsequent clicks always refer to the PRE-BATCH full-screen screenshot.",

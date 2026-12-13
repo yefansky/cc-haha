@@ -89,9 +89,11 @@ fn screenshot_path_and_inline_data_shapes_match_core_serialization() {
 
     let with_path = screenshot::execute(
         ScreenshotArgs {
+            target_window_id: None,
             app: None,
             window_id: None,
             screen: None,
+            display_id: None,
             output_path: Some(path.clone()),
         },
         &adapter,
@@ -110,9 +112,11 @@ fn screenshot_path_and_inline_data_shapes_match_core_serialization() {
 
     let inline = screenshot::execute(
         ScreenshotArgs {
+            target_window_id: None,
             app: None,
             window_id: None,
             screen: None,
+            display_id: None,
             output_path: None,
         },
         &adapter,

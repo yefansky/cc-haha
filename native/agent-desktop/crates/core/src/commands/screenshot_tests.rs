@@ -4,13 +4,21 @@ use crate::{
     commands::screenshot::{self, ScreenshotArgs},
     system::display_info::DisplayInfo,
 };
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 struct ScreenshotAdapter {
     image_override: Mutex<Option<ImageBuffer>>,
     displays: Vec<DisplayInfo>,
     windows: Vec<WindowInfo>,
     target: Mutex<Option<ScreenshotTarget>>,
+    capture_window: Mutex<Option<WindowInfo>>,
+    display_reads: AtomicUsize,
     stopped: bool,
 }
 
@@ -23,6 +31,8 @@ impl ScreenshotAdapter {
             displays: vec![display("main", true, 2.0), display("secondary", false, 1.0)],
             windows: vec![window("w-41", 700), focused],
             target: Mutex::new(None),
+            capture_window: Mutex::new(None),
+            display_reads: AtomicUsize::new(0),
             stopped: false,
         }
     }
@@ -74,7 +84,18 @@ impl SystemOps for ScreenshotAdapter {
         })
     }
 
+    fn screenshot_with_capture(
+        &self,
+        target: ScreenshotTarget,
+        window: Option<&WindowInfo>,
+        deadline: crate::Deadline,
+    ) -> Result<(ImageBuffer, Option<crate::CaptureMetadata>), AdapterError> {
+        *self.capture_window.lock().expect("capture window lock") = window.cloned();
+        self.screenshot(target, deadline).map(|image| (image, None))
+    }
+
     fn list_displays(&self, _deadline: crate::Deadline) -> Result<Vec<DisplayInfo>, AdapterError> {
+        self.display_reads.fetch_add(1, Ordering::SeqCst);
         Ok(self.displays.clone())
     }
 
@@ -122,9 +143,11 @@ fn window(id: &str, pid: u32) -> WindowInfo {
 
 fn args() -> ScreenshotArgs {
     ScreenshotArgs {
+        target_window_id: None,
         app: None,
         window_id: None,
         screen: None,
+        display_id: None,
         output_path: None,
     }
 }
@@ -304,6 +327,8 @@ fn incomplete_process_identity_carries_a_suggestion_and_a_safe_disposition() {
         displays: vec![display("main", true, 2.0)],
         windows: vec![incomplete],
         target: Mutex::new(None),
+        capture_window: Mutex::new(None),
+        display_reads: AtomicUsize::new(0),
         stopped: false,
     };
     let mut request = args();
@@ -392,3 +417,75 @@ fn output_path() -> PathBuf {
 
 #[path = "screenshot_output_tests.rs"]
 mod output_tests;
+
+#[test]
+fn display_id_selects_current_index_after_reorder_with_the_same_window_context() {
+    for reordered in [false, true] {
+        let mut adapter = ScreenshotAdapter::new();
+        if reordered {
+            adapter.displays.reverse();
+        }
+        let mut request = args();
+        request.display_id = Some("secondary".into());
+        request.target_window_id = Some("w-42".into());
+        screenshot::execute(request, &adapter).expect("same selected display");
+        match adapter.take_target() {
+            Some(ScreenshotTarget::Display { index, expected }) => {
+                assert_eq!(index, if reordered { 0 } else { 1 });
+                assert_eq!(expected.id, "secondary");
+                assert_eq!(expected, adapter.displays[index]);
+            }
+            _ => panic!("identity-pinned display target"),
+        }
+        assert_eq!(
+            adapter.capture_window.lock().unwrap().as_ref().unwrap().id,
+            "w-42"
+        );
+        assert_eq!(adapter.display_reads.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn missing_display_id_is_definitely_unsent_and_never_captures_a_fallback() {
+    let adapter = ScreenshotAdapter::new();
+    let mut request = args();
+    request.display_id = Some("removed".into());
+    let error = screenshot::execute(request, &adapter).expect_err("display removed");
+    let crate::AppError::Adapter(error) = error else {
+        panic!("adapter error")
+    };
+    assert_eq!(error.code, crate::ErrorCode::InvalidArgs);
+    assert_eq!(error.details.as_ref().unwrap()["kind"], "display_not_found");
+    assert_eq!(error.disposition, crate::DeliverySemantics::not_delivered());
+    assert!(adapter.take_target().is_none());
+    assert_eq!(adapter.display_reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn display_id_rejects_conflicting_targets_before_enumeration_or_capture() {
+    for conflict in ["screen", "app", "window"] {
+        let adapter = ScreenshotAdapter::new();
+        let mut request = args();
+        request.display_id = Some("secondary".into());
+        match conflict {
+            "screen" => request.screen = Some(0),
+            "app" => request.app = Some("Example".into()),
+            _ => request.window_id = Some("w-42".into()),
+        }
+        let error = screenshot::execute(request, &adapter).expect_err("conflicting target");
+        assert_eq!(error.code(), "INVALID_ARGS");
+        assert_eq!(adapter.display_reads.load(Ordering::SeqCst), 0);
+        assert!(adapter.take_target().is_none());
+    }
+}
+
+#[test]
+fn default_capture_keeps_its_existing_fullscreen_target_without_an_extra_display_query() {
+    let adapter = ScreenshotAdapter::new();
+    screenshot::execute(args(), &adapter).expect("default capture");
+    assert!(matches!(
+        adapter.take_target(),
+        Some(ScreenshotTarget::FullScreen)
+    ));
+    assert_eq!(adapter.display_reads.load(Ordering::SeqCst), 0);
+}

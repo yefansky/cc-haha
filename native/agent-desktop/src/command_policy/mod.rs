@@ -54,6 +54,7 @@ pub(crate) fn policy_for(cmd: &Commands) -> PermissionNeed {
         | Commands::ScrollTo(_) => Accessibility,
 
         Commands::Type(_) => Accessibility,
+        Commands::TextInput(_) => None,
         Commands::Focus(_) => Accessibility,
         Commands::Press(_) | Commands::KeyDown(_) | Commands::KeyUp(_) => Accessibility,
         Commands::Hover(_)
@@ -212,6 +213,7 @@ fn validate_args(cmd: &Commands) -> Result<(), AppError> {
             ));
         }
         Commands::Find(_)
+        | Commands::TextInput(_)
         | Commands::Screenshot(_)
         | Commands::Press(_)
         | Commands::KeyDown(_)

@@ -3,12 +3,9 @@
 //! A `MouseInputEvent` batch is plain data - unlike macOS's `CGEvent`-backed
 //! guard, constructing the corrective batch here cannot fail. The guard
 //! arms immediately before the first committed injection (mouse-down) and
-//! disarms only after the final release posts; its `Drop` is the sole place
-//! that posts corrective input, and it always targets the **origin**, never
-//! the destination.
-//! Cleanup is best-effort like every other post here: `SendInput`'s return
-//! value is never treated as delivery evidence (A9-3), so an abort reports
-//! `emergency_release_posted` without claiming the OS acknowledged it.
+//! disarms only after the final release is accepted. Explicit finalization
+//! corrects at the origin and records acceptance; Drop is a final fallback
+//! and never establishes an ACK. OS acceptance is not application delivery.
 
 use agent_desktop_core::AdapterError;
 
@@ -23,6 +20,8 @@ const SUGGESTION: &str = "Inspect the source and destination before retrying; th
 pub(crate) struct DragReleaseGuard {
     origin: NormalizedPoint,
     state: ReleaseState,
+    ticket: crate::input::release_ack::Ticket,
+    finalized: bool,
 }
 
 impl DragReleaseGuard {
@@ -30,6 +29,8 @@ impl DragReleaseGuard {
         Self {
             origin,
             state: ReleaseState::default(),
+            ticket: crate::input::release_ack::Ticket::new(),
+            finalized: false,
         }
     }
 
@@ -52,14 +53,35 @@ impl DragReleaseGuard {
     pub(crate) fn enrich_error(&self, error: AdapterError) -> AdapterError {
         self.state.enrich_error(error, SUGGESTION)
     }
+    pub(crate) fn finalize(&mut self) -> Result<(), AdapterError> {
+        if self.finalized {
+            return Ok(());
+        }
+        let result = if self.should_release() {
+            crate::input::release_ack::cleanup(|| {
+                post_mouse_inputs(&[move_input(self.origin), button_input(MOUSEEVENTF_LEFTUP)])
+            })
+        } else {
+            Ok(())
+        };
+        if result.is_ok() {
+            self.disarm();
+        }
+        if result.is_err() {
+            self.ticket.failed();
+        }
+        self.ticket.finish();
+        self.finalized = true;
+        result
+    }
 }
 
 impl Drop for DragReleaseGuard {
     fn drop(&mut self) {
-        if !self.should_release() {
+        if self.finalized || !self.should_release() {
             return;
         }
-        post_mouse_inputs(&[move_input(self.origin), button_input(MOUSEEVENTF_LEFTUP)]);
+        let _ = post_mouse_inputs(&[move_input(self.origin), button_input(MOUSEEVENTF_LEFTUP)]);
     }
 }
 

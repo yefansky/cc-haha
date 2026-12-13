@@ -4,10 +4,9 @@
 //! because there is no target window to verify; `--headed` is the
 //! guard, enforced upstream. The release guard arms immediately before the
 //! mouse-down and disarms only after the final release posts at the
-//! destination; on any abort in between, the guard's `Drop` posts
-//! corrective input at the origin (`drag_state.rs`). `SendInput`'s return
-//! value is never treated as delivery evidence (A9-3), so every post here
-//! is fire-and-forget.
+//! destination; on any abort in between, explicit finalization posts
+//! corrective input at the origin (`drag_state.rs`). `SendInput` acceptance is counted separately from application effects;
+//! any rejected edge stops this sequence without replay.
 
 use std::time::Duration;
 
@@ -35,9 +34,15 @@ const MAX_DRAG_MS: u64 = 60_000;
 const MAX_DROP_DELAY_MS: u64 = 30_000;
 
 pub(crate) fn synthesize_drag(params: DragParams, deadline: Deadline) -> Result<(), AdapterError> {
-    validate_drag(&params)?;
-    preflight_drag(&params, deadline)?;
-    drag_sequence(params, deadline)
+    crate::input::send_count::capture(|| {
+        crate::input::release_ack::route(|| {
+            validate_drag(&params)?;
+            crate::input::observation_guard::pointer(&params.from, deadline)?;
+            preflight_drag(&params, deadline)?;
+            drag_sequence(params, deadline)
+        })
+    })
+    .map(|(value, _)| value)
 }
 
 fn drag_sequence(params: DragParams, deadline: Deadline) -> Result<(), AdapterError> {
@@ -50,14 +55,17 @@ fn drag_sequence(params: DragParams, deadline: Deadline) -> Result<(), AdapterEr
 
     crate::host_policy::check()?;
     deadline.ensure_remaining()?;
-    post_mouse_inputs(&[move_input(origin)]);
+    post_mouse_inputs(&[move_input(origin)])?;
     crate::host_policy::check()?;
     deadline.ensure_remaining()?;
     sleep_bounded(deadline, Duration::from_millis(PICKUP_DELAY_MS))?;
 
     let mut guard = DragReleaseGuard::new(origin);
+    if let Err(error) = post_mouse_inputs(&[button_input(MOUSEEVENTF_LEFTDOWN)]) {
+        let _ = guard.finalize();
+        return Err(error);
+    }
     guard.arm();
-    post_mouse_inputs(&[button_input(MOUSEEVENTF_LEFTDOWN)]);
     guard.mark_delivered();
 
     let outcome = (|| -> Result<(), AdapterError> {
@@ -70,7 +78,7 @@ fn drag_sequence(params: DragParams, deadline: Deadline) -> Result<(), AdapterEr
             let point = interpolate(&params.from, &params.to, progress);
             crate::host_policy::check()?;
             deadline.ensure_remaining()?;
-            post_mouse_inputs(&[move_input(mouse_coord::normalize_point(&point))]);
+            post_mouse_inputs(&[move_input(mouse_coord::normalize_point(&point))])?;
             guard.mark_delivered();
             sleep_bounded(deadline, step_delay)?;
         }
@@ -79,15 +87,17 @@ fn drag_sequence(params: DragParams, deadline: Deadline) -> Result<(), AdapterEr
 
         crate::host_policy::check()?;
         deadline.ensure_remaining()?;
-        post_mouse_inputs(&[move_input(destination)]);
+        post_mouse_inputs(&[move_input(destination)])?;
         guard.mark_delivered();
-        post_mouse_inputs(&[button_input(MOUSEEVENTF_LEFTUP)]);
+        post_mouse_inputs(&[button_input(MOUSEEVENTF_LEFTUP)])?;
         guard.mark_delivered();
         guard.disarm();
         deadline.ensure_remaining()
     })();
 
-    outcome.map_err(|error| guard.enrich_error(error))
+    let outcome = outcome.map_err(|error| guard.enrich_error(error));
+    let release = guard.finalize();
+    outcome.and(release)
 }
 
 fn dwell_over_destination(
@@ -100,7 +110,7 @@ fn dwell_over_destination(
     while remaining_ms > 0 {
         crate::host_policy::check()?;
         deadline.ensure_remaining()?;
-        post_mouse_inputs(&[move_input(destination)]);
+        post_mouse_inputs(&[move_input(destination)])?;
         guard.mark_delivered();
         let tick_ms = remaining_ms.min(DWELL_TICK_MS);
         sleep_bounded(deadline, Duration::from_millis(tick_ms))?;

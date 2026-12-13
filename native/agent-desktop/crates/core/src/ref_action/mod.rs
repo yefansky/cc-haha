@@ -393,3 +393,7 @@ pub(crate) fn into_adapter_error(err: AppError) -> AdapterError {
 #[cfg(test)]
 #[path = "ref_action_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ref_action_observation_guard_tests.rs"]
+mod observation_guard_tests;

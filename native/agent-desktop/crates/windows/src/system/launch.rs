@@ -60,7 +60,6 @@ pub(crate) fn launch_app_with_lease(
 }
 
 fn activate_window(window: &WindowInfo, lease: &InteractionLease) -> Result<(), AdapterError> {
-    crate::host_policy::window(window, crate::host_policy::Tier::Full)?;
     super::window::window_activate::focus_window(window, lease)
 }
 

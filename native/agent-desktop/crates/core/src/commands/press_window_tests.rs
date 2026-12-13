@@ -346,3 +346,20 @@ fn matching_window_id_with_a_different_or_unknown_owner_refuses_without_delivery
         assert!(adapter.pressed_pid.lock().unwrap().is_none());
     }
 }
+#[test]
+fn observation_guard_leaves_headed_target_focus_to_the_physical_backend() {
+    let adapter = with_active("w-41", 41);
+    let context = CommandContext::default()
+        .with_headed(true)
+        .with_observation_json(Some(
+            r#"{"observation_id":"controls","snapshot_id":"source"}"#,
+        ))
+        .unwrap();
+    let _scope = context.enter_observation();
+    press_with(None, Some("w-42-prefs"), &adapter, &context).unwrap();
+    assert!(
+        adapter.focused_window.lock().unwrap().is_none(),
+        "guarded headed dispatch must not steal focus before the backend checks it"
+    );
+    assert_eq!(*adapter.pressed_pid.lock().unwrap(), Some(42));
+}

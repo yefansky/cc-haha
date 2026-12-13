@@ -3,18 +3,20 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import {
   AGENT_DESKTOP_COMMANDS,
+  unknownAgentDesktopCommandMessage,
   type AgentDesktopInput,
 } from '../../vendor/computer-use-mcp/agentDesktopProtocol.js'
 
 const commands = new Set<string>(AGENT_DESKTOP_COMMANDS)
-const managedFlags = new Set(['--session', '--agent-id', '--headed', '--trace', '--trace-strict'])
+const managedFlags = new Set(['--session', '--agent-id', '--headed', '--trace', '--trace-strict', '--observation'])
 const globalOptionValues = new Set(['--session', '--agent-id', '--trace', '--screenshot', '--wait-for', '-w', '--wait-for-gone', '--wait-timeout'])
 const globalBooleanOptions = new Set(['--verbose', '-v', '--debug', '--trace-strict', '--headed', '--help', '-h'])
 
 export class AgentDesktopInputError extends Error {}
 
 export function validateAgentDesktopInput(input: AgentDesktopInput): void {
-  if (!input || !commands.has(input.command)) throw new AgentDesktopInputError('Unknown agent-desktop command. Use skills or a command with --help to discover the CLI.')
+  if (!input || typeof input.command !== 'string') throw new AgentDesktopInputError('desktop.command must be a string')
+  if (!commands.has(input.command)) throw new AgentDesktopInputError(unknownAgentDesktopCommandMessage(input.command))
   if (input.headed !== undefined && typeof input.headed !== 'boolean') throw new AgentDesktopInputError('headed must be a boolean')
   if (input.args !== undefined && (!Array.isArray(input.args) || input.args.some(arg => typeof arg !== 'string' || arg.includes('\0')))) {
     throw new AgentDesktopInputError('args must be an array of strings without NUL characters')
@@ -76,17 +78,21 @@ export async function prepareAgentDesktopArguments(
     let entries: unknown
     try { entries = JSON.parse(args[index] ?? '') } catch { throw new AgentDesktopInputError('batch requires a JSON array of native command objects') }
     if (!Array.isArray(entries) || entries.length > 100) throw new AgentDesktopInputError('batch must contain at most 100 command objects')
-    for (const entry of entries) {
-      if (!record(entry) || typeof entry.command !== 'string' || !commands.has(entry.command) || entry.command === 'batch') {
+    for (const [index, entry] of entries.entries()) {
+      if (!record(entry) || typeof entry.command !== 'string' || entry.command === 'batch') {
         throw new AgentDesktopInputError('Every batch entry must name a supported non-batch command')
       }
+      if (!commands.has(entry.command)) {
+        throw new AgentDesktopInputError(`Batch entry ${index}: ${unknownAgentDesktopCommandMessage(entry.command)}`)
+      }
+      if (entry.observation !== undefined) throw new AgentDesktopInputError('Batch observations are managed by the host')
       if (entry.session !== undefined && entry.session !== null && entry.session !== sessionId) {
         throw new AgentDesktopInputError('Batch entries cannot switch the host-owned desktop session')
       }
       entry.session = sessionId
       const nativeArgs = entry.args === undefined || entry.args === null ? {} : entry.args
       if (!record(nativeArgs)) throw new AgentDesktopInputError('Batch args must be native argument objects')
-      if (['session', 'agent_id', 'headed', 'trace'].some(key => key in nativeArgs)) {
+      if (['session', 'agent_id', 'headed', 'trace', 'observation'].some(key => key in nativeArgs)) {
         throw new AgentDesktopInputError('Batch args cannot override host session, agent, input policy or trace ownership')
       }
       if (entry.command === 'session' && ['start', 'end'].includes(String(nativeArgs.action))) {
@@ -148,7 +154,7 @@ function subcommandPositionals(args: string[]): number[] {
 }
 
 function screenshotPosition(args: string[]): number {
-  const valueFlags = new Set(['--app', '--window-id', '--screen', '--wait-ms', '--wait-for', '--timeout-ms', '--wait-timeout-ms'])
+  const valueFlags = new Set(['--app', '--window-id', '--target-window-id', '--screen', '--display-id', '--wait-ms', '--wait-for', '--timeout-ms', '--wait-timeout-ms'])
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!
     if (arg === '--') return index + 1 < args.length ? index + 1 : -1

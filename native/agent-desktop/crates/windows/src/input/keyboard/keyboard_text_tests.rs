@@ -112,7 +112,7 @@ fn a_payload_spanning_multiple_chunks_delivers_every_unit_in_order() {
 }
 
 #[test]
-fn crlf_posts_one_line_break() {
+fn crlf_posts_one_physical_return() {
     sink::reset();
 
     synthesize_text("a\r\nb", ample_deadline(), |_| Ok(())).expect("ample deadline succeeds");
@@ -122,11 +122,18 @@ fn crlf_posts_one_line_break() {
         .filter(|event| event.flags == KEYEVENTF_UNICODE)
         .map(|event| event.scan)
         .collect();
-    assert_eq!(downs, "a\rb".encode_utf16().collect::<Vec<_>>());
+    assert_eq!(downs, "ab".encode_utf16().collect::<Vec<_>>());
+    assert_eq!(
+        sink::recorded()
+            .iter()
+            .filter(|event| event.vk == super::super::keyboard_map::VK_RETURN && event.flags == 0)
+            .count(),
+        1
+    );
 }
 
 #[test]
-fn lone_lf_and_lone_cr_are_posted_unchanged() {
+fn lone_lf_and_lone_cr_keep_their_distinct_positions_in_chunks() {
     let chunks = text_chunks("a\nb\rc\n\rd", None).unwrap();
 
     assert_eq!(
@@ -164,7 +171,7 @@ fn verify_failure_after_partial_delivery_enriches_chunk_counts() {
     .expect_err("verify must fail on second chunk");
 
     assert_eq!(error.code, ErrorCode::ActionFailed);
-    assert_eq!(error.disposition, DeliverySemantics::delivered_unverified());
+    assert_eq!(error.disposition, DeliverySemantics::uncertain());
     let details = error.details.expect("chunk accounting");
     assert_eq!(details["delivered_chunks"], 1);
     assert_eq!(details["total_chunks"], 3);
@@ -233,4 +240,45 @@ fn assert_error_never_mentions(error: &AdapterError, marker: &str) {
         let serialized = details.to_string();
         assert!(!serialized.contains(marker), "details leaked the payload");
     }
+}
+
+#[test]
+fn accepted_zero_text_is_not_reported_as_delivered() {
+    sink::reset();
+    sink::set_acceptance(&[0]);
+    let error = synthesize_text("中文😀", ample_deadline(), |_| Ok(()))
+        .expect_err("zero accepted must fail");
+    assert_eq!(error.disposition, DeliverySemantics::not_delivered());
+    assert_eq!(error.details.unwrap()["input"]["accepted_events"], 0);
+}
+
+#[test]
+fn partially_accepted_text_stops_without_replaying_the_suffix() {
+    sink::reset();
+    sink::set_acceptance(&[1]);
+    let error = synthesize_text(&"中".repeat(40), ample_deadline(), |_| Ok(()))
+        .expect_err("partial must fail");
+    assert_eq!(error.disposition, DeliverySemantics::uncertain());
+    let events = sink::recorded();
+    assert_eq!(
+        events.len(),
+        2,
+        "only the accepted down and its corrective up are emitted"
+    );
+    assert_eq!(events[0].scan, events[1].scan);
+    assert_ne!(events[1].flags & KEYEVENTF_KEYUP, 0);
+}
+
+#[test]
+fn accepted_prefix_then_zero_in_a_later_chunk_is_unknown() {
+    sink::reset();
+    sink::set_acceptance(&[64, 0]);
+    let error = synthesize_text(&"中".repeat(40), ample_deadline(), |_| Ok(())).unwrap_err();
+    assert_eq!(error.disposition, DeliverySemantics::uncertain());
+    let details = error.details.unwrap();
+    assert_eq!(
+        details["input"],
+        serde_json::json!({"requested_events":80,"accepted_events":64})
+    );
+    assert_eq!(sink::recorded().len(), 64);
 }

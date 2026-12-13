@@ -10,7 +10,7 @@ const VK_CONTROL: u16 = 0x11;
 fn pressing_a_modifier_posts_a_key_down_immediately() {
     sink::reset();
 
-    let guard = press_modifiers(&[Modifier::Ctrl]);
+    let guard = press_modifiers(&[Modifier::Ctrl]).unwrap();
 
     assert_eq!(recorded_pairs(), vec![(VK_CONTROL, false)]);
     drop(guard);
@@ -20,8 +20,8 @@ fn pressing_a_modifier_posts_a_key_down_immediately() {
 fn releasing_the_guard_posts_a_key_up_for_every_pressed_modifier() {
     sink::reset();
 
-    let mut guard = press_modifiers(&[Modifier::Ctrl, Modifier::Shift]);
-    guard.release();
+    let mut guard = press_modifiers(&[Modifier::Ctrl, Modifier::Shift]).unwrap();
+    guard.release().unwrap();
 
     assert_eq!(
         recorded_pairs(),
@@ -59,9 +59,9 @@ fn dropping_an_unreleased_guard_still_releases_every_modifier() {
 fn releasing_twice_never_double_posts() {
     sink::reset();
 
-    let mut guard = press_modifiers(&[Modifier::Meta]);
-    guard.release();
-    guard.release();
+    let mut guard = press_modifiers(&[Modifier::Meta]).unwrap();
+    guard.release().unwrap();
+    guard.release().unwrap();
     drop(guard);
 
     let up_count = recorded_pairs().iter().filter(|(_, up)| *up).count();
@@ -75,7 +75,20 @@ fn releasing_twice_never_double_posts() {
 fn no_modifiers_presses_and_releases_nothing() {
     sink::reset();
 
-    drop(press_modifiers(&[]));
+    drop(press_modifiers(&[]).unwrap());
 
     assert!(recorded_pairs().is_empty());
+}
+
+#[test]
+fn rejected_modifier_release_keeps_ownership_for_one_drop_cleanup() {
+    sink::reset();
+    sink::set_acceptance(&[1, 0, 1]);
+    let mut guard = press_modifiers(&[Modifier::Ctrl]).unwrap();
+    assert!(guard.release().is_err());
+    drop(guard);
+    assert_eq!(
+        recorded_pairs(),
+        vec![(VK_CONTROL, false), (VK_CONTROL, true)]
+    );
 }

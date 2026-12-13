@@ -24,7 +24,14 @@ export type AgentDesktopProcessRequest = {
   maxOutputBytes: number
 }
 
-export type AgentDesktopProcessResult = { stdout: string; stderr: string; stderrTruncated?: boolean; exitCode: number | null }
+export type AgentDesktopProcessResult = {
+  stdout: string; stderr: string; stderrTruncated?: boolean; exitCode: number | null
+  /** Host transport facts; absent metadata cannot prove input cleanup. */
+  closed?: true
+  stdoutComplete?: boolean
+  forceTerminationRequested?: boolean
+  exitSignal?: NodeJS.Signals | null
+}
 export type AgentDesktopProcessInvocation = { result: Promise<AgentDesktopProcessResult>; exited: Promise<void> }
 export type AgentDesktopProcessLauncher = (request: AgentDesktopProcessRequest) => AgentDesktopProcessInvocation
 
@@ -77,11 +84,13 @@ export function createAgentDesktopProcessLauncher(binding: AgentDesktopProcessBi
     let settled = false
     let termination: AgentDesktopProcessError | undefined
     let bytes = 0
+    let outputLimitExceeded = false
+    let forceTerminationRequested = false
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
     let forceTimer: ReturnType<typeof setTimeout> | undefined
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined
-    const finish = (error?: AgentDesktopProcessError, exitCode: number | null = null) => {
+    const finish = (error?: AgentDesktopProcessError, exitCode: number | null = null, closed = false, exitSignal: NodeJS.Signals | null = null) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -98,10 +107,12 @@ export function createAgentDesktopProcessLauncher(binding: AgentDesktopProcessBi
         child.stderr?.destroy()
         child.unref()
       }
-      if (error) reject(exitCode !== null ? new AgentDesktopProcessError(error.message, error.reason, error.dispatched, {
+      const completed = {
         stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8'), exitCode,
-      }) : error)
-      else resolve({ stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8'), exitCode })
+        ...(closed ? { closed: true as const, stdoutComplete: !outputLimitExceeded && termination?.reason !== 'output_limit', forceTerminationRequested, exitSignal } : {}),
+      }
+      if (error) reject(exitCode !== null ? new AgentDesktopProcessError(error.message, error.reason, error.dispatched, completed) : error)
+      else resolve(completed)
     }
     const stop = (reason: 'aborted' | 'timeout' | 'output_limit') => {
       if (settled || termination) return
@@ -109,6 +120,7 @@ export function createAgentDesktopProcessLauncher(binding: AgentDesktopProcessBi
       // A failed or throwing kill must never prevent timeout/cancellation settling.
       try { terminate(child, false) } catch { /* report uncertain delivery */ }
       forceTimer = setTimeout(() => {
+        forceTerminationRequested = true
         try { terminate(child, true) } catch { /* deadline still settles */ }
       }, 2250)
       forceTimer.unref()
@@ -117,9 +129,14 @@ export function createAgentDesktopProcessLauncher(binding: AgentDesktopProcessBi
     }
     const abort = () => stop('aborted')
     const collect = (target: Buffer[], chunk: Buffer) => {
-      if (settled || termination) return
+      // Native finalizers can report cleanup after cancellation, before close.
+      // Keep that same-child output bounded even if termination already began.
+      if (settled || outputLimitExceeded) return
       bytes += chunk.length
-      if (bytes > request.maxOutputBytes) stop('output_limit')
+      if (bytes > request.maxOutputBytes) {
+        outputLimitExceeded = true
+        stop('output_limit')
+      }
       else target.push(chunk)
     }
     const onSpawn = () => { started = true }
@@ -131,10 +148,10 @@ export function createAgentDesktopProcessLauncher(binding: AgentDesktopProcessBi
     }
     const onStdout = (chunk: Buffer) => collect(stdout, chunk)
     const onStderr = (chunk: Buffer) => collect(stderr, chunk)
-    const onClose = (code: number | null) => {
+    const onClose = (code: number | null, signal: NodeJS.Signals | null = null) => {
       confirmExited()
       child.removeListener('error', onError)
-      finish(termination, code)
+      finish(termination, code, true, signal)
     }
     child.once('spawn', onSpawn)
     child.on('error', onError)

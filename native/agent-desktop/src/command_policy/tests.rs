@@ -31,11 +31,13 @@ fn permission_report_is_collected_only_for_permission_consumers() {
 fn unknown_permission_does_not_mask_platform_errors() {
     let report = PermissionReport::default();
     let command = Commands::Screenshot(ScreenshotArgs {
+        target_window_id: None,
         scope: WindowScope {
             app: None,
             window_id: None,
         },
         screen: None,
+        display_id: None,
         output_path: None,
     });
 
@@ -52,11 +54,13 @@ fn screen_recording_denial_is_preflighted() {
         automation: PermissionState::NotRequired,
     };
     let command = Commands::Screenshot(ScreenshotArgs {
+        target_window_id: None,
         scope: WindowScope {
             app: None,
             window_id: None,
         },
         screen: None,
+        display_id: None,
         output_path: None,
     });
 

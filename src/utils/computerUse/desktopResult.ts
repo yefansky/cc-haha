@@ -11,6 +11,35 @@ export type AgentDesktopEnvelope = {
   [key: string]: unknown
 }
 
+export type AgentDesktopInputRelease = {
+  scope: 'invocation_owned'
+  native_session_id: string
+  status: 'confirmed' | 'unconfirmed'
+  owned_remaining: number
+  cleanup_requested_events: number
+  cleanup_accepted_events: number
+}
+
+/** Only a complete, closed child transport can supply this invocation's proof. */
+export function parseAgentDesktopInputRelease(result: AgentDesktopProcessResult, nativeSessionId: string | undefined, command: string): AgentDesktopInputRelease | undefined {
+  if (!nativeSessionId || result.closed !== true || result.stdoutComplete !== true ||
+      result.forceTerminationRequested !== false || result.exitSignal !== null) return
+  let envelope: unknown
+  try { envelope = JSON.parse(result.stdout) } catch { return }
+  if (!record(envelope) || typeof envelope.ok !== 'boolean' || envelope.command !== command) return
+  const release = envelope.input_release
+  if (!record(release) || release.scope !== 'invocation_owned' || release.native_session_id !== nativeSessionId ||
+      (release.status !== 'confirmed' && release.status !== 'unconfirmed')) return
+  for (const key of ['owned_remaining', 'cleanup_requested_events', 'cleanup_accepted_events']) {
+    if (!Number.isSafeInteger(release[key]) || (release[key] as number) < 0) return
+  }
+  const remaining = release.owned_remaining as number
+  const requested = release.cleanup_requested_events as number
+  const accepted = release.cleanup_accepted_events as number
+  if (accepted > requested || (release.status === 'confirmed' && (remaining !== 0 || accepted !== requested))) return
+  return release as AgentDesktopInputRelease
+}
+
 export type AgentDesktopCursorConfiguration = {
   configured: boolean | null
   warning?: { code: string; message: string }
@@ -58,7 +87,26 @@ export function parseAgentDesktopProcessEnvelope(result: AgentDesktopProcessResu
     }
   }
   try {
-    return parseAgentDesktopEnvelope(result.stdout)
+    const envelope = parseAgentDesktopEnvelope(result.stdout)
+    if (!envelope.ok && record(envelope.error?.details) && envelope.error.details.kind === 'lease_directory_untrusted') {
+      // The Windows interaction lease is shared across isolated state roots.
+      // This is not evidence that AGENT_DESKTOP_HOME needs an ACL rewrite.
+      envelope.error.suggestion =
+        'Stop input attempts in this environment. The Windows interaction lease uses the system ProgramData/agent-desktop directory, independently of state_root. ' +
+        'Check the exact lease path, owner, DACL, process integrity and desktop access. Do not recursively relabel state_root or bypass the shared lock; resume after the environment is repaired.'
+    }
+    if (envelope.ok) {
+      const data: unknown = envelope.data
+      if ((envelope.command === 'list-windows' || envelope.command === 'list-apps') && Array.isArray(data) && data.length === 0) {
+        envelope.guidance = 'No visible entries were returned for this query. Check the application/window filter and current desktop. An empty list alone does not establish desktop isolation or a permission failure.'
+      } else if (envelope.command === 'snapshot' && record(data) && data.ref_count === 0) {
+        envelope.guidance = 'This snapshot returned no actionable accessibility refs. Use a screenshot and coordinate keyboard/mouse input, or enable accessibility support in the target application. An empty tree does not establish the cause.'
+      } else if (envelope.command === 'find' && record(data) && Array.isArray(data.matches) && data.matches.length === 0
+        && Array.isArray(data.roles_present) && data.roles_present.length === 1 && data.roles_present[0] === 'window') {
+        envelope.guidance = 'Only the window role was observed; no matching accessibility control was found. Use screenshot coordinates for keyboard/mouse input instead of repeating the same find query.'
+      }
+    }
+    return envelope
   } catch {
     throw new AgentDesktopProcessError(
       `agent-desktop exited with code ${String(result.exitCode)} without a valid JSON response; execution result is unknown. ${result.stderr.trim().slice(0, 2048) || 'Inspect live state before retrying.'}`,

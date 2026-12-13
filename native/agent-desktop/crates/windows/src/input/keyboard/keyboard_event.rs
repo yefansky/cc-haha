@@ -3,11 +3,8 @@
 //! still believes is held once the sequence ends, whether it ended cleanly
 //! or was interrupted (the modifier-release sweep, A4-2).
 //!
-//! Unlike `mouse_modifier::ModifierGuard`, which always posts the keys it
-//! holds on drop, `KeyReleaseGuard` additionally reads live key state
-//! (`GetAsyncKeyState`) before sweeping: a key this guard still lists as
-//! held but that the OS no longer reports as down is not re-pressed by a
-//! spurious release.
+//! Normal and error paths explicitly finalize accepted owned keys. Only the
+//! last-resort Drop fallback reads global key state; it never proves an ACK.
 
 use agent_desktop_core::{AdapterError, Deadline, KeyCombo, Modifier};
 
@@ -38,14 +35,21 @@ const _: () = {
 };
 
 pub(crate) fn synthesize_key(combo: &KeyCombo, deadline: Deadline) -> Result<(), AdapterError> {
-    deadline.ensure_remaining()?;
-    let resolved = keyboard_map::resolve_key(&combo.key)?;
-    let modifier_vks = chord_modifiers(combo, resolved);
-    let key_vk = resolved.vk;
+    crate::input::send_count::capture(|| {
+        crate::input::release_ack::route(|| {
+            deadline.ensure_remaining()?;
+            let resolved = keyboard_map::resolve_key(&combo.key)?;
+            let modifier_vks = chord_modifiers(combo, resolved);
+            let key_vk = resolved.vk;
 
-    let mut guard = KeyReleaseGuard::new();
-    let outcome = press_chord(&mut guard, &modifier_vks, key_vk, deadline);
-    outcome.map_err(|error| guard.enrich_error(error))
+            let mut guard = KeyReleaseGuard::new();
+            let outcome = press_chord(&mut guard, &modifier_vks, key_vk, deadline);
+            let outcome = outcome.map_err(|error| guard.enrich_error(error));
+            let release = guard.finalize();
+            outcome.and(release)
+        })
+    })
+    .map(|(value, _)| value)
 }
 
 fn press_chord(
@@ -55,21 +59,23 @@ fn press_chord(
     deadline: Deadline,
 ) -> Result<(), AdapterError> {
     for &vk in modifier_vks {
+        crate::input::observation_guard::keyboard(deadline)?;
         deadline.ensure_remaining()?;
-        post_keyboard_inputs(&[key_input(vk, false)]);
+        post_keyboard_inputs(&[key_input(vk, false)])?;
         guard.note_pressed(vk);
     }
+    crate::input::observation_guard::keyboard(deadline)?;
     deadline.ensure_remaining()?;
-    post_keyboard_inputs(&[key_input(key_vk, false)]);
+    post_keyboard_inputs(&[key_input(key_vk, false)])?;
     guard.note_pressed(key_vk);
 
     sleep_bounded(deadline, KEY_SETTLE)?;
 
-    post_keyboard_inputs(&[key_input(key_vk, true)]);
+    post_keyboard_inputs(&[key_input(key_vk, true)])?;
     guard.note_released(key_vk);
     for &vk in modifier_vks.iter().rev() {
         deadline.ensure_remaining()?;
-        post_keyboard_inputs(&[key_input(vk, true)]);
+        post_keyboard_inputs(&[key_input(vk, true)])?;
         guard.note_released(vk);
     }
     Ok(())
@@ -111,6 +117,8 @@ pub(crate) fn key_input(vk: u16, key_up: bool) -> KeyboardInputEvent {
 pub(crate) struct KeyReleaseGuard {
     held: Vec<u16>,
     state: ReleaseState,
+    ticket: crate::input::release_ack::Ticket,
+    finalized: bool,
 }
 
 impl KeyReleaseGuard {
@@ -118,11 +126,15 @@ impl KeyReleaseGuard {
         Self {
             held: Vec::new(),
             state: ReleaseState::default(),
+            ticket: crate::input::release_ack::Ticket::new(),
+            finalized: false,
         }
     }
 
     pub(crate) fn note_pressed(&mut self, vk: u16) {
-        self.held.push(vk);
+        if !self.held.contains(&vk) {
+            self.held.push(vk);
+        }
         self.state.arm();
         self.state.mark_delivered();
     }
@@ -138,13 +150,39 @@ impl KeyReleaseGuard {
     pub(crate) fn enrich_error(&self, error: AdapterError) -> AdapterError {
         self.state.enrich_error(error, KEY_RELEASE_SUGGESTION)
     }
+
+    pub(crate) fn finalize(&mut self) -> Result<(), AdapterError> {
+        if self.finalized {
+            return Ok(());
+        }
+        let mut failure = None;
+        for vk in self.held.clone().into_iter().rev() {
+            match crate::input::release_ack::cleanup(|| {
+                post_keyboard_inputs(&[key_input(vk, true)])
+            }) {
+                Ok(()) => self.note_released(vk),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        if failure.is_some() {
+            self.ticket.failed();
+        }
+        self.ticket.finish();
+        self.finalized = true;
+        failure.map_or(Ok(()), Err)
+    }
 }
 
 impl Drop for KeyReleaseGuard {
     fn drop(&mut self) {
+        if self.finalized {
+            return;
+        }
         for vk in self.held.iter().rev().copied() {
             if key_is_down(vk) {
-                post_keyboard_inputs(&[key_input(vk, true)]);
+                let _ = post_keyboard_inputs(&[key_input(vk, true)]);
             }
         }
     }

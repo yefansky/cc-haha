@@ -1,3 +1,4 @@
+import { buildUnifiedComputerUseTools } from './unifiedProtocol.js'
 import {
   buildComputerUseTools,
   createComputerUseMcpServer,
@@ -67,7 +68,7 @@ export async function createComputerUseMcpServerForCli(): Promise<
   const coordinateMode = getChicagoCoordinateMode()
   const server = createComputerUseMcpServer(adapter, coordinateMode)
 
-  const installedAppNames = await tryGetInstalledAppNames()
+  const installedAppNames = adapter.executor.capabilities.platform === 'win32' ? undefined : await tryGetInstalledAppNames()
   const tools = buildComputerUseTools(
     adapter.executor.capabilities,
     coordinateMode,
@@ -75,14 +76,15 @@ export async function createComputerUseMcpServerForCli(): Promise<
   )
   server.setRequestHandler(ListToolsRequestSchema, async () =>
     adapter.isDisabled() ? { tools: [] } : { tools: [
-      ...tools,
+      ...tools.filter(tool => !isProductDesktopEnabled() || tool.name !== 'computer_batch'),
+      ...(isProductDesktopEnabled() ? buildUnifiedComputerUseTools() : []),
       ...(isProductDesktopEnabled() ? [{
         name: 'desktop',
-        description: 'Windows native desktop automation. Use request_access first for app permissions. Full-screen capture, system surfaces, notifications and global input require explicit globalDesktop permission; clipboard and system shortcuts retain separate flags. args are native CLI argument strings; use command with --help to inspect exact syntax. Commands: ' + AGENT_DESKTOP_COMMANDS.join(', '),
+        description: 'Windows native desktop automation. When computer control is enabled, keyboard, mouse and screenshots operate on the current desktop without per-application grants. For predictable sequences use batch in one call; request another observation only when needed to choose the next action. Physical input commands select headed mode by default. Direct clipboard read/write retain their explicit flags. args are native CLI argument strings; use command with --help to inspect exact syntax. Commands: ' + AGENT_DESKTOP_COMMANDS.join(', '),
         inputSchema: { type: 'object' as const, properties: {
           command: { type: 'string', enum: [...AGENT_DESKTOP_COMMANDS] },
           args: { type: 'array', items: { type: 'string' } },
-          headed: { type: 'boolean', description: 'Prefer physical delivery where supported and permit focus/cursor side effects. Default is strict headless semantic delivery; cursor-overlay controls visual feedback separately.' },
+          headed: { type: 'boolean', description: 'Permit physical delivery and focus/cursor side effects. Windows keyboard/mouse commands default to true; other commands use semantic delivery unless explicitly enabled. cursor-overlay controls visual feedback separately.' },
         }, required: ['command'], additionalProperties: false },
         annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       }] : []),

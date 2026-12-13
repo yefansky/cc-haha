@@ -524,7 +524,6 @@ export async function getCommands(cwd: string): Promise<Command[]> {
  */
 export function clearCommandMemoizationCaches(): void {
   loadAllCommands.cache?.clear?.()
-  getSkillToolCommands.cache?.clear?.()
   getSlashCommandToolSkills.cache?.clear?.()
   // getSkillIndex in skillSearch/localSearch.ts is a separate memoization layer
   // built ON TOP of getSkillToolCommands/getCommands. Clearing only the inner
@@ -562,25 +561,24 @@ export function getMcpSkillCommands(
 
 // SkillTool shows ALL prompt-based commands that the model can invoke
 // This includes both skills (from /skills/) and commands (from /commands/)
-export const getSkillToolCommands = memoize(
-  async (cwd: string): Promise<Command[]> => {
-    const allCommands = await getCommands(cwd)
-    return allCommands.filter(
-      cmd =>
-        cmd.type === 'prompt' &&
-        !cmd.disableModelInvocation &&
-        cmd.source !== 'builtin' &&
-        // Always include skills from /skills/ dirs, bundled skills, and legacy /commands/ entries
-        // (they all get an auto-derived description from the first line if frontmatter is missing).
-        // Plugin/MCP commands still require an explicit description to appear in the listing.
-        (cmd.loadedFrom === 'bundled' ||
-          cmd.loadedFrom === 'skills' ||
-          cmd.loadedFrom === 'commands_DEPRECATED' ||
-          cmd.hasUserSpecifiedDescription ||
-          cmd.whenToUse),
-    )
-  },
-)
+export async function getSkillToolCommands(cwd: string): Promise<Command[]> {
+  // Loading stays cached in loadAllCommands; live enablement must not be cached.
+  const allCommands = await getCommands(cwd)
+  return allCommands.filter(
+    cmd =>
+      cmd.type === 'prompt' &&
+      !cmd.disableModelInvocation &&
+      cmd.source !== 'builtin' &&
+      // Always include skills from /skills/ dirs, bundled skills, and legacy /commands/ entries
+      // (they all get an auto-derived description from the first line if frontmatter is missing).
+      // Plugin/MCP commands still require an explicit description to appear in the listing.
+      (cmd.loadedFrom === 'bundled' ||
+        cmd.loadedFrom === 'skills' ||
+        cmd.loadedFrom === 'commands_DEPRECATED' ||
+        cmd.hasUserSpecifiedDescription ||
+        cmd.whenToUse),
+  )
+}
 
 // Filters commands to include only skills. Skills are commands that provide
 // specialized capabilities for the model to use. They are identified by

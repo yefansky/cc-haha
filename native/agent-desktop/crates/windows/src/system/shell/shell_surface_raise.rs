@@ -81,6 +81,8 @@ impl ShellKeyEdge {
 
 #[cfg(target_os = "windows")]
 fn post_shell_keys(edges: &[ShellKeyEdge]) {
+    // This legacy shell-only guard does not provide explicit owned finalization.
+    crate::input::release_ack::uncovered();
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, SendInput,
     };

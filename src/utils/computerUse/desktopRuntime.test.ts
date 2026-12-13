@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { existsSync } from 'node:fs'
@@ -8,12 +8,12 @@ import path from 'node:path'
 
 type Call = { args: string[]; policy: Record<string, any>; home: string; cwd: string; environment: NodeJS.ProcessEnv }
 const calls: Call[] = []
-let handler: (call: Call) => { stdout?: string; code?: number; hang?: boolean; killCloses?: boolean; delayMs?: number; afterStdout?: () => void } = () => ({})
+let handler: (call: Call) => { stdout?: string; code?: number; hang?: boolean; killCloses?: boolean; delayMs?: number; afterStdout?: () => void; afterClose?: () => void; onForce?: () => void; afterCancelStdout?: string } = () => ({})
 const children: Array<EventEmitter & { finish: () => void }> = []
 const originalChildProcess = { ...await import('node:child_process') }
 mock.module('node:child_process', () => ({ ...originalChildProcess, spawn: (_binary: string, args: string[], options: any) => {
   const child = Object.assign(new EventEmitter(), { pid: 123456, exitCode: null as number | null,
-    stdout: new PassThrough(), stderr: new PassThrough(), unref() {}, kill() { if (result.killCloses !== false) queueMicrotask(finish); return true }, finish: () => finish() })
+    stdout: new PassThrough(), stderr: new PassThrough(), unref() {}, kill(signal?: string) { if (signal === 'SIGKILL') result.onForce?.(); if (result.killCloses !== false) queueMicrotask(finish); return true }, finish: () => finish() })
   const call: Call = { args, policy: JSON.parse(options.env.CC_HAHA_DESKTOP_POLICY_JSON), home: options.env.AGENT_DESKTOP_HOME, cwd: options.cwd, environment: options.env }
   calls.push(call)
   const commandIndex = args.findIndex((arg, index) => !arg.startsWith('-') && (index === 0 || !['--session', '--agent-id'].includes(args[index - 1]!)))
@@ -25,7 +25,7 @@ mock.module('node:child_process', () => ({ ...originalChildProcess, spawn: (_bin
     child.emit('spawn')
     if (result.hang) return
     const data = command === 'session' && args.includes('start') ? { session_id: `native-${calls.length}` } : { value: 'ok' }
-    const deliver = () => { child.stdout.write(result.stdout ?? JSON.stringify({ ok: true, command, data })); result.afterStdout?.(); finish() }
+    const deliver = () => { child.stdout.write(result.stdout ?? JSON.stringify({ ok: true, command, data })); result.afterStdout?.(); if (result.afterCancelStdout) child.stdout.write(result.afterCancelStdout); finish(); result.afterClose?.() }
     if (result.delayMs) setTimeout(deliver, result.delayMs)
     else deliver()
   })
@@ -67,7 +67,7 @@ describe('production desktop runtime with controlled subprocess transport', () =
     expect(calls[1]!.policy.sessionId).toBe('product-session')
     expect(calls[1]!.policy.lockOwnerId).toBe('product-session')
     expect(calls[1]!.policy.nativeSessionId).toBe('native-1')
-    expect(calls[1]!.policy.allowedApps).toEqual([{ bundleId: 'our-test.exe', tier: 'full' }])
+    expect(calls[1]!.policy).not.toHaveProperty('allowedApps')
     expect(calls[1]!.environment.agent_desktop_session).toBeUndefined()
     expect(calls[1]!.environment.KEEP).toBe('yes')
     f.authorization.grantFlags.clipboardRead = true
@@ -123,7 +123,7 @@ describe('production desktop runtime with controlled subprocess transport', () =
     expect(steps).toBe(1)
     const text = result.content.find(block => block.type === 'text')!
     expect(text.type).toBe('text')
-    if (text.type === 'text') expect(JSON.parse(text.text).data.results).toHaveLength(1)
+    if (text.type === 'text') expect(JSON.parse(text.text).error.code).toBe('POLICY_DENIED')
   })
 
   test('invalid arguments and attempts to end another native session are rejected', async () => {
@@ -195,44 +195,41 @@ describe('production desktop runtime with controlled subprocess transport', () =
     expect(calls[count + 1]!.args).toEqual(['session', 'gc', '--ended', '--older-than', '0'])
   })
 
-  test('batch continues a definitely undelivered ordinary failure by default, while stop-on-error stops it', async () => {
+  test('native batch controls continuation and stop-on-error without host-side splitting or replay', async () => {
     for (const stop of [false, true]) {
       const f = fixture()
-      let steps = 0
+      let packets = 0
       handler = call => {
         if (!call.args.includes('batch')) return {}
-        steps++
-        return { stdout: JSON.stringify({ ok: true, command: 'batch', data: { results: [{ ok: steps !== 1, command: 'get',
-          ...(steps === 1 ? { error: { code: 'ELEMENT_NOT_FOUND', disposition: { delivery: 'not_delivered' } } } : { data: { text: 'ok' } }),
-        }] } }) }
+        packets++
+        expect(call.args.includes('--stop-on-error')).toBe(stop)
+        const results = [{ ok: false, command: 'get', error: { code: 'ELEMENT_NOT_FOUND' } },
+          ...(!stop ? [{ ok: true, command: 'get', data: { text: 'ok' } }] : [])]
+        return { stdout: JSON.stringify({ ok: true, command: 'batch', data: { results } }) }
       }
       const result = await f.runtime.execute({ command: 'batch', args: [JSON.stringify([
         { command: 'get', args: { ref_id: '@e1' } }, { command: 'get', args: { ref_id: '@e2' } },
       ]), ...(stop ? ['--stop-on-error'] : [])] }, f.ctx)
       expect(result.isError).toBe(true)
-      expect(steps).toBe(stop ? 1 : 2)
+      expect(packets).toBe(1)
+      const text = result.content.find(block => block.type === 'text')!
+      if (text.type === 'text') expect(JSON.parse(text.text).data.results).toHaveLength(stop ? 1 : 2)
     }
   })
 
-  test('batch uses one absolute deadline rather than resetting its budget for each native step', async () => {
+  test('one batch deadline is forwarded once to the native executor with all actions', async () => {
     const f = fixture(200)
-    let elapsed = 1000
-    const clock = spyOn(performance, 'now').mockImplementation(() => elapsed)
-    const budgets: number[] = []
     handler = call => {
       if (!call.args.includes('batch')) return {}
-      budgets.push(Number(call.args[call.args.indexOf('--timeout-ms') + 1]))
-      elapsed += 35
-      return { stdout: JSON.stringify({ ok: true, command: 'batch', data: { results: [{ ok: true, command: 'get' }] } }) }
+      expect(call.args[call.args.indexOf('--timeout-ms') + 1]).toBe('50')
+      expect(JSON.parse(call.args[call.args.indexOf('batch') + 1]!)).toHaveLength(3)
+      return { stdout: JSON.stringify({ ok: false, command: 'batch', error: { code: 'TIMEOUT', message: 'Batch deadline reached' } }) }
     }
-    try {
     const result = await f.runtime.execute({ command: 'batch', args: [JSON.stringify([
       { command: 'get', args: { ref_id: '@e1' } }, { command: 'get', args: { ref_id: '@e2' } }, { command: 'get', args: { ref_id: '@e3' } },
     ]), '--timeout-ms', '50'] }, f.ctx)
     expect(result.isError).toBe(true)
-    expect(budgets).toHaveLength(2)
-    expect(budgets[1]!).toBeLessThan(budgets[0]!)
-    } finally { clock.mockRestore() }
+    expect(calls.filter(call => call.args.includes('batch'))).toHaveLength(1)
   })
 
   test('clipboard image reads require host approval, use its approved path, and keep file-url as references', async () => {
@@ -252,7 +249,7 @@ describe('production desktop runtime with controlled subprocess transport', () =
     expect(asked.length).toBe(before)
   })
 
-  test('clipboard image batch steps request read approval separately and a denial stops later steps', async () => {
+  test('batch image files are prepared once and denial prevents sending the native batch', async () => {
     const f = fixture()
     const asked: string[] = []
     const ctx = { ...f.ctx, authorizeReadPath: async (filename: string) => {
@@ -266,7 +263,7 @@ describe('production desktop runtime with controlled subprocess transport', () =
     ])] }, ctx)
     expect(result.isError).toBe(true)
     expect(asked).toHaveLength(2)
-    expect(calls.filter(call => call.args.includes('batch'))).toHaveLength(1)
+    expect(calls.filter(call => call.args.includes('batch'))).toHaveLength(0)
   })
 
   test('cleanup preparation failure is observable and keeps later requests isolated', async () => {
@@ -319,19 +316,16 @@ describe('production desktop runtime with controlled subprocess transport', () =
     expect(calls).toHaveLength(0)
   })
 
-  test('batch enforces a cumulative output budget while preserving prior delivered images and never replaying the omitted step', async () => {
+  test('an oversized native batch response fails once without replaying actions', async () => {
     const f = fixture(200, 1024)
-    handler = call => call.args.includes('batch') ? { stdout: JSON.stringify({ ok: true, command: 'batch', data: { results: [
-      { ok: true, command: 'screenshot', data: { format: 'png', data: Buffer.alloc(300).toString('base64') } },
-    ] } }) } : {}
+    handler = call => call.args.includes('batch') ? { stdout: JSON.stringify({ ok: true, command: 'batch', data: { results: [1, 2, 3].map(() => (
+      { ok: true, command: 'screenshot', data: { format: 'png', data: Buffer.alloc(300).toString('base64') } }
+    )) } }) } : {}
     const result = await f.runtime.execute({ command: 'batch', args: [JSON.stringify([
       { command: 'screenshot', args: {} }, { command: 'screenshot', args: {} }, { command: 'screenshot', args: {} },
     ])] }, f.ctx)
     expect(result.isError).toBe(true)
-    expect(calls.filter(call => call.args.includes('batch'))).toHaveLength(2)
-    expect(result.content.filter(block => block.type === 'image')).toHaveLength(1)
-    const text = result.content.find(block => block.type === 'text')!
-    if (text.type === 'text') expect(JSON.parse(text.text).data.results.at(-1).response.error.code).toBe('OUTPUT_LIMIT')
+    expect(calls.filter(call => call.args.includes('batch'))).toHaveLength(1)
   })
 
   test('a normal native emergency-release error keeps input isolated after JSON, child close, and repeated cleanup', async () => {
@@ -511,18 +505,23 @@ describe('production desktop runtime with controlled subprocess transport', () =
     }
   })
 
-  test('a delivered start with no recoverable identity retains its marker and isolation without retrying creation', async () => {
+  test('a complete start identity arriving after cancellation is retained for exact cleanup without retrying creation', async () => {
     const f = fixture()
     handler = () => { f.abort.abort(); return {} }
     expect((await f.runtime.execute({ command: 'session', args: ['start', '--cursor'] }, f.ctx)).isError).toBe(true)
     const marker = String(calls.at(-1)!.policy.cancelFile)
+    const nativeId = `native-${calls.length}`
     expect(await readFile(marker, 'utf8')).toBe('cancelled')
-    expect(f.runtime.isIsolated()).toBe(true)
+    expect(f.runtime.isIsolated()).toBe(false)
     const count = calls.length
-    await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow('session start')
-    await expect(f.runtime.shutdown()).rejects.toThrow('session start')
-    expect(existsSync(marker)).toBe(true)
-    expect(calls).toHaveLength(count)
+    handler = call => {
+      expect(call.args).toEqual(['--session', nativeId, 'session', 'end', nativeId])
+      return {}
+    }
+    await f.runtime.disposeSession(f.ctx.sessionId)
+    expect(existsSync(marker)).toBe(false)
+    expect(calls).toHaveLength(count + 1)
+    expect(calls.filter(call => call.args.includes('start'))).toHaveLength(1)
   })
 
   test('an invalid successful start reply cannot be silently replayed or lose cancellation ownership', async () => {
@@ -572,4 +571,320 @@ describe('production desktop runtime with controlled subprocess transport', () =
     expect(f.runtime.isIsolated()).toBe(false)
     } finally { clearInterval(keepAlive) }
   }, 10_000)
+})
+
+
+test.skipIf(process.platform !== 'win32')('enabled Windows desktop passes desktop scope without individual app approval', async () => {
+  const f = fixture()
+  f.authorization.allowedApps = [{ bundleId: 'ambiguous-legacy-app', tier: 'full' }]
+  await f.runtime.execute({ command: 'mouse-click', args: ['--xy', '100,200'], headed: true }, f.ctx)
+  const physical = calls.find(call => call.args.includes('mouse-click'))!
+  expect(physical.policy).not.toHaveProperty('allowedApps')
+  expect(physical.policy).not.toHaveProperty('globalDesktop')
+  expect(physical.policy.grantFlags).not.toHaveProperty('systemKeyCombos')
+  expect(physical.policy.grantFlags.clipboardRead).toBe(false)
+  await f.runtime.disposeSession(f.ctx.sessionId)
+})
+
+
+test.skipIf(process.platform !== 'win32')('Windows physical commands select headed mode without a failed headless round trip', async () => {
+  const f = fixture()
+  await f.runtime.execute({ command: 'mouse-click', args: ['--xy', '100,200'] }, f.ctx)
+  expect(calls.find(call => call.args.includes('mouse-click'))!.args).toContain('--headed')
+  await f.runtime.disposeSession(f.ctx.sessionId)
+})
+
+
+test('a simple three-action native batch is forwarded in one process and remains one process when repeated', async () => {
+  const f = fixture()
+  const sentBatches: unknown[][] = []
+  handler = call => {
+    const index = call.args.indexOf('batch')
+    if (index < 0) return {}
+    const entries = JSON.parse(call.args[index + 1]!)
+    sentBatches.push(entries)
+    return { stdout: JSON.stringify({ ok: true, command: 'batch', data: { results: entries.map((entry: {command: string}) => ({ok: true, command: entry.command})) } }) }
+  }
+  const input = { command: 'batch', args: [JSON.stringify([
+    { command: 'mouse-click', args: { xy: '100,200' } },
+    { command: 'press', args: { combo: 'Ctrl+A' } },
+    { command: 'press', args: { combo: 'Enter' } },
+  ])] }
+  expect((await f.runtime.execute(input, f.ctx)).isError).not.toBe(true)
+  expect((await f.runtime.execute(input, f.ctx)).isError).not.toBe(true)
+  expect(sentBatches.map(entries => entries.length)).toEqual([3, 3])
+  expect(calls.filter(call => call.args.includes('start'))).toHaveLength(1)
+  await f.runtime.disposeSession(f.ctx.sessionId)
+})
+
+
+function releaseAck(call: Call, overrides: Record<string, unknown> = {}) {
+  return { scope: 'invocation_owned', native_session_id: call.policy.nativeSessionId,
+    status: 'confirmed', owned_remaining: 0, cleanup_requested_events: 0, cleanup_accepted_events: 0, ...overrides }
+}
+
+function resultEnvelope(result: { content: Array<{ type: string; text?: string }> }) {
+  return JSON.parse(result.content.find(block => block.type === 'text')!.text!)
+}
+
+describe('current native invocation input release acknowledgement', () => {
+  test('a complete confirmed result followed by ctx cancellation does not falsely isolate released input', async () => {
+    const f = fixture()
+    handler = call => call.args.includes('press') ? {
+      stdout: JSON.stringify({ ok: true, command: 'press', data: { disposition: { delivery: 'delivered_unverified' } }, input_release: releaseAck(call) }),
+      afterClose: () => f.abort.abort(),
+    } : {}
+    const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)
+    expect(response.isError).toBe(true)
+    expect(resultEnvelope(response).error.disposition.delivery).toBe('delivery_uncertain')
+    expect(f.runtime.isIsolated()).toBe(false)
+    expect(calls.filter(call => call.args.includes('press'))).toHaveLength(1)
+    handler = () => ({})
+    await f.runtime.disposeSession(f.ctx.sessionId)
+    expect(f.runtime.isIsolated()).toBe(false)
+    expect((await f.runtime.execute({ command: 'wait', args: ['1'] }, { ...f.ctx, signal: new AbortController().signal })).isError).toBeUndefined()
+  })
+
+  test('a complete same-child ACK before cooperative cancellation is usable from completedResult', async () => {
+    const f = fixture()
+    handler = call => call.args.includes('press') ? {
+      stdout: JSON.stringify({ ok: true, command: 'press', input_release: releaseAck(call) }),
+      afterStdout: () => f.abort.abort(),
+    } : {}
+    const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)
+    expect(response.isError).toBe(true)
+    expect(resultEnvelope(response).error.code).toBe('CANCELLED')
+    expect(resultEnvelope(response).error.disposition.delivery).toBe('delivery_uncertain')
+    expect(f.runtime.isIsolated()).toBe(false)
+    handler = () => ({})
+    await f.runtime.disposeSession(f.ctx.sessionId)
+  })
+
+  test('partial delivery plus confirmed cleanup preserves the native failure without replay or release isolation', async () => {
+    const f = fixture()
+    const error = { code: 'ACTION_FAILED', message: 'SendInput did not accept all requested events',
+      details: { delivered_events: 1, emergency_release_posted: true, emergency_release_acknowledged: false },
+      disposition: { delivery: 'delivery_uncertain', retry: 'unsafe' } }
+    handler = call => call.args.includes('press') ? { code: 1,
+      stdout: JSON.stringify({ ok: false, command: 'press', error, input_release: releaseAck(call, { cleanup_requested_events: 1, cleanup_accepted_events: 1 }) }),
+    } : {}
+    const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)
+    expect(response.isError).toBe(true)
+    expect(resultEnvelope(response).error).toEqual(error)
+    expect(f.runtime.isIsolated()).toBe(false)
+    expect(calls.filter(call => call.args.includes('press'))).toHaveLength(1)
+    handler = () => ({})
+    await f.runtime.disposeSession(f.ctx.sessionId)
+  })
+
+  test('an explicitly unconfirmed top-level ACK isolates even when owned_remaining is zero and the envelope succeeds', async () => {
+    const f = fixture()
+    handler = call => call.args.includes('press') ? {
+      stdout: JSON.stringify({ ok: true, command: 'press', input_release: releaseAck(call, { status: 'unconfirmed' }) }),
+    } : {}
+    expect((await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)).isError).toBe(true)
+    expect(f.runtime.isIsolated()).toBe(true)
+    handler = () => ({})
+    await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow()
+  })
+
+  test('absent, nested, wrong-session, wrong-command and malformed ACKs do not clear a cancelled physical invocation', async () => {
+    for (const variant of ['absent', 'nested', 'session', 'command', 'field', 'status', 'count', 'remaining']) {
+      const f = fixture()
+      handler = call => {
+        if (!call.args.includes('press')) return {}
+        const ack = releaseAck(call)
+        if (variant === 'session') ack.native_session_id = 'old-native-session'
+        if (variant === 'field') delete (ack as Partial<typeof ack>).scope
+        if (variant === 'status') ack.status = 'unconfirmed'
+        if (variant === 'count') ack.cleanup_accepted_events = -1
+        if (variant === 'remaining') ack.owned_remaining = 1
+        const envelope = { ok: true, command: variant === 'command' ? 'session' : 'press',
+          ...(variant === 'nested' ? { data: { results: [{ ok: true, command: 'press', input_release: ack }] } }
+            : variant === 'absent' ? {} : { input_release: ack }) }
+        return { stdout: JSON.stringify(envelope), afterClose: () => f.abort.abort() }
+      }
+      const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)
+      expect(response.isError).toBe(true)
+      expect(f.runtime.isIsolated()).toBe(true)
+      const before = calls.length
+      expect((await f.runtime.execute({ command: 'press', args: ['Enter'] }, { ...f.ctx, signal: new AbortController().signal })).isError).toBe(true)
+      expect(calls.length).toBe(before)
+      handler = call => ({ stdout: JSON.stringify({ ok: true, command: 'session', input_release: releaseAck(call) }) })
+      await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow()
+      expect(f.runtime.isIsolated()).toBe(true)
+    }
+  })
+
+  test('a fresh cleanup ACK cannot clear an older invocation, and confirmed input cannot clear owned-resource isolation', async () => {
+    for (const ownedResource of [false, true]) {
+      const f = fixture()
+      handler = call => call.args.includes('press') ? {
+        stdout: ownedResource ? JSON.stringify({ ok: false, command: 'press', input_release: releaseAck(call), error: {
+          code: 'ACTION_FAILED', details: { requires_isolation: true, resource_cleanup: { exit_confirmed: false } },
+          disposition: { delivery: 'delivery_uncertain', retry: 'unsafe' },
+        } }) : 'no complete native response',
+      } : {}
+      expect((await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)).isError).toBe(true)
+      expect(f.runtime.isIsolated()).toBe(true)
+      handler = call => ({ stdout: JSON.stringify({ ok: true, command: 'session', input_release: releaseAck(call) }) })
+      await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow()
+      await expect(f.runtime.shutdown()).rejects.toThrow()
+      expect(f.runtime.isIsolated()).toBe(true)
+    }
+  })
+
+  test('a complete parseable ACK emitted before forced termination cannot clear input isolation', async () => {
+    const f = fixture(5)
+    let forceRequests = 0
+    handler = call => {
+      if (!call.args.includes('press')) return {}
+      queueMicrotask(() => {
+        const child = children.at(-1)! as typeof children[number] & { stdout: PassThrough }
+        child.stdout.write(JSON.stringify({ ok: true, command: 'press', input_release: releaseAck(call) }))
+      })
+      return { hang: true, onForce: () => { forceRequests++ } }
+    }
+    const keepAlive = setInterval(() => {}, 50)
+    try {
+      const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)
+      expect(response.isError).toBe(true)
+      expect(forceRequests).toBe(1)
+      expect(f.runtime.isIsolated()).toBe(true)
+      handler = () => ({})
+      await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow()
+      expect(calls.filter(call => call.args.includes('press'))).toHaveLength(1)
+    } finally { clearInterval(keepAlive) }
+  }, 10_000)
+})
+
+
+test('post-dispatch authorization changes stay unknown while only a confirmed invocation avoids release isolation', async () => {
+  for (const confirmed of [false, true]) {
+    const earlierPresses = calls.filter(call => call.args.includes('press')).length
+    const f = fixture()
+    let current = true
+    const ctx = { ...f.ctx, isAuthorizationCurrent: () => current }
+    handler = call => call.args.includes('press') ? {
+      stdout: JSON.stringify({ ok: true, command: 'press', ...(confirmed ? { input_release: releaseAck(call) } : {}) }),
+      afterClose: () => { current = false },
+    } : {}
+    const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, ctx)
+    expect(resultEnvelope(response).error.disposition.delivery).toBe('delivery_uncertain')
+    expect(f.runtime.isIsolated()).toBe(!confirmed)
+    expect(calls.filter(call => call.args.includes('press')).length - earlierPresses).toBe(1)
+    handler = () => ({})
+    if (confirmed) await f.runtime.disposeSession(ctx.sessionId)
+    else await expect(f.runtime.disposeSession(ctx.sessionId)).rejects.toThrow()
+  }
+})
+
+test('invalid trailing stdout after cooperative cancellation cannot acknowledge a parseable ACK prefix', async () => {
+  const f = fixture()
+  handler = call => call.args.includes('press') ? {
+    stdout: JSON.stringify({ ok: true, command: 'press', input_release: releaseAck(call) }),
+    afterStdout: () => f.abort.abort(), afterCancelStdout: 'lost trailing bytes',
+  } : {}
+  const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)
+  expect(response.isError).toBe(true)
+  expect(resultEnvelope(response).error.disposition.delivery).toBe('delivery_uncertain')
+  expect(f.runtime.isIsolated()).toBe(true)
+  handler = () => ({})
+  await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow()
+})
+
+test('batch release ACK covers the invocation without turning a partial step into success or letting the last step clear an unconfirmed batch', async () => {
+  for (const confirmed of [false, true]) {
+    const earlierBatches = calls.filter(call => call.args.includes('batch')).length
+    const f = fixture()
+    const error = { code: 'ACTION_FAILED', details: { emergency_release_posted: true, emergency_release_acknowledged: false },
+      disposition: { delivery: 'delivery_uncertain', retry: 'unsafe' } }
+    handler = call => call.args.includes('batch') ? { stdout: JSON.stringify({ ok: true, command: 'batch',
+      data: { results: [{ ok: false, command: 'press', error }, { ok: true, command: 'press' }] },
+      input_release: releaseAck(call, confirmed ? {} : { status: 'unconfirmed', owned_remaining: 1 }),
+    }) } : {}
+    const response = await f.runtime.execute({ command: 'batch', args: [JSON.stringify([
+      { command: 'press', args: { combo: 'a' } }, { command: 'press', args: { combo: 'b' } },
+    ])] }, f.ctx)
+    expect(response.isError).toBe(true)
+    expect(f.runtime.isIsolated()).toBe(!confirmed)
+    if (confirmed) expect(resultEnvelope(response).data.results[0].error).toEqual(error)
+    expect(calls.filter(call => call.args.includes('batch')).length - earlierBatches).toBe(1)
+    handler = () => ({})
+    if (confirmed) await f.runtime.disposeSession(f.ctx.sessionId)
+    else await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow()
+  }
+})
+
+
+// Exact reply from the independently owned-window cancel run; this test uses only a fake child.
+const observedCancelledDrag = "{\"version\":\"2.5\",\"ok\":false,\"command\":\"drag\",\"error\":{\"code\":\"POLICY_DENIED\",\"message\":\"Host desktop request expired or was cancelled\",\"suggestion\":\"Inspect the source and destination before retrying; the emergency release was posted without an OS acknowledgement\",\"details\":{\"delivered_events\":1,\"emergency_release_acknowledged\":false,\"emergency_release_posted\":true,\"input\":{\"accepted_events\":4,\"requested_events\":4}},\"disposition\":{\"delivery\":\"delivery_uncertain\",\"retry\":\"unsafe\"}},\"input_release\":{\"cleanup_accepted_events\":1,\"cleanup_requested_events\":1,\"native_session_id\":\"run-1797100980441-35480-0\",\"owned_remaining\":0,\"scope\":\"invocation_owned\",\"status\":\"confirmed\"}}\n"
+
+
+test('the real cancelled drag reply arriving after ctx abort releases only that fake child invocation', async () => {
+  const f = fixture()
+  const nativeSession = JSON.parse(observedCancelledDrag).input_release.native_session_id
+  handler = call => {
+    if (call.args.includes('start')) return { stdout: JSON.stringify({ ok: true, command: 'session', data: { session_id: nativeSession } }) }
+    if (!call.args.includes('drag')) return {}
+    return { code: 1, stdout: '', afterStdout: () => f.abort.abort(), afterCancelStdout: observedCancelledDrag }
+  }
+  const response = await f.runtime.execute({ command: 'drag', headed: true,
+    args: ['--from-xy', '238,161', '--to-xy', '258,161', '--duration', '2000', '--drop-delay', '1000', '--timeout-ms', '5000'],
+  }, f.ctx)
+  expect(response.isError).toBe(true)
+  expect(resultEnvelope(response).error.code).toBe('CANCELLED')
+  expect(resultEnvelope(response).error.disposition.delivery).toBe('delivery_uncertain')
+  expect(f.runtime.isIsolated()).toBe(false)
+  expect(calls.filter(call => call.args.includes('drag'))).toHaveLength(1)
+  const next = { ...f.ctx, signal: new AbortController().signal }
+  const beforeRead = calls.length
+  expect((await f.runtime.execute({ command: 'list-windows' }, next)).isError).toBeUndefined()
+  expect(calls.length - beforeRead).toBe(1)
+  await f.runtime.disposeSession(f.ctx.sessionId)
+})
+
+
+test('timeout followed by a bounded same-child ACK and normal close keeps the action unknown without release isolation', async () => {
+  const f = fixture(5)
+  handler = call => call.args.includes('press') ? { delayMs: 20, code: 1,
+    stdout: JSON.stringify({ ok: false, command: 'press', error: { disposition: { delivery: 'delivery_uncertain' } }, input_release: releaseAck(call) }),
+  } : {}
+  const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)
+  expect(response.isError).toBe(true)
+  expect(resultEnvelope(response).error.code).toBe('TIMEOUT')
+  expect(resultEnvelope(response).error.disposition.delivery).toBe('delivery_uncertain')
+  expect(f.runtime.isIsolated()).toBe(false)
+  expect(calls.filter(call => call.args.includes('press'))).toHaveLength(1)
+  handler = () => ({})
+  await f.runtime.disposeSession(f.ctx.sessionId)
+})
+
+test('post-abort output overflow cannot use a valid collected ACK to clear input isolation', async () => {
+  const f = fixture(25, 1024)
+  handler = call => call.args.includes('press') ? {
+    stdout: JSON.stringify({ ok: true, command: 'press', input_release: releaseAck(call) }),
+    afterStdout: () => f.abort.abort(), afterCancelStdout: 'x'.repeat(2048),
+  } : {}
+  const response = await f.runtime.execute({ command: 'press', args: ['Enter'] }, f.ctx)
+  expect(response.isError).toBe(true)
+  expect(resultEnvelope(response).error.code).toBe('CANCELLED')
+  expect(f.runtime.isIsolated()).toBe(true)
+  handler = () => ({})
+  await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow()
+})
+
+
+test('a cancelled start without any recoverable session envelope retains controls and isolation', async () => {
+  const f = fixture()
+  handler = () => { f.abort.abort(); return { stdout: 'no valid session envelope' } }
+  expect((await f.runtime.execute({ command: 'session', args: ['start', '--cursor'] }, f.ctx)).isError).toBe(true)
+  const marker = String(calls.at(-1)!.policy.cancelFile)
+  expect(await readFile(marker, 'utf8')).toBe('cancelled')
+  expect(f.runtime.isIsolated()).toBe(true)
+  const count = calls.length
+  await expect(f.runtime.disposeSession(f.ctx.sessionId)).rejects.toThrow('session start')
+  await expect(f.runtime.shutdown()).rejects.toThrow('session start')
+  expect(existsSync(marker)).toBe(true)
+  expect(calls).toHaveLength(count)
 })

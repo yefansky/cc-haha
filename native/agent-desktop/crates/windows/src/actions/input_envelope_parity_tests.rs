@@ -3,7 +3,6 @@ use crate::actions::physical_keyboard::{press_key_global, type_text_from_gate};
 use crate::actions::physical_target::{
     delivery_point, ensure_headed_click_policy, ensure_keyboard_policy, focus_lost_before_delivery,
 };
-use crate::input::elevation::evaluate_integrity_gate;
 use crate::input::keyboard::reject_standalone_key_state;
 use crate::input::mouse::standalone_state_error;
 use crate::input::{
@@ -17,9 +16,6 @@ use agent_desktop_core::{
 };
 use serde_json::Value;
 use std::time::Duration;
-
-const INTEGRITY_RID_MEDIUM: u32 = 0x2000;
-const INTEGRITY_RID_HIGH: u32 = 0x3000;
 
 fn bounds() -> Rect {
     Rect {
@@ -127,23 +123,6 @@ fn press_key_global_result_disposition_matches_projection() {
 
     assert_eq!(json["steps"][0]["mechanism"], "physical_synthetic");
     assert_result_disposition(&json, result.disposition());
-}
-
-#[test]
-fn perm_denied_elevation_wire_shape() {
-    let error = evaluate_integrity_gate(Some(INTEGRITY_RID_MEDIUM), Some(INTEGRITY_RID_HIGH))
-        .expect_err("higher target denied");
-
-    assert_code_wire(&error, ErrorCode::PermDenied);
-    assert_disposition_wire(&error, DeliverySemantics::not_delivered());
-    assert_details_keys(&error, &["raw_input_emitted"]);
-    assert_eq!(
-        error_wire(&error)["platform_detail"]
-            .as_str()
-            .expect("platform_detail"),
-        "COM HRESULT 0x80070005 (E_ACCESSDENIED: Access is denied)"
-    );
-    assert_no_forbidden_detail_keys(&error);
 }
 
 #[test]

@@ -1,25 +1,4 @@
-//! The one seam that calls `SendInput`/`GetAsyncKeyState` for keyboard events.
-//!
-//! Mirrors `mouse_send.rs`: `SendInput`'s return value is never treated as
-//! delivery evidence (A9-3), so posting is fire-and-forget here too. The real
-//! native calls live behind `#[cfg(not(test))]`, a compile-time guarantee no
-//! test in this crate can bypass; test builds record into thread-local fakes
-//! instead - one for posted events, one for the live key-state read the
-//! release guard's abort sweep depends on.
-//!
-//! One deliberate exception posts outside this seam: the shell-surface chord
-//! path (`system/shell/shell_surface_raise.rs`) calls `SendInput` and
-//! `GetAsyncKeyState` directly. This seam's stubs are what keep unit tests
-//! from emitting real input, and the shell-surface live tests ARE the
-//! verification - their assertions read real desktop state (a raised surface,
-//! a dismissed one), which a recorded fake cannot produce. Routing the shell
-//! chords through this seam would make every such leg skip or fail on the
-//! stub, and adding a test-only "emit for real" mode here would drag
-//! `cfg(test)` hooks into the shipped raise path. The duplicate is the
-//! exception's own seam, held to the same contract: its `SendInput` returns
-//! are never delivery evidence either (A9-3) - the chord is posted and the
-//! outcome is verified by observation alone - and its release guard applies
-//! the same live-key-state discipline as the shared seam's abort sweep.
+//! SendInput acceptance is reported separately from application effects.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KeyboardInputEvent {
@@ -28,8 +7,12 @@ pub(crate) struct KeyboardInputEvent {
     pub(crate) flags: u32,
 }
 
-pub(crate) fn post_keyboard_inputs(events: &[KeyboardInputEvent]) {
-    imp::post_keyboard_inputs(events);
+pub(crate) fn post_keyboard_inputs(
+    events: &[KeyboardInputEvent],
+) -> Result<(), agent_desktop_core::AdapterError> {
+    let (accepted, error) = imp::post_keyboard_inputs(events);
+    crate::input::release_ack::keyboard(events, accepted);
+    crate::input::send_count::posted(events.len(), accepted, error)
 }
 
 pub(crate) fn key_is_down(vk: u16) -> bool {
@@ -40,14 +23,14 @@ pub(crate) fn key_is_down(vk: u16) -> bool {
 mod imp {
     use super::KeyboardInputEvent;
 
-    pub(super) fn post_keyboard_inputs(events: &[KeyboardInputEvent]) {
+    pub(super) fn post_keyboard_inputs(events: &[KeyboardInputEvent]) -> (usize, u32) {
         #[cfg(test)]
         {
-            super::keyboard_send_fake_sink::record(events);
+            (super::keyboard_send_fake_sink::record(events), 0)
         }
         #[cfg(not(test))]
         {
-            native::send(events);
+            native::send(events)
         }
     }
 
@@ -69,17 +52,18 @@ mod imp {
             GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, SendInput,
         };
 
-        pub(super) fn send(events: &[KeyboardInputEvent]) {
+        pub(super) fn send(events: &[KeyboardInputEvent]) -> (usize, u32) {
             if events.is_empty() {
-                return;
+                return (0, 0);
             }
             let raw: Vec<INPUT> = events.iter().copied().map(to_raw).collect();
             unsafe {
-                SendInput(
+                let accepted = SendInput(
                     raw.len() as u32,
                     raw.as_ptr(),
                     core::mem::size_of::<INPUT>() as i32,
-                );
+                ) as usize;
+                (accepted, windows_sys::Win32::Foundation::GetLastError())
             }
         }
 
@@ -109,7 +93,9 @@ mod imp {
 mod imp {
     use super::KeyboardInputEvent;
 
-    pub(super) fn post_keyboard_inputs(_events: &[KeyboardInputEvent]) {}
+    pub(super) fn post_keyboard_inputs(_events: &[KeyboardInputEvent]) -> (usize, u32) {
+        (0, 0)
+    }
 
     pub(super) fn key_is_down(_vk: u16) -> bool {
         false

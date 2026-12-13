@@ -126,17 +126,24 @@ fn grow_and_retry_wide_buffer(
 /// a directory this process may not own is not reliably available on
 /// Windows, so a loud refusal in a world-writable root is the safer failure.
 pub(super) fn ensure_private(directory: &Path) -> Result<(), AdapterError> {
-    let freshly_created = create_if_absent(directory)?;
-    let handle = open_backup_semantics(directory)?;
-    validate_is_directory(&handle)?;
-    validate_final_path(&handle, directory)?;
-    validate_owner(&handle)?;
+    let context = |stage, error| directory_error(error, directory, stage);
+    let freshly_created =
+        create_if_absent(directory).map_err(|error| context("create_directory", error))?;
+    let handle =
+        open_backup_semantics(directory).map_err(|error| context("open_directory", error))?;
+    validate_is_directory(&handle).map_err(|error| context("validate_directory", error))?;
+    validate_final_path(&handle, directory)
+        .map_err(|error| context("validate_final_path", error))?;
+    validate_owner(&handle).map_err(|error| context("validate_owner", error))?;
     if freshly_created {
-        let system = sid::well_known_system_sid().map_err(io_untrusted)?;
-        let administrators = sid::well_known_administrators_sid().map_err(io_untrusted)?;
-        let token_user = sid::process_token_user_sid().map_err(io_untrusted)?;
+        let system = sid::well_known_system_sid()
+            .map_err(|error| context("read_system_sid", io_untrusted(error)))?;
+        let administrators = sid::well_known_administrators_sid()
+            .map_err(|error| context("read_administrators_sid", io_untrusted(error)))?;
+        let token_user = sid::process_token_user_sid()
+            .map_err(|error| context("read_token_user_sid", io_untrusted(error)))?;
         dacl::author_protected_three_principal_dacl(&handle, system, administrators, token_user)
-            .map_err(io_untrusted)?;
+            .map_err(|error| context("author_directory_dacl", io_untrusted(error)))?;
     }
     validate(&handle, directory)
 }
@@ -201,11 +208,25 @@ fn open_backup_semantics(directory: &Path) -> Result<File, AdapterError> {
 }
 
 fn validate(handle: &File, directory: &Path) -> Result<(), AdapterError> {
-    validate_is_directory(handle)?;
-    validate_final_path(handle, directory)?;
-    validate_owner(handle)?;
-    validate_dacl(handle)?;
+    validate_is_directory(handle)
+        .map_err(|error| directory_error(error, directory, "validate_directory"))?;
+    validate_final_path(handle, directory)
+        .map_err(|error| directory_error(error, directory, "validate_final_path"))?;
+    validate_owner(handle).map_err(|error| directory_error(error, directory, "validate_owner"))?;
+    validate_dacl(handle).map_err(|error| directory_error(error, directory, "validate_dacl"))?;
     Ok(())
+}
+
+fn directory_error(mut error: AdapterError, directory: &Path, stage: &str) -> AdapterError {
+    let details = error.details.get_or_insert_with(|| serde_json::json!({}));
+    details["path"] = serde_json::json!(directory);
+    details["stage"] = serde_json::json!(stage);
+    error.message = format!(
+        "{} (path: {}, stage: {stage})",
+        error.message,
+        directory.display()
+    );
+    error
 }
 
 fn validate_is_directory(handle: &File) -> Result<(), AdapterError> {
@@ -304,7 +325,11 @@ fn untrusted(message: &str) -> AdapterError {
 }
 
 fn io_untrusted(error: std::io::Error) -> AdapterError {
-    untrusted(&format!("lock directory is not trustworthy: {error}"))
+    let mut reported = untrusted(&format!("lock directory is not trustworthy: {error}"));
+    if let Some(code) = error.raw_os_error() {
+        reported.details.as_mut().unwrap()["win32_code"] = serde_json::json!(code);
+    }
+    reported
 }
 
 fn win32_error(message: &str) -> AdapterError {

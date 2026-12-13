@@ -81,9 +81,11 @@ pub(super) fn screenshot(
 ) -> Result<Value, AppError> {
     screenshot_command::execute(
         screenshot_command::ScreenshotArgs {
+            target_window_id: args.target_window_id,
             app: args.scope.app,
             window_id: args.scope.window_id,
             screen: args.screen,
+            display_id: args.display_id,
             output_path: args.output_path,
         },
         adapter,

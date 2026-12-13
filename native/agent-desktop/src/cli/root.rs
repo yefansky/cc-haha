@@ -31,6 +31,13 @@ pub(crate) struct Cli {
     #[arg(
         long,
         global = true,
+        value_name = "JSON",
+        help = "Host-owned source observation for same-command physical input checks"
+    )]
+    pub observation: Option<String>,
+    #[arg(
+        long,
+        global = true,
         help = "Fail on trace setup/pre-action write errors"
     )]
     pub trace_strict: bool,
