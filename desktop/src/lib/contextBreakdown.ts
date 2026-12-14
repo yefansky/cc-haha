@@ -29,7 +29,7 @@ const fallbackLabels: Record<string, TranslationKey> = {
 }
 
 /** A presentation projection only: never changes provider accounting or invents missing categories. */
-export function buildContextBreakdown(context: SessionContextSnapshot, t: Translate) {
+export function buildContextBreakdown(context: SessionContextSnapshot, t: Translate): { rows: ContextBreakdownRow[]; note: string; mismatch?: string } {
   const categories = context.categories.filter(c => Number.isFinite(c.tokens) && c.tokens > 0
     && !c.isDeferred && !capacity.has(c.name.toLowerCase()))
   const fallback = categories.some(c => Object.prototype.hasOwnProperty.call(fallbackLabels, c.name))
