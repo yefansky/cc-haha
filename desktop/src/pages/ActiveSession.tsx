@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
-import { Target } from 'lucide-react'
+import { ChevronDown, ChevronUp, Target } from 'lucide-react'
 import {
   SCHEDULED_TAB_ID,
   SETTINGS_TAB_ID,
@@ -314,6 +314,7 @@ function TerminalResizeHandle() {
 
 export function ActiveSession() {
   const isMobileLayout = useMobileViewport() && !isDesktopRuntime()
+  const [composerCollapsed, setComposerCollapsed] = useState(false)
   const layoutStyle = useUIStore((state) => state.layoutStyle)
   const workbenchPanelRef = useRef<HTMLElement>(null)
   const activeTabId = useTabStore((s) => s.activeTabId)
@@ -782,10 +783,23 @@ export function ActiveSession() {
             />
           ) : null}
 
-          <ChatInput
-            variant={isEmpty && !isMemberSession && !showRightPanel ? 'hero' : 'default'}
-            compact={showRightPanel}
-          />
+          {isMobileLayout && (
+            <div className="flex shrink-0 justify-end px-3">
+              <button type="button" aria-expanded={!composerCollapsed} aria-controls="mobile-session-composer"
+                aria-label={composerCollapsed ? t('chat.showComposer') : t('chat.hideComposer')}
+                title={composerCollapsed ? t('chat.showComposer') : t('chat.hideComposer')}
+                onClick={() => setComposerCollapsed(value => !value)}
+                className="flex h-9 w-10 items-center justify-center rounded-t-lg border border-b-0 border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]">
+                {composerCollapsed ? <ChevronUp size={19} /> : <ChevronDown size={19} />}
+              </button>
+            </div>
+          )}
+          <div id="mobile-session-composer" className={isMobileLayout && composerCollapsed ? 'hidden' : 'shrink-0'}>
+            <ChatInput
+              variant={isEmpty && !isMemberSession && !showRightPanel ? 'hero' : 'default'}
+              compact={showRightPanel}
+            />
+          </div>
 
           {terminalPanelRuntimeId && activeTabId ? (
             <div

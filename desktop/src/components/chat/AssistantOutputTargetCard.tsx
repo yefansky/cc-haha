@@ -98,7 +98,7 @@ export function AssistantOutputTargetCard({ target, sessionId, workDir, resolveF
           <span className="truncate text-sm font-semibold text-[var(--color-text-primary)]">
             {target.title}
           </span>
-          <Badge bordered className="font-semibold uppercase tracking-[0.08em]">
+          <Badge bordered className="hidden font-semibold uppercase tracking-[0.08em] sm:inline-flex">
             {badge}
           </Badge>
         </div>

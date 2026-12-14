@@ -124,6 +124,8 @@ export const zh: Record<TranslationKey, string> = {
   'attachments.selectionNoteTitle': '修改內容',
   'attachments.selectionBatch': '{count} 個頁面修改',
   'attachments.selectionItem': '所選元素 {number}：{name}',
+  'chat.showComposer': '展開輸入欄',
+  'chat.hideComposer': '收起輸入欄',
   'chat.pendingMessageQueuedLabel': '已排隊',
   'repoLaunch.worktreeIsolatedDesc': '為本會話建立隔離 worktree，安全實驗，合併前不影響 {branch}。',
   'repoLaunch.worktreeCurrentDesc': '直接在專案目錄中工作，改動立即出現在 {branch} 上。',

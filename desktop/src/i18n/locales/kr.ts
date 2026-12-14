@@ -124,6 +124,8 @@ export const kr: Record<TranslationKey, string> = {
   'attachments.selectionNoteTitle': '수정 내용',
   'attachments.selectionBatch': '페이지 수정 {count}개',
   'attachments.selectionItem': '선택한 요소 {number}: {name}',
+  'chat.showComposer': '입력창 펼치기',
+  'chat.hideComposer': '입력창 접기',
   'chat.pendingMessageQueuedLabel': '대기 중',
   'repoLaunch.worktreeIsolatedDesc': '이 세션용 격리 worktree를 만들어 병합 전까지 {branch}에 영향을 주지 않습니다.',
   'repoLaunch.worktreeCurrentDesc': '프로젝트 디렉터리에서 직접 작업하며 변경 사항이 즉시 {branch}에 반영됩니다.',
