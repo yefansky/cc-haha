@@ -95,6 +95,9 @@ try {
     $sourceStateJson = & $bunExe run $sourceBuildScript --status --running-since $runtimeStartedAt
     if ($LASTEXITCODE -ne 0) { throw 'Source freshness check failed; refusing to reuse the old instance.' }
     $sourceState = $sourceStateJson | ConvertFrom-Json
+    if ($sourceState.buildLocked) {
+      throw 'Source build lock is present or cannot be verified. The existing desktop was kept running; wait for the build or inspect the lock.'
+    }
     if (-not $sourceState.fresh -or $BuildOnly) {
       Write-Host "Claude Code Haha source build is stale or a rebuild was requested; restarting the source desktop (PID: $($runningDesktop.ProcessId))..." -ForegroundColor Yellow
       $launcherProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($runningDesktop.ParentProcessId)" -ErrorAction SilentlyContinue

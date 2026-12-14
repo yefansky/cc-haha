@@ -6,7 +6,7 @@ import path from 'node:path'
 test.skipIf(process.platform !== 'win32')('daily source launch and build do not depend on the Vite port', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'source-launch-'))
   try {
-    for (const mode of ['launch', 'reuse', 'build', 'failure']) {
+    for (const mode of ['launch', 'reuse', 'build', 'failure', 'locked']) {
       const root = path.join(directory, mode)
       const scripts = path.join(root, 'scripts')
       const desktop = path.join(root, 'desktop')
@@ -24,15 +24,16 @@ const fs=require('node:fs'),path=require('node:path');
 const args=process.argv.slice(2);
 fs.appendFileSync(path.join(__dirname,'calls.jsonl'),JSON.stringify({args,cwd:process.cwd()})+'\\n');
 if(args.includes('--environment'))console.log('{}');
-else if(args.includes('--status'))console.log(JSON.stringify({fresh:true,reason:'fixture'}));
+else if(args.includes('--status'))console.log(JSON.stringify({fresh:process.env.FIXTURE_MODE!=='locked',buildLocked:process.env.FIXTURE_MODE==='locked',reason:'fixture'}));
 else if(process.env.FIXTURE_MODE==='failure')process.exit(17);
 `)
       writeFileSync(path.join(root, 'fixture.ps1'), String.raw`
 $ErrorActionPreference='Stop'
 function Get-Command { param($Name,$ErrorAction) [pscustomobject]@{CommandType='Application';Source=(Join-Path $env:FIXTURE_ROOT 'bun.cmd')} }
 function Get-CimInstance { param($ClassName,$Filter,$ErrorAction)
-  if($env:FIXTURE_MODE -eq 'reuse') { [pscustomobject]@{Name='electron.exe';ProcessId=123;CreationDate=(Get-Date);CommandLine=(Join-Path $env:FIXTURE_ROOT 'desktop/node_modules/electron/dist/electron.exe')} }
+  if($env:FIXTURE_MODE -in @('reuse','locked')) { [pscustomobject]@{Name='electron.exe';ProcessId=123;CreationDate=(Get-Date);CommandLine=(Join-Path $env:FIXTURE_ROOT 'desktop/node_modules/electron/dist/electron.exe')} }
 }
+function Get-Process { throw 'Existing process must not be stopped when locked.' }
 function Get-NetTCPConnection { throw 'A ghost listener at 1420 must not block the built renderer.' }
 function Invoke-WebRequest { throw 'The built renderer must not probe Vite.' }
 function Start-Process { param($FilePath,$ArgumentList,$WorkingDirectory,$WindowStyle)
@@ -51,10 +52,10 @@ else { & (Join-Path $env:FIXTURE_ROOT 'scripts/launch-deepseek-audit.ps1') }
       if (mode === 'failure') expect(events).toContainEqual(expect.objectContaining({ stage: 'source-build', status: 'failed' }))
       if (mode === 'launch') expect(events).toContainEqual(expect.objectContaining({ stage: 'start-desktop', status: 'requested' }))
       expect({ mode, code: child.exitCode, ghost: output.includes('ghost listener'), vite: output.includes('must not probe Vite') })
-        .toEqual({ mode, code: mode === 'failure' ? 1 : 0, ghost: false, vite: false })
+        .toEqual({ mode, code: mode === 'failure' || mode === 'locked' ? 1 : 0, ghost: false, vite: false })
       const calls = readFileSync(path.join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
       if (mode === 'build') expect(calls.at(-1).args).toEqual(['run', 'source:build'])
-      else if (mode === 'reuse') expect(calls.at(-1).args).toContain('--running-since')
+      else if (mode === 'reuse' || mode === 'locked') expect(calls.at(-1).args).toContain('--running-since')
       else expect(calls.at(-1).args).toEqual(['run', path.join(root, 'desktop/scripts/source-build.ts')])
       if (mode === 'launch' || mode === 'reuse') {
         const launches = readFileSync(path.join(root, 'launches.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
