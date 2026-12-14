@@ -93,12 +93,17 @@ test('Claude Code prefers Anthropic for multi-client models without changing Cod
   expect(catalog.slice(1).map(value => value.transport?.apiFormat)).toEqual(['openai_responses', 'openai_chat', 'anthropic'])
 })
 
-test('verified direct GPT models use Responses without changing other routes', () => {
+test('direct GPT and Codex prefixes use Responses only for advertised Codex clients', () => {
   const entry = { public_model: 'gpt-6.3-astra', enabled: true, available: true, status: 'active', clients: ['claude', 'codex'], capabilities: ['chat'] }
   for (const model of ['codex-auto-review', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-reserve']) {
     expect(parseSeasunModels([{ ...entry, public_model: model }], SEASUN_DIRECT_GATEWAY)[0]?.transport?.endpoint).toBe(`${SEASUN_DIRECT_GATEWAY}/responses`)
   }
-  expect(parseSeasunModels([{ ...entry, public_model: 'gpt-unknown' }], SEASUN_DIRECT_GATEWAY)[0]?.transport?.apiFormat).toBe('anthropic')
+  for (const model of ['gpt-7-future', 'codex-next']) {
+    expect(parseSeasunModels([{ ...entry, public_model: model }], SEASUN_DIRECT_GATEWAY)[0]?.transport?.apiFormat).toBe('openai_responses')
+  }
+  for (const model of ['deepseek-v4.1-flash-1017', 'glm-5.4', 'gptlike-new', 'my-codex-model']) {
+    expect(parseSeasunModels([{ ...entry, public_model: model }], SEASUN_DIRECT_GATEWAY)[0]?.transport?.apiFormat).toBe('anthropic')
+  }
   expect(parseSeasunModels([entry], SEASUN_GATEWAY)[0]?.transport?.apiFormat).toBe('anthropic')
   expect(parseSeasunModels([{ ...entry, clients: ['claude'] }], SEASUN_DIRECT_GATEWAY)[0]?.transport?.apiFormat).toBe('anthropic')
   expect(parseSeasunModels([{ ...entry, available: false }], SEASUN_DIRECT_GATEWAY)).toHaveLength(0)

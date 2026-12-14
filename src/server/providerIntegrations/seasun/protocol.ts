@@ -11,11 +11,6 @@ export const SEASUN_GATEWAY = 'https://aihub.seasungame.com/airoute'
 export const SEASUN_DIRECT_GATEWAY = 'https://aihub.seasungame.com/aidirect'
 export const SEASUN_MANAGER = 'https://aihub.seasungame.com/aimanager'
 export const SEASUN_LOGIN = 'https://sso.seasungame.com/seasun-login/#/auth/login?channel=tokenHub&redirect=ccswitch%3A%2F%2Fseasun-sso%2Fcallback'
-const DIRECT_RESPONSES_MODELS = new Set([
-  'codex-auto-review', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra',
-  'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.1-terra',
-  'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-reserve',
-])
 
 export function parseSeasunCallback(raw: string) {
   if (/[\u0000-\u001f\u007f]/.test(raw)) throw new Error('invalid_callback')
@@ -53,12 +48,10 @@ export function parseSeasunModels(raw: unknown, baseUrl = SEASUN_GATEWAY): Provi
     if (value.enabled !== true || value.available !== true || !['active', 'available'].includes(value.status)) return []
     const clients = Array.isArray(value.clients) ? value.clients : []
     const capabilities = Array.isArray(value.capabilities) ? value.capabilities : []
-    // This catalog launches Claude Code: prefer its native route when a model
-    // also advertises transports for other clients.
-    // These direct models advertise both clients but some groups cannot use
-    // Messages dispatch; each listed model was verified through Responses.
-    const verifiedDirectResponses = baseUrl === SEASUN_DIRECT_GATEWAY && DIRECT_RESPONSES_MODELS.has(value.public_model) && clients.includes('codex')
-    const apiFormat = verifiedDirectResponses ? 'openai_responses' : clients.includes('claude') ? 'anthropic'
+    // Direct GPT/Codex models advertise Codex but may reject Messages for the
+    // account's group. Keep the native Claude route for other model families.
+    const directCodexFamily = baseUrl === SEASUN_DIRECT_GATEWAY && /^(?:gpt|codex)-/.test(value.public_model) && clients.includes('codex')
+    const apiFormat = directCodexFamily ? 'openai_responses' : clients.includes('claude') ? 'anthropic'
       : capabilities.includes('responses') && clients.includes('codex') ? 'openai_responses'
         : capabilities.includes('chat') && clients.includes('grok') ? 'openai_chat' : undefined
     if (!apiFormat) return []
