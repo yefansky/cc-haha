@@ -49,7 +49,28 @@ public class ReadingCacheTest extends TestCase {
         assertFalse(cache.entries().stream().anyMatch(entry -> entry.matches(WORK, "session")));
         cache.save(HOME, "session", snapshot("At home renamed"));
         assertEquals(50, cache.entries().size());
+        assertEquals("At home renamed", cache.entries().get(49).title);
+        cache.markViewed(HOME, "session");
         assertEquals("At home renamed", cache.entries().get(0).title);
+    }
+
+    public void testDeduplicatesOldIndexAndKeepsBrowseOrderWhenTitlesChange() throws Exception {
+        cache.save(WORK, "session", snapshot("Work title"));
+        cache.save(HOME, "session", snapshot("Home title"));
+        SharedPreferences preferences = fixtureContext.getSharedPreferences("reading-history-v1", Context.MODE_PRIVATE);
+        JSONArray legacy = new JSONArray(preferences.getString("index", "[]"));
+        legacy.put(new JSONObject(legacy.getJSONObject(0).toString()).put("title", "Duplicate"));
+        preferences.edit().putString("index", legacy.toString()).apply();
+
+        assertEquals(2, cache.entries().size());
+        assertTrue(cache.updateTitles(WORK, new JSONObject().put("session", "Work title renamed").put("uncached", "Ignore")));
+        assertEquals("Home title", cache.entries().get(0).title);
+        assertEquals("Work title renamed", cache.entries().get(1).title);
+        cache.markViewed(WORK, "session");
+        cache.markViewed(WORK, "session");
+        assertEquals(2, cache.entries().size());
+        assertEquals("Work title renamed", cache.entries().get(0).title);
+        assertEquals("Home title", cache.entries().get(1).title);
     }
 
     public void testPersistsPositionsArtifactsAndExactReplacementOfRolledBackMessages() throws Exception {

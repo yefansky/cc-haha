@@ -2756,7 +2756,9 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
   )
 
   const readingBridge = mobileReadingBridge()
-  const readingTitle = useTabStore((store) => store.tabs.find((tab) => tab.sessionId === resolvedSessionId && tab.type === 'session')?.title)
+  const readingTabTitle = useTabStore((store) => store.tabs.find((tab) => tab.sessionId === resolvedSessionId && tab.type === 'session')?.title)
+  const readingSessionTitle = useSessionStore((store) => store.sessions.find((session) => session.id === resolvedSessionId)?.title)
+  const readingTitle = readingSessionTitle || readingTabTitle
   const canCacheReading = Boolean(readingBridge && readingTitle && resolvedSessionId === activeTabId)
   const readingState = useRef({ messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus })
   readingState.current = { messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus }

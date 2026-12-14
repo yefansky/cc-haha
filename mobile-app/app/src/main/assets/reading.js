@@ -10,6 +10,8 @@ const artifactPage = document.getElementById('artifact');
 const artifactScroller = document.getElementById('artifact-scroll');
 const artifactBody = document.getElementById('artifact-body');
 const lastArtifact = document.getElementById('last-artifact');
+const legacy = document.getElementById('legacy-messages');
+const showLegacy = document.getElementById('show-legacy');
 let generation;
 let initialPosition;
 let initialVisualPosition;
@@ -133,6 +135,32 @@ function showReading(serialized) {
   root.style.removeProperty('color-scheme');
   root.lang = 'zh-CN';
   document.getElementById('cache-placeholder').hidden = Boolean(view);
+  legacy.replaceChildren();
+  legacy.hidden = true;
+  showLegacy.hidden = !page.content.rows?.length;
+  showLegacy.onclick = () => {
+    legacy.hidden = false;
+    showLegacy.hidden = true;
+    const item = document.createDocumentFragment();
+    for (const row of page.content.rows) {
+      if (!row || typeof row.key !== 'string' || typeof row.text !== 'string') continue;
+      const article = document.createElement('article');
+      article.dataset.key = row.key;
+      appendText(article, row.text);
+      for (const path of row.files || []) article.append(document.createElement('br'), link(path, path));
+      item.append(article);
+    }
+    legacy.append(item);
+    scroller = legacy;
+    rows = Array.from(legacy.children);
+    bottomClipped = Boolean(page.content.clipped);
+    const limit = legacy.scrollHeight - legacy.clientHeight;
+    const anchor = rows.find(row => row.dataset.key === initialPosition?.key);
+    legacy.scrollTop = anchor
+      ? anchor.offsetTop - (rows[0]?.offsetTop || 0) + initialPosition.fraction * anchor.offsetHeight
+      : (initialPosition?.bottom ? limit : (initialPosition?.progress || 0) * limit);
+    initialVisualPosition = previousPosition = currentReadingPosition();
+  };
   lastArtifact.hidden = !artifact;
   document.getElementById('title').textContent = page.title;
   document.getElementById('machine').textContent = page.machine;
@@ -146,6 +174,8 @@ function showReading(serialized) {
     if (view.colorScheme) root.style.colorScheme = view.colorScheme;
     cacheStyles.textContent = view.css;
     shell.append(passiveView(view.html));
+    const heading = shell.querySelector('[data-reading-session-title]');
+    if (heading) heading.textContent = page.title;
     scroller = shell.querySelector('[data-reading-scroll]');
     rows = Array.from(scroller?.querySelectorAll('[data-key]') ?? []);
     bottomClipped = Boolean(view.bottomClipped);
@@ -354,11 +384,11 @@ shell.addEventListener('click', event => {
   followCachedLink(link.dataset.readingTarget || '');
 });
 shell.addEventListener('submit', event => event.preventDefault());
-shell.addEventListener('pointerdown', event => { if (scroller?.contains(event.target)) touching = true; });
+chat.addEventListener('pointerdown', event => { if (scroller?.contains(event.target)) touching = true; });
 for (const event of ['pointerup', 'pointercancel']) {
   window.addEventListener(event, () => { touching = false; });
 }
-shell.addEventListener('scroll', event => {
+chat.addEventListener('scroll', event => {
   if (event.target !== scroller) return;
   lastMotion = performance.now();
   clearTimeout(scrollTimer);

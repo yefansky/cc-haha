@@ -8,14 +8,18 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.ArrayAdapter;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -42,6 +46,10 @@ final class CachedReading {
     private boolean readerReady, locked;
     private int readingGeneration;
     private String liveAttempt;
+    private String viewedDevice = "", viewedSession = "";
+    private ArrayAdapter<String> historyLabels;
+    private List<ReadingCache.Entry> historyRows = Collections.emptyList();
+    private int historyRequest;
     private final Runnable retry = () -> {
         setStatus("暂未同步 · 仍可查看缓存 · 点此重试");
         connect();
@@ -85,16 +93,60 @@ final class CachedReading {
                 .setPositiveButton("知道了", null).show();
             return;
         }
-        String[] labels = items.stream().map(item -> item.title + "\n" + cache.machine(item.device)).toArray(String[]::new);
-        new AlertDialog.Builder(activity).setTitle("历史记录").setItems(labels, (dialog, index) -> {
-            if (!open(items.get(index))) toast("这条缓存暂时无法读取，请从原工作机进入。");
-        }).setNegativeButton("关闭", null).show();
+        historyLabels = new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1);
+        showHistoryRows(items);
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("历史记录").setAdapter(historyLabels, (view, index) -> {
+            if (!open(historyRows.get(index))) toast("这条缓存暂时无法读取，请从原工作机进入。");
+        }).setNegativeButton("关闭", null).create();
+        dialog.setOnDismissListener(view -> {
+            historyLabels = null;
+            historyRows = Collections.emptyList();
+            historyRequest++;
+        });
+        dialog.show();
+        refreshHistoryTitles();
+    }
+
+    private void showHistoryRows(List<ReadingCache.Entry> items) {
+        if (historyLabels == null) return;
+        historyRows = items;
+        historyLabels.setNotifyOnChange(false);
+        historyLabels.clear();
+        for (ReadingCache.Entry item : items) historyLabels.add(item.title + "\n" + cache.machine(item.device));
+        historyLabels.notifyDataSetChanged();
+    }
+
+    private void refreshHistoryTitles() {
+        if (historyLabels == null || locked || live.getUrl() == null || !MainActivity.trusted(Uri.parse(live.getUrl()))) return;
+        Map<String, List<String>> devices = new LinkedHashMap<>();
+        for (ReadingCache.Entry entry : historyRows) {
+            devices.computeIfAbsent(entry.device, key -> new ArrayList<>()).add(entry.session);
+        }
+        int request = ++historyRequest;
+        for (Map.Entry<String, List<String>> device : devices.entrySet()) {
+            String url = "/device/" + device.getKey() + "/api/sessions/reading-titles?ids=" + Uri.encode(String.join(",", device.getValue()));
+            live.evaluateJavascript("fetch(" + JSONObject.quote(url) + ",{cache:'no-store',redirect:'error'})"
+                + ".then(r=>r.ok?r.json():null).then(data=>{if(data?.titles)window.ccHahaReadingVisual?.postMessage(JSON.stringify({"
+                + "type:'history-title-results',request:" + request + ",device:" + JSONObject.quote(device.getKey())
+                + ",titles:data.titles}));}).catch(()=>{})", null);
+        }
+    }
+
+    private void applyHistoryTitles(String device, JSONObject titles) {
+        if (cache.updateTitles(device, titles) && historyLabels != null) showHistoryRows(cache.entries());
+    }
+
+    private void markViewed(String device, String session) {
+        if (viewedDevice.equals(device) && viewedSession.equals(session)) return;
+        viewedDevice = device;
+        viewedSession = session;
+        cache.markViewed(device, session);
     }
 
     private boolean open(ReadingCache.Entry entry) {
         JSONObject snapshot = cache.read(entry);
         if (snapshot == null || (snapshot.optJSONObject("view") == null && snapshot.optJSONArray("rows") == null)) return false;
-        cache.touch(entry);
+        markViewed(entry.device, entry.session);
         pending = entry;
         liveAttempt = null;
         readingGeneration++;
@@ -308,6 +360,11 @@ final class CachedReading {
         } else if (("/gateway/devices".equals(page.getPath()) || !device(page).isEmpty()) && locked) {
             setLocked(false);
         }
+        if (device(page).isEmpty()) {
+            viewedDevice = "";
+            viewedSession = "";
+        }
+        refreshHistoryTitles();
     }
 
     // Called for the existing account actions before their forms leave the page.
@@ -319,6 +376,7 @@ final class CachedReading {
 
     private void setLocked(boolean value) {
         locked = value;
+        if (value) historyRequest++;
         cache.setLoginRequired(value);
     }
 
@@ -364,6 +422,13 @@ final class CachedReading {
 
     private void receiveLive(Uri page, JSONObject event) {
         String type = event.optString("type");
+        if ("history-title-results".equals(type)) {
+            String machine = event.optString("device");
+            if (!locked && historyLabels != null && event.optInt("request", -1) == historyRequest && ReadingCache.validDevice(machine)) {
+                applyHistoryTitles(machine, event.optJSONObject("titles"));
+            }
+            return;
+        }
         if ("machines".equals(type) && "/gateway/devices".equals(page.getPath()) && !locked) {
             JSONArray rows = event.optJSONArray("machines");
             if (rows == null) return;
@@ -374,7 +439,12 @@ final class CachedReading {
             return;
         }
         String device = device(page), session = event.optString("sessionId");
-        if (locked || device.isEmpty() || !ReadingCache.validSession(session)) return;
+        if (locked || device.isEmpty()) return;
+        if ("history-titles".equals(type)) {
+            if (device.equals(event.optString("device"))) applyHistoryTitles(device, event.optJSONObject("titles"));
+            return;
+        }
+        if (!ReadingCache.validSession(session)) return;
         if (pending != null) {
             if (!isPendingPage(page.toString()) || !pending.matches(device, session)) return;
             switch (type) {
@@ -416,7 +486,11 @@ final class CachedReading {
             }
         } else {
             switch (type) {
-                case "snapshot": cache.save(device, session, event); break;
+                case "viewed": markViewed(device, session); break;
+                case "snapshot":
+                    cache.save(device, session, event);
+                    markViewed(device, session);
+                    break;
                 case "position":
                     if (event.optJSONObject("position") != null) cache.savePosition(device, session, event.optJSONObject("position"));
                     break;

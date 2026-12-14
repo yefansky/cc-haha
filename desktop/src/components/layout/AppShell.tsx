@@ -26,7 +26,7 @@ import { openDesktopNotificationTarget } from '../../lib/desktopNotificationNavi
 import { TabBar } from './TabBar'
 import { StartupErrorView } from './StartupErrorView'
 import { useTabStore, SETTINGS_TAB_ID } from '../../stores/tabStore'
-import { mobileReadingBridge, mobileReadingStatus, openRequestedMobileSession, requestedMobileSession } from '../../lib/mobileReading'
+import { mobileReadingBridge, mobileReadingStatus, mobileReadingVisualBridge, openRequestedMobileSession, requestedMobileSession } from '../../lib/mobileReading'
 import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useTranslation } from '../../i18n'
@@ -82,6 +82,22 @@ export function AppShell() {
   const isActiveChatTab = isChatTab(activeTab)
   const isActiveSettingsTab = activeTab?.type === 'settings'
   const mobileSessionTitle = activeSession?.title || activeTab?.title || t('session.untitled')
+  const reportedReadingTitles = useRef(new Map<string, string>())
+  useEffect(() => {
+    if (!ready || !isActiveChatTab) return
+    mobileReadingVisualBridge()?.postMessage(JSON.stringify({ type: 'viewed', sessionId: activeTabId }))
+  }, [ready, isActiveChatTab, activeTabId])
+  useEffect(() => {
+    const bridge = ready && mobileReadingVisualBridge()
+    if (!bridge) return
+    const titles = new Map(sessions.map(session => [session.id, session.title]))
+    if (isActiveChatTab && activeTabId) titles.set(activeTabId, mobileSessionTitle)
+    const changed = [...titles].filter(([id, title]) => title !== reportedReadingTitles.current.get(id))
+    reportedReadingTitles.current = titles
+    if (changed.length) bridge.postMessage(JSON.stringify({
+      type: 'history-titles', device: getGatewayDevicePrefix()?.split('/').pop(), titles: Object.fromEntries(changed),
+    }))
+  }, [ready, sessions, isActiveChatTab, activeTabId, mobileSessionTitle])
   const mobileSessionUpdated = (() => {
     if (!activeSession?.modifiedAt) return ''
     const diff = Date.now() - new Date(activeSession.modifiedAt).getTime()
@@ -399,7 +415,7 @@ export function AppShell() {
             />
             {isActiveChatTab ? (
               <div className="min-w-0 flex-1">
-                <h1 className="truncate text-[15px] font-bold leading-tight text-[var(--color-text-primary)]">
+                <h1 data-reading-session-title className="truncate text-[15px] font-bold leading-tight text-[var(--color-text-primary)]">
                   {mobileSessionTitle}
                 </h1>
                 <div className="mt-0.5 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10px] font-medium text-[var(--color-text-tertiary)]">

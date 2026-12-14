@@ -8,8 +8,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -47,13 +49,15 @@ final class ReadingCache {
 
     List<Entry> entries() {
         List<Entry> items = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
         try {
             JSONArray index = new JSONArray(prefs.getString("index", "[]"));
-            for (int i = 0; i < Math.min(index.length(), LIMIT); i++) {
+            for (int i = 0; i < index.length() && items.size() < LIMIT; i++) {
                 JSONObject row = index.optJSONObject(i);
                 if (row == null) continue;
                 String device = row.optString("device"), session = row.optString("session");
-                if (validDevice(device) && validSession(session) && file(device, session).getBaseFile().isFile()) {
+                if (validDevice(device) && validSession(session) && seen.add(artifactKey(device, session))
+                    && file(device, session).getBaseFile().isFile()) {
                     items.add(new Entry(device, session, row.optString("title", "会话"),
                         position(row.optJSONObject("position"))));
                 }
@@ -102,7 +106,19 @@ final class ReadingCache {
             }
             String title = snapshot.optString("title", "会话");
             if (title.length() > 300) title = title.substring(0, 300);
-            touch(new Entry(device, session, title, position(snapshot.optJSONObject("position"))));
+            Entry savedEntry = new Entry(device, session, title, position(snapshot.optJSONObject("position")));
+            List<Entry> items = entries();
+            for (int i = 0; i < items.size(); i++) {
+                Entry existing = items.get(i);
+                if (existing.matches(device, session)) {
+                    // Rendered snapshots carry a display title; independent title updates can be newer.
+                    items.set(i, view == null ? savedEntry : new Entry(device, session, existing.title, savedEntry.position));
+                    writeIndex(items);
+                    return;
+                }
+            }
+            items.add(0, savedEntry);
+            writeHistory(items);
         } catch (JSONException ignored) { /* Preserve the last valid snapshot. */ }
     }
 
@@ -220,10 +236,36 @@ final class ReadingCache {
                 (float) Math.min(1, Math.max(0, progress))).apply();
         }
     }
-    void touch(Entry entry) {
+    void markViewed(String device, String session) {
         List<Entry> items = entries();
-        items.removeIf(item -> item.matches(entry.device, entry.session));
-        items.add(0, entry);
+        for (int i = 1; i < items.size(); i++) {
+            if (items.get(i).matches(device, session)) {
+                items.add(0, items.remove(i));
+                writeIndex(items);
+                return;
+            }
+        }
+    }
+
+    boolean updateTitles(String device, JSONObject titles) {
+        if (titles == null) return false;
+        List<Entry> items = entries();
+        boolean changed = false;
+        for (int i = 0; i < items.size(); i++) {
+            Entry entry = items.get(i);
+            if (!entry.device.equals(device)) continue;
+            String title = titles.optString(entry.session, "");
+            if (title.isEmpty()) continue;
+            if (title.length() > 300) title = title.substring(0, 300);
+            if (title.equals(entry.title)) continue;
+            items.set(i, new Entry(entry.device, entry.session, title, entry.position));
+            changed = true;
+        }
+        if (changed) writeIndex(items);
+        return changed;
+    }
+
+    private void writeHistory(List<Entry> items) {
         while (items.size() > LIMIT) {
             Entry evicted = items.remove(items.size() - 1);
             file(evicted.device, evicted.session).delete();

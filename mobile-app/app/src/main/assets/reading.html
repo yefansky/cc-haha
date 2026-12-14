@@ -19,6 +19,9 @@
   #artifact-body img { max-width: 100%; }
   #artifact-body pre { white-space: pre-wrap; }
   #root [data-chat-render-item-key] { content-visibility: visible !important; }
+  #cache-chat:has(#cache-placeholder:not([hidden])) { display: flex; flex-direction: column; }
+  #legacy-messages { min-height: 0; overflow-y: auto; padding: 0 12px; }
+  #legacy-messages article { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 1rem; }
   html:not([data-reading-view]) body { margin: 0; font: 14.5px/1.55 system-ui, sans-serif; background: #fff8ec; color: #30271e; }
 </style>
 <section id="cache-chat" aria-label="只读会话">
@@ -26,8 +29,10 @@
     <h1 id="title"></h1>
     <p id="machine"></p>
     <p>当前是旧版缓存。同步后会保存会话的原样画面。</p>
+    <button id="show-legacy" type="button">查看旧缓存正文</button>
     <button id="last-artifact" type="button" hidden>查看上次产物</button>
   </div>
+  <section id="legacy-messages" aria-label="旧缓存正文" hidden></section>
   <div id="root"></div>
 </section>
 <section id="artifact" hidden>
