@@ -51,6 +51,7 @@ pub(crate) fn parse_command(item: BatchCommand) -> Result<Commands, AppError> {
         "triple-click" => decode(command, item.args).map(Commands::TripleClick),
         "right-click" => decode(command, item.args).map(Commands::RightClick),
         "type" => decode(command, item.args).map(Commands::Type),
+        "text-input" => decode(command, item.args).map(Commands::TextInput),
         "set-value" => decode(command, item.args).map(Commands::SetValue),
         "clear" => decode(command, item.args).map(Commands::Clear),
         "focus" => decode(command, item.args).map(Commands::Focus),

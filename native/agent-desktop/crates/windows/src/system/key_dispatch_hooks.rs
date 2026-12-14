@@ -1,21 +1,5 @@
 use std::cell::{Cell, RefCell};
 
-pub(super) mod force_higher_integrity {
-    use super::Cell;
-
-    thread_local! {
-        static ACTIVE: Cell<bool> = const { Cell::new(false) };
-    }
-
-    pub(crate) fn is_active() -> bool {
-        ACTIVE.with(Cell::get)
-    }
-
-    pub(crate) fn with<R>(run: impl FnOnce() -> R) -> R {
-        crate::system::fixture::test_support::with_flag(&ACTIVE, true, run)
-    }
-}
-
 pub(super) mod force_focus_lost {
     use super::Cell;
 

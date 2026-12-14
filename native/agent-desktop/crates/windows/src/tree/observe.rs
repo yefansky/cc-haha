@@ -166,26 +166,6 @@ fn still_thin_after_settle() -> AdapterError {
 /// Rechecks stored ownership and generation evidence after the UIA read.
 fn re_verify_root(root: ObservationRoot<'_>) -> Result<(), AdapterError> {
     match root {
-        ObservationRoot::Window(win) => {
-            crate::host_policy::window(win, crate::host_policy::Tier::Read)?
-        }
-        ObservationRoot::Element { entry, .. } => crate::host_policy::process(
-            entry.process.pid,
-            entry.process.process_instance.as_deref(),
-            crate::host_policy::Tier::Read,
-        )?,
-    }
-    match root {
-        ObservationRoot::Window(win) => {
-            crate::host_policy::window(win, crate::host_policy::Tier::Read)?
-        }
-        ObservationRoot::Element { entry, .. } => crate::host_policy::process(
-            entry.process.pid,
-            entry.process.process_instance.as_deref(),
-            crate::host_policy::Tier::Read,
-        )?,
-    }
-    match root {
         ObservationRoot::Window(window) => {
             let handle = hwnd_of(&window.id)?;
             let evidence =

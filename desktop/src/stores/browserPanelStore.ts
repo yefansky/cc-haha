@@ -107,6 +107,7 @@ export const useBrowserPanelStore = create<BrowserPanelState>((set) => ({
   }),
   setLoading: (sessionId, loading) => set((st) => {
     const cur = st.bySession[sessionId]; if (!cur) return st
+    if (cur.loading === loading) return st
     return { bySession: { ...st.bySession, [sessionId]: { ...cur, loading } } }
   }),
   setPicker: (sessionId, active) => set((st) => {

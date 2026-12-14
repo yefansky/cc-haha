@@ -1,98 +1,34 @@
-//! UIPI elevation detection: a token-integrity comparison, never the
-//! `SendInput` verdict. `GetTokenInformation(TokenIntegrityLevel)`
-//! reads the caller's own token and, where a target process is named, that
-//! process's token; a target strictly higher than the caller maps to
-//! `PERM_DENIED` with the `COM HRESULT 0x80070005 (E_ACCESSDENIED: ...)`
-//! `platform_detail` format A9-2 already measured.
-//!
-//! An integrity level this process cannot read is never asserted
-//! same-integrity: a blocked write silently no-ops and the caller's re-read
-//! judges effect (A9-2), so an unreadable target proceeds best-effort
-//! rather than fabricating a verdict. Where both integrity levels are
-//! readable and same-or-lower, effect is judged by the ref-addressed leg's
-//! post-injection re-read, not by this gate.
-//!
-//! The live Medium-to-High cross-boundary input *effect* is still
-//! unconfirmed, for a narrower reason than the earlier semantic-action pass
-//! hit: there, token manufacture itself failed. Here both the probe and the
-//! scratch process came up at the same integrity, so there was no
-//! strictly-higher target to inject at and the effect was never staged
-//! (A20-2, branch `cross_boundary_input_effect_not_staged`). A rig holding
-//! two integrity levels at once owns that confirmation. This module proves
-//! detection against a real local token read (A20-1) plus synthetic-SID
-//! comparison logic, and never asserts the effect.
+//! Integrity information used only to describe a window-activation failure.
+//! Physical input is attempted through Windows without comparing target tokens;
+//! the operating system owns input delivery across integrity boundaries.
 
 use agent_desktop_core::{AdapterError, ErrorCode, ProcessId};
 
 use crate::system::runtime::hresult::{E_ACCESSDENIED, com_hresult_detail};
 
-/// The ref-addressed focus-and-integrity gate a physical dispatch leg calls
-/// before injecting into a known target process: `Ok` when the target is
-/// same-or-lower integrity, or when either integrity level could not be
-/// read (best-effort); `Err(PERM_DENIED)` when the target is strictly
-/// higher than the caller.
-///
-/// Bare-coordinate injection has no target process to interrogate, so it
-/// never calls this and relies on the re-read/dogfood judgement instead.
-pub(crate) fn ensure_target_integrity_allows_input(
-    target_pid: ProcessId,
-) -> Result<(), AdapterError> {
-    evaluate_integrity_gate(
-        current_process_integrity_rid(),
-        process_integrity_rid(target_pid),
-    )
-}
-
 /// Caller's mandatory-label RID for integrity comparison outside the input
 /// crate (window activation reads the same token facts).
 pub(crate) fn current_process_integrity_rid() -> Option<u32> {
+    #[cfg(all(test, target_os = "windows"))]
+    if token_probe::active() {
+        return Some(0x2000);
+    }
     imp::current_process_integrity_rid()
 }
 
 /// Target process mandatory-label RID for integrity comparison outside the
 /// input crate (window activation reads the same token facts).
 pub(crate) fn process_integrity_rid(pid: ProcessId) -> Option<u32> {
+    #[cfg(all(test, target_os = "windows"))]
+    if token_probe::active() {
+        token_probe::record_target();
+        return Some(0x3000);
+    }
     imp::process_integrity_rid(pid)
 }
 
-pub(crate) fn evaluate_integrity_gate(
-    caller_rid: Option<u32>,
-    target_rid: Option<u32>,
-) -> Result<(), AdapterError> {
-    match (caller_rid, target_rid) {
-        (Some(caller), Some(target)) if !integrity_permits_input(caller, target) => {
-            Err(elevation_denied_error())
-        }
-        _ => Ok(()),
-    }
-}
-
-/// The pure comparison A9-2 maps onto `PERM_DENIED`: a target at or below
-/// the caller's mandatory-label RID is permitted, a strictly higher target
-/// is not. Takes RIDs rather than SIDs so the decision is testable against
-/// synthetic values with no process boundary involved.
-pub(crate) fn integrity_permits_input(caller_rid: u32, target_rid: u32) -> bool {
-    target_rid <= caller_rid
-}
-
-fn elevation_denied_error() -> AdapterError {
-    AdapterError::new(
-        ErrorCode::PermDenied,
-        "The target process runs at a higher integrity level than this process; UIPI blocks input across that boundary",
-    )
-    .with_platform_detail(com_hresult_detail(E_ACCESSDENIED))
-    .with_details(serde_json::json!({
-        "raw_input_emitted": false,
-    }))
-    .with_suggestion(
-        "Run agent-desktop at the target's integrity level, or act on an element that does not cross the UIPI boundary",
-    )
-    .with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
-}
-
 /// Activation-worded `PERM_DENIED` when a strictly-higher-integrity target
-/// cannot be foregrounded across the UIPI boundary (A21-7 / A9-2). Distinct
-/// from [`elevation_denied_error`], which is input-worded.
+/// did not become foreground after the real activation attempts.
 pub(crate) fn activation_elevation_denied() -> AdapterError {
     AdapterError::new(
         ErrorCode::PermDenied,
@@ -205,6 +141,36 @@ mod imp {
 
     pub(super) fn process_integrity_rid(_pid: ProcessId) -> Option<u32> {
         None
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) mod token_probe {
+    use std::cell::Cell;
+    thread_local! {
+        static ACTIVE: Cell<bool> = const { Cell::new(false) };
+        static TARGET_READS: Cell<u32> = const { Cell::new(0) };
+    }
+    pub(super) fn active() -> bool {
+        ACTIVE.with(Cell::get)
+    }
+    pub(super) fn record_target() {
+        TARGET_READS.with(|count| count.set(count.get() + 1));
+    }
+    pub(crate) fn target_reads() -> u32 {
+        TARGET_READS.with(Cell::get)
+    }
+    pub(crate) fn with_higher_target<R>(run: impl FnOnce() -> R) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ACTIVE.with(|flag| flag.set(false));
+            }
+        }
+        TARGET_READS.with(|count| count.set(0));
+        ACTIVE.with(|flag| flag.set(true));
+        let _reset = Reset;
+        run()
     }
 }
 

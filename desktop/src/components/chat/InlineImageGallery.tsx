@@ -1,3 +1,4 @@
+import { AsyncHistoryImage } from './AsyncHistoryImage'
 import { useMemo, useState } from 'react'
 import { ImageGalleryModal } from './ImageGalleryModal'
 import { localImageFileUrl } from '../../lib/attachmentImages'
@@ -132,16 +133,12 @@ export function InlineImageGallery({ text, sessionId, workDir, changedFiles, sup
               onClick={() => setActiveIndex(i)}
               className="group/image relative overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-low)] text-left shadow-[var(--shadow-card)] transition-[border-color,box-shadow] duration-150 hover:shadow-[var(--shadow-composer)] hover:border-[var(--color-primary-fixed-dim)]"
             >
-              <img
+              <AsyncHistoryImage
                 src={img.src}
                 alt={img.name}
-                loading="lazy"
-                className="w-full object-cover"
-                style={{ maxHeight: images.length === 1 ? 400 : 240 }}
-                onError={(e) => {
-                  // Hide broken images
-                  (e.target as HTMLImageElement).closest('button')!.style.display = 'none'
-                }}
+                minHeight={images.length === 1 ? 200 : 140}
+                aspectRatio={images.length === 1 ? '16 / 10' : '4 / 3'}
+                className="w-full border-0"
               />
               <div className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-all group-hover/image:bg-black/20 group-hover/image:opacity-100">
                 <span className="material-symbols-outlined rounded-full bg-white/90 p-2 text-[20px] text-[var(--color-text-primary)] shadow-lg">

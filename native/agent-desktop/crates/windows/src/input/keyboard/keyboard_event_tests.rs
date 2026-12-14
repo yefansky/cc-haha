@@ -198,3 +198,28 @@ fn a_key_the_layout_produces_unshifted_carries_only_the_callers_modifiers() {
 
     assert_eq!(chord_modifiers(&combo, resolved), vec![VK_CONTROL]);
 }
+
+#[test]
+fn accepted_modifier_then_zero_key_down_is_unknown_without_retrying_the_key() {
+    use crate::input::keyboard::keyboard_send::keyboard_send_fake_sink as sink;
+    sink::reset();
+    sink::set_acceptance(&[1, 0]);
+    let combo = agent_desktop_core::KeyCombo {
+        key: "a".into(),
+        modifiers: vec![agent_desktop_core::Modifier::Ctrl],
+    };
+    let error =
+        synthesize_key(&combo, agent_desktop_core::Deadline::after(5000).unwrap()).unwrap_err();
+    assert_eq!(
+        error.disposition,
+        agent_desktop_core::DeliverySemantics::uncertain()
+    );
+    assert_eq!(error.details.unwrap()["input"]["accepted_events"], 2);
+    let events = sink::recorded();
+    assert_eq!(
+        events.len(),
+        2,
+        "accepted modifier receives exactly one explicit corrective up"
+    );
+    assert_eq!(events[1], key_input(VK_CONTROL, true));
+}

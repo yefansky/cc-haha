@@ -21,3 +21,9 @@ pub(crate) mod screenshot;
 
 #[cfg(target_os = "windows")]
 pub(crate) mod native_call;
+
+#[cfg(target_os = "windows")]
+pub(crate) mod capture_observation;
+
+#[cfg(target_os = "windows")]
+mod capture_menu;

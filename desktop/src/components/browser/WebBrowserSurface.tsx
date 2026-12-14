@@ -1,22 +1,117 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from '../../i18n'
 import { useBrowserPanelStore } from '../../stores/browserPanelStore'
 import { BrowserAddressBar } from './BrowserAddressBar'
 import { resolveBrowserNavigationUrl } from './BrowserSurface'
 import { FileDownloadLink } from '../workspace/FileDownloadLink'
 import { previewFileDownloadUrl } from '../../lib/fileDownload'
+import { openInAndroidSystemBrowser } from '../../lib/mobileAppShell'
+import { getBaseUrl } from '../../api/client'
 
-/** The H5 client has no native preview window. Keep generated HTML in an
- * opaque-origin sandbox so it cannot read the parent application's session. */
+const PREVIEW_PATH_MARKERS = ['/local-file/', '/preview-fs/'] as const
+
+/** Insert a <base href> so relative assets resolve against the original URL. */
+export function injectHtmlBaseHref(html: string, baseHref: string): string {
+  const tag = `<base href="${baseHref.replace(/"/g, '&quot;')}">`
+  const headOpen = html.match(/<head[^>]*>/i)
+  if (headOpen && headOpen.index != null) {
+    const insertAt = headOpen.index + headOpen[0].length
+    return `${html.slice(0, insertAt)}${tag}${html.slice(insertAt)}`
+  }
+  const htmlOpen = html.match(/<html[^>]*>/i)
+  if (htmlOpen && htmlOpen.index != null) {
+    const insertAt = htmlOpen.index + htmlOpen[0].length
+    return `${html.slice(0, insertAt)}<head>${tag}</head>${html.slice(insertAt)}`
+  }
+  return `<head>${tag}</head>${html}`
+}
+
+function previewDirectoryHref(url: string): string {
+  const cleaned = url.replace(/[?#].*$/, '')
+  const slash = cleaned.lastIndexOf('/')
+  return slash >= 0 ? cleaned.slice(0, slash + 1) : cleaned
+}
+
+export function isSameOriginPreviewUrl(url: string, serverBaseUrl = getBaseUrl()): boolean {
+  try {
+    const parsed = new URL(url)
+    const base = new URL(serverBaseUrl)
+    if (parsed.origin !== base.origin) return false
+    return PREVIEW_PATH_MARKERS.some((marker) => parsed.pathname.includes(marker))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The H5 client has no native preview window. Keep generated HTML in an
+ * opaque-origin sandbox so it cannot read the parent application's session.
+ *
+ * Same-origin /local-file and /preview-fs HTML is fetched into srcdoc instead of
+ * navigating the iframe to the URL. Remote gateways historically send
+ * X-Frame-Options: DENY on proxied device responses, which blocks iframe
+ * navigation with net::ERR_BLOCKED_BY_RESPONSE; fetch is not subject to that
+ * framing check. A <base href> keeps relative CSS/JS/img resolving.
+ */
 export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
   const t = useTranslation()
   const session = useBrowserPanelStore((state) => state.bySession[sessionId])
   const [reload, setReload] = useState(0)
+  const [frameSrc, setFrameSrc] = useState('')
+  const [frameSrcDoc, setFrameSrcDoc] = useState<string | undefined>(undefined)
   const store = useBrowserPanelStore.getState()
-  if (!session) return null
-  const url = resolveBrowserNavigationUrl(session.url, sessionId)
+  const url = session ? resolveBrowserNavigationUrl(session.url, sessionId) : ''
   const safeUrl = /^https?:\/\//i.test(url) ? url : ''
   const downloadUrl = previewFileDownloadUrl(safeUrl)
+
+  // Depend on safeUrl/reload/sessionId only — not the whole session object.
+  // setLoading always used to allocate a new session; that re-fired this effect,
+  // cleared srcdoc, and looped on "Page could not be loaded".
+  useEffect(() => {
+    let cancelled = false
+    setFrameSrc('')
+    setFrameSrcDoc(undefined)
+    const current = useBrowserPanelStore.getState().bySession[sessionId]
+    if (!current || !safeUrl) {
+      // Idempotent store.setLoading avoids React #185 on blank Browser mode.
+      if (current?.loading) store.setLoading(sessionId, false)
+      return
+    }
+
+    const prepare = async () => {
+      if (isSameOriginPreviewUrl(safeUrl)) {
+        try {
+          const response = await fetch(safeUrl, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+          })
+          if (!response.ok) throw new Error('HTTP ' + response.status)
+          const contentType = response.headers.get('content-type') || ''
+          if (contentType.includes('text/html')) {
+            const html = await response.text()
+            const withBase = injectHtmlBaseHref(html, previewDirectoryHref(safeUrl))
+            if (cancelled) return
+            setFrameSrcDoc(withBase)
+            setFrameSrc('')
+            store.setLoading(sessionId, false)
+            return
+          }
+        } catch {
+          // Fall back to direct iframe navigation (works once gateway XFO is SAMEORIGIN).
+        }
+      }
+      if (cancelled) return
+      setFrameSrcDoc(undefined)
+      setFrameSrc(safeUrl)
+    }
+
+    void prepare()
+    return () => {
+      cancelled = true
+    }
+  }, [safeUrl, reload, sessionId])
+
+  if (!session) return null
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
@@ -26,10 +121,16 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
         onNavigate={(value) => store.navigate(sessionId, resolveBrowserNavigationUrl(value, sessionId))}
         onBack={() => store.goBack(sessionId)} onForward={() => store.goForward(sessionId)}
         onReload={() => { store.setLoading(sessionId, true); setReload((value) => value + 1) }}
-        onOpenExternal={() => { if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer') }} />
-      {safeUrl ? (
-        <iframe key={`${safeUrl}:${reload}`} title={t('workbench.modeBrowser')}
-          src={safeUrl} sandbox="allow-scripts" referrerPolicy="no-referrer"
+        onOpenExternal={() => { if (!safeUrl) return; if (!openInAndroidSystemBrowser(safeUrl)) window.open(safeUrl, '_blank', 'noopener,noreferrer') }} />
+      {frameSrcDoc != null ? (
+        <iframe key={`doc:${safeUrl}:${reload}`} title={t('workbench.modeBrowser')}
+          srcDoc={frameSrcDoc} sandbox="allow-scripts" referrerPolicy="no-referrer"
+          className="min-h-0 w-full flex-1 border-0 bg-white"
+          onLoad={() => store.setLoading(sessionId, false)}
+          onError={() => store.setLoading(sessionId, false)} />
+      ) : frameSrc ? (
+        <iframe key={`${frameSrc}:${reload}`} title={t('workbench.modeBrowser')}
+          src={frameSrc} sandbox="allow-scripts" referrerPolicy="no-referrer"
           className="min-h-0 w-full flex-1 border-0 bg-white"
           onLoad={() => store.setLoading(sessionId, false)}
           onError={() => store.setLoading(sessionId, false)} />

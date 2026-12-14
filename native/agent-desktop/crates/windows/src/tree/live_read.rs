@@ -159,8 +159,6 @@ mod imp {
     /// which is what lets the post-read call catch a process that died
     /// during the read.
     pub(crate) fn corroborate_verified_process(element: &UIAElement) -> Result<(), AdapterError> {
-        crate::host_policy::element(element, crate::host_policy::Tier::Read)?;
-        crate::host_policy::element(element, crate::host_policy::Tier::Read)?;
         if let Some((pid, token)) = element.verified_process() {
             if !crate::system::process_identity::matches_instance(ProcessId::new(pid), token)? {
                 return Err(stale_reader_error());

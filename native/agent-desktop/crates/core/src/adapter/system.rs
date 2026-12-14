@@ -8,6 +8,15 @@ use crate::{
 };
 
 pub trait SystemOps: Send + Sync {
+    /// Cache one read of topology for this command/batch. Only physical routes
+    /// apply its verdict; semantic background operations keep their own policy.
+    fn prepare_observation(
+        &self,
+        _observation: &crate::context::observation::ObservationBinding,
+        _deadline: Deadline,
+    ) {
+    }
+
     fn update_cursor_overlay(&self, _control: &CursorOverlayControl) -> Result<(), AdapterError> {
         Err(AdapterError::not_supported("update_cursor_overlay"))
     }
@@ -215,6 +224,20 @@ pub trait SystemOps: Send + Sync {
         _deadline: Deadline,
     ) -> Result<ImageBuffer, AdapterError> {
         Err(AdapterError::not_supported("screenshot"))
+    }
+
+    /// Geometry must come from the same capture, never a later inventory read.
+    /// Platforms without this capability keep their existing image-only result.
+    fn screenshot_with_capture(
+        &self,
+        target: ScreenshotTarget,
+        target_window: Option<&WindowInfo>,
+        deadline: Deadline,
+    ) -> Result<(ImageBuffer, Option<crate::CaptureMetadata>), AdapterError> {
+        if target_window.is_some() {
+            return Err(AdapterError::not_supported("screenshot target-window-id").unsent());
+        }
+        self.screenshot(target, deadline).map(|image| (image, None))
     }
 
     fn screenshot_window_frame(

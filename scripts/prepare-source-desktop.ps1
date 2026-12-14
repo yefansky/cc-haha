@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [string]$RepoRoot,
   [string]$BunExe,
@@ -24,7 +24,7 @@ if ([string]::IsNullOrWhiteSpace($NodeExe)) {
 
 # Keep downloads, extraction and native build caches beside this source checkout.
 # Only this process and its children inherit these paths; user settings stay intact.
-$cacheRoot = Join-Path $RepoRoot '.runtime\source-desktop'
+$cacheRoot = if ($env:CC_HAHA_SOURCE_CACHE) { $env:CC_HAHA_SOURCE_CACHE } else { Join-Path $RepoRoot '.runtime\source-desktop' }
 $env:TEMP = Join-Path $cacheRoot 'tmp'
 $env:TMP = $env:TEMP
 $env:BUN_INSTALL_CACHE_DIR = Join-Path $cacheRoot 'bun-cache'

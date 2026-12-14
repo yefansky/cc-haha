@@ -115,3 +115,13 @@ fn type_text_stops_synthesizing_when_focus_is_lost_between_chunks() {
         "synthesis must stop part-way, not run to completion; posted {posted}"
     );
 }
+
+#[test]
+fn physical_keyboard_sender_is_reached_without_querying_higher_target_token() {
+    key_sink::reset();
+    crate::input::elevation::token_probe::with_higher_target(|| {
+        press_key_from_gate(&combo(), true, deadline(5_000)).expect("send the requested input");
+        assert_eq!(crate::input::elevation::token_probe::target_reads(), 0);
+        assert!(!key_sink::recorded().is_empty());
+    });
+}

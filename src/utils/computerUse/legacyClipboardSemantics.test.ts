@@ -117,10 +117,14 @@ test.skipIf(process.platform !== 'win32')('real TS executor and bridge restore a
   await mkdir(path.join(directory, 'config'), { recursive: true })
   await writeFile(entry, String.raw`
 import {mock} from 'bun:test';import {mkdir,writeFile} from 'node:fs/promises';import {createHash} from 'node:crypto';import {join} from 'node:path';
-const root=process.argv[2],scratch=process.argv[3],calls=[];let controller,mode='normal',pending=false,closed=false;
+const root=process.argv[2],scratch=process.argv[3],calls=[];let controller,mode='normal',pending=false,closed=false,bootstrapCalls=0;
 const check=(value,label)=>{if(!value)throw Error(label)};
 const childProcess=await import('node:child_process');const forbidden=()=>{throw Error('unexpected real OS subprocess')};
 mock.module('node:child_process',()=>({...childProcess,spawn:forbidden,spawnSync:forbidden,exec:forbidden,execSync:forbidden,execFile:forbidden,execFileSync:forbidden}));
+mock.module(root+'/src/utils/execFileNoThrow.ts',()=>({execFileNoThrow:async(binary,args)=>{
+ check(binary==='icacls'&&args[0]===join(config,'.runtime/venv/Scripts/python.exe')&&JSON.stringify(args.slice(1))===JSON.stringify(['/setintegritylevel','Medium']),'only the single runtime executable bootstrap command is allowed');
+ bootstrapCalls++;return {code:0,stdout:'',stderr:''};
+},execFileNoThrowWithCwd:forbidden,execSyncWithDefaults_DEPRECATED:forbidden}));
 mock.module(root+'/src/utils/computerUse/legacyHelperProcess.ts',()=>({LegacyHelperProcessError:class extends Error{},launchLegacyHelper(options){
  options.checkActive?.();const command=options.args[1];calls.push({command,cleanupSignalAbsent:options.signal===undefined});
  if(command==='temporary_clipboard_begin')pending=true;if(command==='temporary_clipboard_restore')pending=false;
@@ -143,6 +147,7 @@ for(mode of ['normal','cancel']){
  check(actual.at(-1).cleanupSignalAbsent,'restore must ignore aborted operation signal');check(failed===(mode==='cancel'),'cancel propagation');
  await cleanupLegacyComputerUseAfterTurn(controller.signal);check(!isLegacyComputerUseIsolated(),'cleanup is confirmed');results.push({mode,passed:true});
 }
+check(bootstrapCalls===1,'runtime normalization must run once across clipboard operations');
 console.log(JSON.stringify({results}));
 `)
   const env = { ...process.env, CLAUDE_CONFIG_DIR: path.join(directory, 'config'), NODE_ENV: 'test', PYTHONDONTWRITEBYTECODE: '1' }

@@ -124,10 +124,10 @@ fn owning_processes(_deadline: Deadline) -> Result<Vec<EnumeratedWindow>, Adapte
 ///
 /// Every listed app owns at least one agent-facing window (the A16-1 filter)
 /// and corroborates its identity against the process snapshot: a pid present
-/// in the window inventory but absent from the process snapshot fails the
-/// inventory rather than emitting a half-identified app. The process
-/// generation the inventory captured is re-read at assembly time and compared,
-/// so a mid-listing generation change also fails the inventory. `bundle_id`
+/// in the window inventory but absent from the process snapshot is omitted
+/// rather than emitted with an invented identity. The process generation is
+/// re-read at assembly time; stale owners are omitted independently so an
+/// unrelated process race cannot erase the verified application inventory. `bundle_id`
 /// has no Windows analogue and is recorded, not faked.
 ///
 /// Every listed app is `foreground`: the filter keeps only visible, uncloaked,
@@ -140,34 +140,37 @@ pub(crate) fn list_apps_live(deadline: Deadline) -> Result<Vec<AppInfo>, Adapter
     deadline.ensure_remaining()?;
     let owners = owning_processes(deadline)?;
     let snapshot = process_snapshot()?;
+    assemble_apps(deadline, &snapshot, owners.into_iter().filter_map(|window| process_token_of(window.handle)),
+        |pid| process_identity::token_for_pid(pid).ok().flatten())
+}
+
+fn assemble_apps(
+    deadline: Deadline,
+    snapshot: &[ProcessRow],
+    owners: impl IntoIterator<Item = (ProcessId, Option<String>)>,
+    fresh_token: impl Fn(ProcessId) -> Option<String>,
+) -> Result<Vec<AppInfo>, AdapterError> {
     let snapshot_by_pid: std::collections::HashMap<u32, &ProcessRow> = snapshot
-        .iter()
-        .map(|row| (u32::from(row.pid), row))
-        .collect();
+        .iter().map(|row| (u32::from(row.pid), row)).collect();
 
     let mut seen = std::collections::HashSet::new();
     let mut apps = Vec::new();
-    for (index, window) in owners.into_iter().enumerate() {
-        if index > 0 {
-            deadline.ensure_remaining()?;
-        }
-        let Some((pid, token)) = process_token_of(window.handle) else {
-            continue;
-        };
+    for (pid, token) in owners {
+        deadline.ensure_remaining()?;
         if !seen.insert(pid) {
             continue;
         }
         let Some(row) = snapshot_by_pid.get(&u32::from(pid)) else {
-            return Err(AdapterError::internal(
-                "a window-owning process is absent from the process snapshot",
-            ));
+            // Windows and process snapshots are taken at different instants.
+            // Omit only this uncorroborated owner; never invent its identity.
+            continue;
         };
         if let Some(window_token) = token.as_deref() {
-            let fresh = process_identity::token_for_pid(pid).ok().flatten();
+            let fresh = fresh_token(pid);
             if fresh.as_deref() != Some(window_token) {
-                return Err(AdapterError::internal(
-                    "window and process identities disagree for an app",
-                ));
+                // A recycled or exited process invalidates this item, not the
+                // independent, verified applications elsewhere in the inventory.
+                continue;
             }
         }
         apps.push(AppInfo {
@@ -219,6 +222,31 @@ pub(super) mod enumeration_calls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_keeps_verified_apps_when_an_unrelated_process_is_missing_or_recycled() {
+        let rows = vec![ProcessRow { pid: ProcessId::from(2), name: "second.exe".into() },
+            ProcessRow { pid: ProcessId::from(3), name: "valid.exe".into() }];
+        for stale in [1, 2] {
+            let owners = vec![(ProcessId::from(stale), Some("old".into())),
+                (ProcessId::from(3), Some("live".into()))];
+            let apps = assemble_apps(Deadline::standard().unwrap(), &rows, owners,
+                |pid| Some(if u32::from(pid) == 3 { "live" } else { "recycled" }.into()))
+                .expect("an unrelated stale observation must not erase verified apps");
+            assert_eq!(apps.len(), 1);
+            assert_eq!(apps[0].name, "valid.exe");
+            assert_eq!(apps[0].process_instance.as_deref(), Some("live"));
+        }
+    }
+
+    #[test]
+    fn inventory_remains_bounded_and_deduplicates_live_owners() {
+        let rows = vec![ProcessRow { pid: ProcessId::from(3), name: "valid.exe".into() }];
+        let owners = vec![(ProcessId::from(3), Some("live".into())); 2];
+        let apps = assemble_apps(Deadline::standard().unwrap(), &rows, owners.clone(), |_| Some("live".into())).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert!(assemble_apps(Deadline::after(0).unwrap(), &rows, owners, |_| Some("live".into())).is_err());
+    }
 
     #[test]
     fn an_already_expired_deadline_returns_timeout_without_enumerating() {

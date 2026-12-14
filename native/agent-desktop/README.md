@@ -107,13 +107,13 @@ Every command prints one envelope with `ok` and either `data` or `error`. An err
 
 ## Commands
 
-It ships 60 command names, 56 operational commands. The other four (`key-down`, `key-up`, `mouse-down`, `mouse-up`) refuse to run until a daemon can release a held key or button.
+It ships 61 command names, 57 operational commands on Windows. `text-input` is Windows-only; other platforms retain their existing input implementations. The other four (`key-down`, `key-up`, `mouse-down`, `mouse-up`) refuse to run until a daemon can release a held key or button.
 
 | Group | Commands |
 |---|---|
 | Observe | `snapshot`, `find`, `get`, `is`, `screenshot`, `list-surfaces` |
 | Act on a ref | `click`, `double-click`, `triple-click`, `right-click`, `type`, `set-value`, `clear`, `focus`, `select`, `toggle`, `check`, `uncheck`, `expand`, `collapse`, `scroll`, `scroll-to` |
-| Keyboard and mouse | `press`, `hover`, `drag`, `mouse-move`, `mouse-click`, `mouse-wheel`, `key-down`, `key-up`, `mouse-down`, `mouse-up` |
+| Keyboard and mouse | `press`, `text-input` (Windows), `hover`, `drag`, `mouse-move`, `mouse-click`, `mouse-wheel`, `key-down`, `key-up`, `mouse-down`, `mouse-up` |
 | Apps and windows | `launch`, `close-app`, `list-apps`, `list-windows`, `list-displays`, `focus-window`, `resize-window`, `move-window`, `minimize`, `maximize`, `restore`, `open-system-surface` |
 | Notifications | `list-notifications`, `dismiss-notification`, `dismiss-all-notifications`, `notification-action` |
 | Clipboard | `clipboard-get`, `clipboard-set`, `clipboard-clear` |
@@ -185,3 +185,15 @@ On Windows, replace `agent-desktop-macos` in that list with `agent-desktop-windo
 ## License
 
 Apache-2.0
+
+### Windows capture and focused text input
+
+`agent-desktop screenshot --target-window-id w-N` captures the display with the largest intersection with that window. It reads context without activating the window. An explicit `--screen N` takes precedence; `--target-window-id` cannot be combined with the window-capture selectors `--app` or `--window-id`. Display captures add `data.capture` with physical-pixel bounds, the capture target, optional target-window context, and the display topology read around the same frame. A changed topology or window context refuses the observation. Existing window-only screenshots keep their image result; their backend frame origin has not been established for point targeting.
+
+`agent-desktop --headed text-input "Unicode text" [--window-id w-N]` inserts into current keyboard focus without a control ref or clipboard. An explicit window must already be foreground; the command never activates it. Batch arguments are `{ "text": "Unicode text", "window_id": "w-N" }`. Physical input results include `details.input.requested_events` and `accepted_events`; these count OS input acceptance, including corrective releases, and do not confirm application effects. Zero accepted for the whole operation is not delivered, an incomplete operation after accepted input is uncertain, and a complete accepted operation remains unverified.
+
+Within the same text invocation, ordinary text and emoji retain Unicode packet input, while Tab and line breaks use the existing physical Tab/Return sender. CRLF becomes one Return; independent CR or LF each becomes Return. Text spans around these controls keep the original 32 UTF-16-unit chunks, surrogate boundaries and budgets. A failed control key stops the suffix; accepted input and any one necessary corrective up remain part of the same delivery counts and invocation-owned release ACK. This does not confirm that a particular application processed the text or control as intended.
+
+The host can bind a command or batch with `--observation '{"observation_id":"opaque","capture":<original data.capture>,"snapshot_id":"optional native snapshot id"}'`; at least one source is required. This value belongs to the host rather than model-provided arguments. On Windows, image-based pointer input checks the once-per-batch display topology, target geometry/visibility, and the exact root window under the point. Targeted physical text and keys check live window identity/visibility and exact foreground without requiring unchanged geometry or display layout. Guarded ref and key routes do not activate the target; semantic UIA routes keep their existing background behavior. A stale observation returns `STALE_REF` with `details.kind="observation_stale"` and `retryable=false`; an already accepted input prefix remains uncertain. A fresh observation may carry `capture.surfaces` for a menu whose association and bounds were read stably; unknown menu associations are omitted. These checks do not atomically lock the desktop, identify every same-window content change, or provide app occlusion protection for an observation with no bound app window.
+
+Covered Windows physical invocations with an existing native session can return an optional top-level `input_release` on either success or error: `{ "scope": "invocation_owned", "native_session_id": "existing-session", "status": "confirmed", "owned_remaining": 0, "cleanup_requested_events": 1, "cleanup_accepted_events": 1 }`. Every started guard must explicitly finalize; only accepted down edges are owned, and only accepted matching up edges clear them. Counts cover corrective up events, separately from total input counts. `unconfirmed` or an absent field provides no release confirmation. The ACK applies only to that child invocation's owned keys/buttons/Unicode edges and does not establish application effects or global keyboard state; partial delivery remains uncertain even with a confirmed release. A new `session end` scope cannot confirm a prior killed child, and missing/truncated output cannot be reconstructed from exit status. No physical route, no native session identity, or uncovered legacy Shell input omits the ACK. Cross-invocation holds and host-side isolation recovery remain separate work.

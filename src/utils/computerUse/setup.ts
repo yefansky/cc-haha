@@ -1,3 +1,4 @@
+import { buildUnifiedComputerUseTools } from './unifiedProtocol.js'
 import { buildComputerUseTools } from '../../vendor/computer-use-mcp/index.js'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
@@ -33,6 +34,12 @@ export function setupComputerUseMCP(): {
     getChicagoCoordinateMode(),
   ).map(t => buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, t.name))
 
+  if (isNativeDesktopSupported()) {
+    for (const tool of buildUnifiedComputerUseTools()) {
+      const name = buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, tool.name)
+      if (!allowedTools.includes(name)) allowedTools.push(name)
+    }
+  }
   if (isNativeDesktopSupported()) allowedTools.push(buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, 'desktop'))
 
   // command/args are never spawned — client.ts intercepts by name and

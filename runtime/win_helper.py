@@ -108,7 +108,6 @@ _legacy_cancel_file = os.environ.get("CC_HAHA_LEGACY_CANCEL_FILE")
 _legacy_state = {"version": 1, "owner": _legacy_owner, "keys": [], "buttons": []}
 _legacy_release_confirmed = True
 _legacy_ignore_cancel = False
-_legacy_input_context = None
 
 
 class LegacyCancelled(RuntimeError):
@@ -137,50 +136,42 @@ def window_input_identity(hwnd: int) -> dict[str, Any]:
     return identity
 
 
-def assert_input_target(point: tuple[int, int] | None = None,
-                        drag_source: tuple[int, int] | None = None) -> None:
-    """Recheck the existing gate's request-local identity at each new OS input.
+class LegacyInputUnavailable(RuntimeError):
+    pass
 
-    Keyboard follows the authorized foreground; pointer interaction follows the
-    authorized hit-test, which may be a different window. Releases never call
-    this gate. Win32 cannot make this read and the following write atomic.
-    """
+
+class LegacyInputNotDelivered(LegacyInputUnavailable):
+    """The input API explicitly accepted no events, so no release is pending."""
+
+
+def cursor_position() -> tuple[int, int]:
+    """Use the checked Win32 binding; PyAutoGUI discards GetCursorPos failure."""
     import win32gui
-    context = _legacy_input_context
-    if not isinstance(context, dict) or not context.get("foreground"):
-        raise LegacyTargetChanged("Windows input requires a foreground identity from this tool call's authorization gate")
     try:
-        if point is None:
-            expected = [context["foreground"]]
-            hwnd = win32gui.GetForegroundWindow()
-        else:
-            hit = next((hit for hit in context.get("hits", [])
-                        if hit.get("x") == point[0] and hit.get("y") == point[1]), None)
-            if not hit or not hit.get("identity"):
-                raise LegacyTargetChanged("Windows pointer input requires this tool call's authorized hit-test identity")
-            expected = [hit["identity"]]
-            if drag_source is not None:
-                source = next((hit for hit in context.get("hits", [])
-                               if hit.get("x") == drag_source[0] and hit.get("y") == drag_source[1]), None)
-                if not source or not source.get("identity"):
-                    raise LegacyTargetChanged("Windows drag requires this tool call's authorized source identity")
-                # Dragging the source window can itself cover the destination.
-                # Only these two originally authorized process/window instances qualify.
-                expected.append(source["identity"])
-            hwnd = win32gui.WindowFromPoint(point)
-        if window_input_identity(hwnd) not in expected:
-            raise LegacyTargetChanged("The authorized Windows input target changed; refusing further input")
-    except LegacyTargetChanged:
-        raise
+        x, y = win32gui.GetCursorPos()
+        return int(x), int(y)
     except Exception as exc:
-        raise LegacyTargetChanged("The authorized Windows input target could not be verified before delivery") from exc
+        raise LegacyInputUnavailable(
+            "Windows cursor could not be read on this input desktop; input effect cannot be confirmed. "
+            "Check the automation process desktop/session and integrity level; do not retry input blindly."
+        ) from exc
 
 
-def move_pointer(x: int, y: int, target: tuple[int, int] | None = None,
-                 drag_source: tuple[int, int] | None = None) -> None:
+def move_pointer(x: int, y: int) -> None:
+    import ctypes
     check_cancelled()
-    assert_input_target(target, drag_source)
-    pyautogui.moveTo(x, y)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    user32.SetCursorPos.restype = ctypes.c_int
+    if not user32.SetCursorPos(x, y):
+        raise LegacyInputUnavailable(f"Windows SetCursorPos failed (Win32 error {ctypes.get_last_error()}); no click or wheel event was sent.")
+    actual = cursor_position()
+    if actual != (x, y):
+        raise LegacyInputUnavailable(
+            f"Windows pointer movement not verified: requested {(x, y)}, observed {actual}. "
+            "No click or wheel event followed this movement. Check input desktop access, "
+            "cursor clipping, and concurrent user input before another attempt."
+        )
 
 
 def check_cancelled() -> None:
@@ -272,16 +263,8 @@ def owned_key_down(key: str) -> None:
         raise RuntimeError("The request already owns key: " + key)
     if key_is_down(key):
         raise RuntimeError("Key is already pressed outside this request: " + key)
-    assert_input_target()
     _legacy_state["keys"].append(key)
     save_owned_input()  # Ownership is recorded before an OS input can be sent.
-    try:
-        assert_input_target()
-    except LegacyTargetChanged:
-        # No OS down was issued: do not let finally/keeper release this key.
-        _legacy_state["keys"].remove(key)
-        save_owned_input()
-        raise
     pyautogui.keyDown(key)
 
 
@@ -299,22 +282,20 @@ def owned_mouse_down(button: str = "left") -> None:
         return  # Repeated down is idempotent for this host-owned turn.
     if mouse_is_down(button):
         raise RuntimeError("Mouse button is already pressed outside this request: " + button)
-    assert_input_target(tuple(pyautogui.position()))
     _legacy_state["buttons"].append(button)
     save_owned_input()
     try:
-        assert_input_target(tuple(pyautogui.position()))
-    except LegacyTargetChanged:
+        send_mouse_input({"left": 0x0002, "right": 0x0008, "middle": 0x0020}[button])
+    except LegacyInputNotDelivered:
         _legacy_state["buttons"].remove(button)
         save_owned_input()
         raise
-    pyautogui.mouseDown(button=button)
 
 
 def owned_mouse_up(button: str = "left") -> None:
     if button not in _legacy_state["buttons"]:
         return
-    pyautogui.mouseUp(button=button)
+    send_mouse_input({"left": 0x0004, "right": 0x0010, "middle": 0x0040}[button])
     _legacy_state["buttons"].remove(button)
     save_owned_input()
 
@@ -346,17 +327,14 @@ def release_owned_input() -> None:
 def opaque_input(operation: Any) -> Any:
     global _legacy_release_confirmed
     check_cancelled()
-    assert_input_target()
     _legacy_state["opaqueInputPending"] = True
     save_owned_input()
     try:
-        assert_input_target()
-    except LegacyTargetChanged:
+        result = operation()
+    except LegacyInputNotDelivered:
         _legacy_state["opaqueInputPending"] = False
         save_owned_input()
         raise
-    try:
-        result = operation()
     except Exception:
         _legacy_release_confirmed = False
         raise
@@ -882,9 +860,63 @@ def find_window_displays(bundle_ids: list[str]) -> list[dict[str, Any]]:
     return result
 
 
-def open_app(bundle_id: str) -> None:
-    """Open an application by its bundleId (exe path or program name)."""
-    # Try to find the exe path from registry
+def restore_running_app(bundle_id: str) -> dict[str, Any] | None:
+    """Find an existing top-level app window, including a hidden tray window."""
+    import ctypes
+    import psutil
+    import win32gui
+    import win32process
+
+    requested = Path(bundle_id).stem.casefold()
+    pids = set()
+    for process in psutil.process_iter(["pid", "name", "exe"]):
+        try:
+            info = process.info
+            names = [Path(str(info.get(key) or "")).stem.casefold() for key in ("name", "exe")]
+            if requested in names:
+                pids.add(info["pid"])
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    if not pids:
+        return None
+
+    windows = []
+    def collect(hwnd: int, _: Any) -> None:
+        if win32process.GetWindowThreadProcessId(hwnd)[1] in pids:
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            if right > left and bottom > top:
+                windows.append(hwnd)
+    win32gui.EnumWindows(collect, None)
+    if not windows:
+        return None
+    foreground = win32gui.GetForegroundWindow()
+    window = foreground if foreground in windows else next(
+        (hwnd for hwnd in windows if win32gui.IsWindowVisible(hwnd)), windows[0])
+    needs_restore = not win32gui.IsWindowVisible(window) or win32gui.IsIconic(window)
+    if not needs_restore and foreground == window:
+        return {"status": "restored", "windowHwnd": str(window), "foreground": True}
+    if needs_restore:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.ShowWindowAsync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindowAsync.restype = ctypes.c_int
+        user32.ShowWindowAsync(window, 9)  # SW_RESTORE also exposes a hidden tray window.
+    try:
+        win32gui.SetForegroundWindow(window)
+    except Exception:
+        # The restore request may succeed while Windows declines activation.
+        pass
+    focused = win32gui.GetForegroundWindow() == window
+    restored = bool(win32gui.IsWindowVisible(window)) and not win32gui.IsIconic(window) and focused
+    return {"status": "restored" if restored else "activation_unconfirmed",
+            "windowHwnd": str(window), "foreground": focused}
+
+
+def open_app(bundle_id: str) -> dict[str, Any]:
+    """Restore an existing application window, otherwise request a launch."""
+    restored = restore_running_app(bundle_id)
+    if restored is not None:
+        return restored
+    # Resolve an installed executable only when the app is not already visible/hidden.
     import winreg
     exe_path = None
 
@@ -939,6 +971,10 @@ def open_app(bundle_id: str) -> None:
         except OSError:
             continue
 
+    if exe_path:
+        restored = restore_running_app(exe_path)
+        if restored is not None:
+            return restored
     if exe_path and Path(exe_path).exists():
         os.startfile(exe_path)
     else:
@@ -947,6 +983,7 @@ def open_app(bundle_id: str) -> None:
             subprocess.Popen([bundle_id], shell=True)
         except Exception:
             raise RuntimeError(f"App not found for identifier: {bundle_id}")
+    return {"status": "launched"}
 
 
 # ---------------------------------------------------------------------------
@@ -1074,7 +1111,7 @@ def click(x: int, y: int, button: str, count: int, modifiers: list[str] | None) 
     check_cancelled()
     if button in _legacy_state["buttons"]:
         raise RuntimeError("Release the owned mouse button before clicking it")
-    move_pointer(x, y, (x, y))
+    move_pointer(x, y)
     try:
         for key in [normalize_key(m) for m in (modifiers or [])]:
             owned_key_down(key)
@@ -1091,15 +1128,13 @@ def click(x: int, y: int, button: str, count: int, modifiers: list[str] | None) 
 
 def scroll(x: int, y: int, delta_x: int, delta_y: int) -> None:
     check_cancelled()
-    move_pointer(x, y, (x, y))
+    move_pointer(x, y)
     if delta_y:
         check_cancelled()
-        assert_input_target((x, y))
-        pyautogui.scroll(int(delta_y), x=x, y=y)
+        send_mouse_input(0x0800, int(delta_y) * 120)  # MOUSEEVENTF_WHEEL
     if delta_x:
         check_cancelled()
-        assert_input_target((x, y))
-        pyautogui.hscroll(int(delta_x), x=x, y=y)
+        send_mouse_input(0x1000, int(delta_x) * 120)  # MOUSEEVENTF_HWHEEL
 
 
 def key_action(sequence: str, repeat: int = 1) -> None:
@@ -1126,18 +1161,79 @@ def hold_keys(keys: list[str], duration_ms: int) -> None:
             owned_key_up(key)
 
 
+def windows_input_types() -> tuple[Any, Any, Any]:
+    """The shared Win32 INPUT ABI used by mouse and Unicode keyboard events."""
+    import ctypes
+
+    class KeyboardInput(ctypes.Structure):
+        _fields_ = [("wVk", ctypes.c_uint16), ("wScan", ctypes.c_uint16),
+                    ("dwFlags", ctypes.c_uint32), ("time", ctypes.c_uint32),
+                    ("dwExtraInfo", ctypes.c_size_t)]
+
+    class MouseInput(ctypes.Structure):
+        _fields_ = [("dx", ctypes.c_int32), ("dy", ctypes.c_int32),
+                    ("mouseData", ctypes.c_uint32), ("dwFlags", ctypes.c_uint32),
+                    ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class InputUnion(ctypes.Union):
+        _fields_ = [("ki", KeyboardInput), ("mi", MouseInput)]
+
+    class Input(ctypes.Structure):
+        _anonymous_ = ("data",)
+        _fields_ = [("type", ctypes.c_uint32), ("data", InputUnion)]
+
+    return KeyboardInput, MouseInput, Input
+
+
+def send_mouse_input(flags: int, data: int = 0) -> None:
+    import ctypes
+    _, MouseInput, Input = windows_input_types()
+    packets = (Input * 1)()
+    packets[0].type = 0  # INPUT_MOUSE, relative event with no pointer motion.
+    packets[0].mi = MouseInput(0, 0, ctypes.c_uint32(data).value, flags, 0, 0)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SendInput.argtypes = [ctypes.c_uint32, ctypes.POINTER(Input), ctypes.c_int]
+    user32.SendInput.restype = ctypes.c_uint32
+    sent = user32.SendInput(1, packets, ctypes.sizeof(Input))
+    if sent != 1:
+        error_type = LegacyInputNotDelivered if sent == 0 else LegacyInputUnavailable
+        raise error_type(f"SendInput accepted {sent} of 1 mouse events; application effect is unverified.")
+
+
+def send_unicode_character(character: str) -> None:
+    """Send UTF-16 keyboard packets; this does not read or modify the clipboard."""
+    import ctypes
+    KeyboardInput, _, Input = windows_input_types()
+    encoded = character.encode("utf-16-le")
+    units = [int.from_bytes(encoded[index:index + 2], "little")
+             for index in range(0, len(encoded), 2)]
+    packets = (Input * (2 * len(units)))()
+    for index, unit in enumerate(units):
+        packets[2 * index].type = packets[2 * index + 1].type = 1  # INPUT_KEYBOARD
+        packets[2 * index].ki = KeyboardInput(0, unit, 0x0004, 0, 0)  # KEYEVENTF_UNICODE
+        packets[2 * index + 1].ki = KeyboardInput(0, unit, 0x0004 | 0x0002, 0, 0)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SendInput.argtypes = [ctypes.c_uint32, ctypes.POINTER(Input), ctypes.c_int]
+    user32.SendInput.restype = ctypes.c_uint32
+    sent = user32.SendInput(len(packets), packets, ctypes.sizeof(Input))
+    if sent != len(packets):
+        error_type = LegacyInputNotDelivered if sent == 0 else LegacyInputUnavailable
+        raise error_type(
+            f"SendInput delivered {sent} of {len(packets)} Unicode keyboard events. "
+            "The operating system did not accept the complete input; application text is unverified."
+        )
+
+
 def type_text(text: str) -> None:
-    global _legacy_release_confirmed
-    for character in text:
+    for character in text.replace("\r\n", "\n"):
         check_cancelled()
-        try:
+        if character in {"\r", "\n", "\t"}:
+            key_action("tab" if character == "\t" else "return")
+            continue
+        if character.isascii():
             opaque_input(lambda: pyautogui.write(character, interval=0))
-        except LegacyTargetChanged:
-            raise  # Refused before the opaque OS call; delivery is known absent.
-        except Exception:
-            # A library-level partial press cannot be reconstructed from a failed call.
-            _legacy_release_confirmed = False
-            raise
+        else:
+            opaque_input(lambda: send_unicode_character(character))
         cooperative_sleep(0.008)
 
 
@@ -1147,18 +1243,53 @@ def drag_to(from_point: dict[str, Any] | None, to_point: dict[str, Any]) -> None
         raise RuntimeError("Release the owned mouse button before starting a new drag")
     if from_point:
         x, y = int(from_point["x"]), int(from_point["y"])
-        move_pointer(x, y, (x, y))
-    start_x, start_y = pyautogui.position()
+        move_pointer(x, y)
+    start_x, start_y = cursor_position()
     try:
         owned_mouse_down("left")
         for step in range(1, 21):
             check_cancelled()
             move_pointer(round(start_x + (int(to_point["x"]) - start_x) * step / 20),
-                         round(start_y + (int(to_point["y"]) - start_y) * step / 20),
-                         (int(to_point["x"]), int(to_point["y"])), (start_x, start_y))
+                         round(start_y + (int(to_point["y"]) - start_y) * step / 20))
             cooperative_sleep(0.01)
     finally:
         owned_mouse_up("left")
+
+
+def input_batch(actions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Execute a known input sequence in this helper without replay or screenshots."""
+    completed = []
+    for index, action in enumerate(actions):
+        command = action["command"]
+        payload = action["payload"]
+        try:
+            check_cancelled()
+            if index:
+                cooperative_sleep(0.01)
+            if command == "click":
+                click(int(payload["x"]), int(payload["y"]), str(payload.get("button") or "left"), int(payload.get("count") or 1), payload.get("modifiers"))
+            elif command == "type":
+                type_text(str(payload.get("text") or ""))
+            elif command == "key":
+                key_action(str(payload["keySequence"]), int(payload.get("repeat") or 1))
+            elif command == "move_mouse":
+                move_pointer(int(payload["x"]), int(payload["y"]))
+            elif command == "scroll":
+                scroll(int(payload["x"]), int(payload["y"]), int(payload.get("deltaX") or 0), int(payload.get("deltaY") or 0))
+            elif command == "wait":
+                cooperative_sleep(int(payload["durationMs"]) / 1000)
+            else:
+                raise ValueError(f"Unknown input batch command: {command}")
+        except Exception as error:
+            message = str(error)
+            try:
+                release_owned_input()
+            except Exception as release_error:
+                message += "; " + str(release_error)
+            return {"completed": completed, "failed": {"index": index, "command": command, "error": message},
+                    "remaining": len(actions) - index - 1}
+        completed.append({"index": index, "command": command})
+    return {"completed": completed, "remaining": 0}
 
 
 def main() -> int:
@@ -1168,7 +1299,7 @@ def main() -> int:
     args = parser.parse_args()
     payload = json.loads(args.payload)
 
-    global _legacy_ignore_cancel, _legacy_release_confirmed, _legacy_input_context
+    global _legacy_ignore_cancel, _legacy_release_confirmed
     gate = None
     try:
         command = args.command
@@ -1178,12 +1309,6 @@ def main() -> int:
             _legacy_ignore_cancel = True
         gate = acquire_input_gate()
         load_owned_input()
-        # Host-only environment, never the model payload. Cleanup/ups ignore it.
-        if command in {"key", "hold_key", "type", "click", "drag", "move_mouse", "scroll", "mouse_down", "paste_clipboard"}:
-            try:
-                _legacy_input_context = json.loads(os.environ.get("CC_HAHA_LEGACY_WINDOWS_INPUT_CONTEXT", "null"))
-            except (ValueError, TypeError) as exc:
-                raise LegacyTargetChanged("Windows input authorization identity is missing or invalid") from exc
         if command == "release_owned_input":
             _legacy_ignore_cancel = True
             release_owned_input()
@@ -1245,6 +1370,9 @@ def main() -> int:
         if command == "find_window_displays":
             json_output({"ok": True, "result": find_window_displays(list(payload.get("bundleIds") or []))})
             return 0
+        if command == "input_batch":
+            json_output({"ok": True, "result": input_batch(payload["actions"])})
+            return 0
         if command == "key":
             key_action(str(payload["keySequence"]), int(payload.get("repeat") or 1))
             json_output({"ok": True, "result": True})
@@ -1267,7 +1395,7 @@ def main() -> int:
             return 0
         if command == "move_mouse":
             x, y = int(payload["x"]), int(payload["y"])
-            move_pointer(x, y, (x, y) if _legacy_state["buttons"] else None)
+            move_pointer(x, y)
             json_output({"ok": True, "result": True})
             return 0
         if command == "scroll":
@@ -1283,7 +1411,7 @@ def main() -> int:
             json_output({"ok": True, "result": True})
             return 0
         if command == "cursor_position":
-            x, y = pyautogui.position()
+            x, y = cursor_position()
             json_output({"ok": True, "result": {"x": int(x), "y": int(y)}})
             return 0
         if command == "frontmost_app":
@@ -1299,8 +1427,8 @@ def main() -> int:
             json_output({"ok": True, "result": running_apps()})
             return 0
         if command == "open_app":
-            open_app(str(payload["bundleId"]))
-            json_output({"ok": True, "result": True})
+            result = open_app(str(payload["bundleId"]))
+            json_output({"ok": True, "result": result})
             return 0
         if command == "read_clipboard":
             json_output({"ok": True, "result": read_clipboard()})

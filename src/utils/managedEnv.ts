@@ -10,6 +10,7 @@ import { clearCACertsCache } from './caCerts.js'
 import { getGlobalConfig } from './config.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import {
+  HOST_TOOL_SEARCH_MARKER,
   isProviderManagedEnvVar,
   SAFE_ENV_VARS,
 } from './managedEnvConstants.js'
@@ -124,9 +125,11 @@ function withoutCcdSpawnEnvKeys(
 function filterSettingsEnv(
   env: Record<string, string> | undefined,
 ): Record<string, string> {
+  // This marker is calculated by the host, never accepted from settings.
+  const filtered = Object.fromEntries(Object.entries(env ?? {}).filter(([key]) => key.toUpperCase() !== HOST_TOOL_SEARCH_MARKER))
   return withoutCcdSpawnEnvKeys(
     withoutHostOwnedEnvVars(
-      withoutHostManagedProviderVars(withoutSSHTunnelVars(withoutHeadlessSafetyOverrides(env))),
+      withoutHostManagedProviderVars(withoutSSHTunnelVars(withoutHeadlessSafetyOverrides(filtered))),
     ),
   )
 }
@@ -187,6 +190,7 @@ const TRUSTED_SETTING_SOURCES = [
  * fully established via applyConfigEnvironmentVariables().
  */
 export function applySafeConfigEnvironmentVariables(): void {
+  if (!isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)) delete process.env[HOST_TOOL_SEARCH_MARKER]
   // Capture CCD spawn-env keys before any settings.env is applied (once).
   if (ccdSpawnEnvKeys === undefined) {
     ccdSpawnEnvKeys =

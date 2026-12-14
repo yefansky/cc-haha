@@ -10,18 +10,19 @@ mod host_clipboard_access;
 mod host_clipboard_owner;
 mod host_clipboard_state;
 mod host_policy;
-#[cfg(target_os = "windows")]
-mod host_registry;
 mod input;
 pub use host_policy::prepare as prepare_host_request;
 pub use host_policy::resource_failure as host_resource_failure;
-pub use host_policy::validate_command as validate_host_command;
 pub use host_policy::validate_context as validate_host_context;
 mod notifications;
 mod system;
 pub mod tree;
 
 pub use adapter::WindowsAdapter;
+pub use input::release_ack::{
+    begin as begin_input_release, check_session as check_input_release_session,
+    take as take_input_release,
+};
 #[cfg(target_os = "windows")]
 pub use system::private_file::WindowsPrivateFile;
 #[cfg(target_os = "windows")]
@@ -48,5 +49,3 @@ pub fn finish_host_session_resources(
     host_clipboard::finish_owned_session(session)?;
     system::cursor_overlay::host_resources::wait_for_all_session_exit(session)
 }
-
-pub use host_policy::with_command_tier as with_host_command_tier;

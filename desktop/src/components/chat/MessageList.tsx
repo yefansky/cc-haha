@@ -2077,6 +2077,7 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
   const stopGeneration = useChatStore((s) => s.stopGeneration)
   const sendMessage = useChatStore((s) => s.sendMessage)
   const reloadHistory = useChatStore((s) => s.reloadHistory)
+  const loadOlderHistory = useChatStore((s) => s.loadOlderHistory)
   const queueComposerPrefill = useChatStore((s) => s.queueComposerPrefill)
   const isMemberSession = useTeamStore((s) =>
     resolvedSessionId ? Boolean(s.getMemberBySessionId(resolvedSessionId)) : false,
@@ -2084,6 +2085,8 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
   const addToast = useUIStore((s) => s.addToast)
   const messages = sessionState?.messages ?? EMPTY_MESSAGES
   const chatState = sessionState?.chatState ?? 'idle'
+  const historyHasMoreBefore = sessionState?.historyHasMoreBefore === true
+  const historyLoadingOlder = sessionState?.historyLoadingOlder === true
   const historyMutationEpoch = sessionState?.historyMutationEpoch ?? 0
   const streamingText = sessionState?.streamingText ?? ''
   const streamingToolInput = sessionState?.streamingToolInput ?? ''
@@ -2379,7 +2382,54 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
     if (resolvedSessionId) {
       rememberSessionScroll(resolvedSessionId, container)
     }
-  }, [hasPendingPermissionCard, resolvedSessionId, syncVirtualViewportFromContainer])
+
+    // Near the top: load an older history page and keep already-loaded messages cached.
+    if (
+      resolvedSessionId &&
+      historyHasMoreBefore &&
+      !historyLoadingOlder &&
+      container.scrollTop <= 80
+    ) {
+      const previousScrollHeight = container.scrollHeight
+      const previousScrollTop = container.scrollTop
+      void loadOlderHistory(resolvedSessionId).then(() => {
+        const nextContainer = scrollContainerRef.current
+        if (!nextContainer) return
+        const delta = nextContainer.scrollHeight - previousScrollHeight
+        if (delta > 0) {
+          setScrollTopWithoutLayoutRead(nextContainer, previousScrollTop + delta)
+        }
+      })
+    }
+  }, [
+    hasPendingPermissionCard,
+    historyHasMoreBefore,
+    historyLoadingOlder,
+    loadOlderHistory,
+    resolvedSessionId,
+    syncVirtualViewportFromContainer,
+  ])
+
+  // Background older-page loads prepend without a scroll trigger; keep the viewport
+  // glued to bottom when the user was already following the latest messages.
+  const previousHistoryBeforeIdRef = useRef<string | null>(null)
+  const previousMessageCountRef = useRef(0)
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current
+    const beforeId = sessionState?.historyBeforeId ?? null
+    const count = messages.length
+    const prevBefore = previousHistoryBeforeIdRef.current
+    const prevCount = previousMessageCountRef.current
+    previousHistoryBeforeIdRef.current = beforeId
+    previousMessageCountRef.current = count
+    if (!container || !prevBefore || beforeId === prevBefore || count <= prevCount) return
+    if (shouldAutoScrollRef.current || isNearScrollBottom(container)) {
+      setScrollTopWithoutLayoutRead(container, getBottomScrollTop(container))
+      ignoreProgrammaticScrollTopRef.current = container.scrollTop
+      ignoreProgrammaticScrollUntilRef.current = performance.now() + 250
+      syncVirtualViewportFromContainer(container)
+    }
+  }, [messages.length, sessionState?.historyBeforeId, syncVirtualViewportFromContainer])
 
   const markUserScrollIntent = useCallback(() => {
     userScrollIntentUntilRef.current = performance.now() + USER_SCROLL_INTENT_WINDOW_MS
@@ -3505,6 +3555,14 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
           // against ResizeObserver measurement updates while reading history.
           style={virtualTranscriptWindow.enabled ? { overflowAnchor: 'none' } : undefined}
         >
+          {historyLoadingOlder ? (
+            <div
+              className="px-4 py-2 text-center text-xs text-[var(--muted-foreground)]"
+              data-testid="history-loading-older"
+            >
+              正在加载更早的消息…
+            </div>
+          ) : null}
           {virtualTranscriptWindow.enabled ? (
             <VirtualSpacer height={virtualTranscriptWindow.beforeHeight} position="top" />
           ) : null}

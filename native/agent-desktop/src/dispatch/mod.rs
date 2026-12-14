@@ -35,12 +35,15 @@ pub(crate) fn dispatch(
     permission_report: &PermissionReport,
     context: &CommandContext,
 ) -> Result<Value, AppError> {
-    let read_only = !cmd.is_mutating();
     #[cfg(target_os = "windows")]
-    let result = agent_desktop_windows::with_host_command_tier(cmd.name(), || {
-        dispatch_command(cmd, adapter, permission_report, context)
-    });
-    #[cfg(not(target_os = "windows"))]
+    agent_desktop_windows::check_input_release_session(context.session_id());
+    let _observation_scope = context.enter_observation();
+    if cmd.is_mutating()
+        && let Some(observation) = context.observation()
+    {
+        adapter.prepare_observation(observation, agent_desktop_core::Deadline::standard()?);
+    }
+    let read_only = !cmd.is_mutating();
     let result = dispatch_command(cmd, adapter, permission_report, context);
     result.map_err(|error| disposition::settle_unknown_delivery(error, read_only))
 }
@@ -51,8 +54,6 @@ fn dispatch_command(
     permission_report: &PermissionReport,
     context: &CommandContext,
 ) -> Result<Value, AppError> {
-    #[cfg(target_os = "windows")]
-    agent_desktop_windows::validate_host_command(cmd.name())?;
     tracing::debug!("dispatch: {}", cmd.name());
     let overlay_session =
         if cmd.is_mutating() && context.is_headed() && context.cursor_overlay().is_enabled() {
@@ -89,6 +90,14 @@ fn dispatch_command(
         Commands::TripleClick(args) => interaction::triple_click(args, adapter, context),
         Commands::RightClick(args) => interaction::right_click(args, adapter, context),
         Commands::Type(args) => interaction::type_text(args, adapter, context),
+        Commands::TextInput(args) => agent_desktop_core::commands::text_input::execute(
+            agent_desktop_core::commands::text_input::TextInputArgs {
+                text: args.text,
+                window_id: args.window_id,
+            },
+            adapter,
+            context,
+        ),
         Commands::SetValue(args) => interaction::set_value(args, adapter, context),
         Commands::Clear(args) => interaction::clear(args, adapter, context),
         Commands::Focus(args) => interaction::focus(args, adapter, context),
@@ -160,3 +169,9 @@ fn dispatch_command(
     scope.complete(&result)?;
     result
 }
+
+#[cfg(test)]
+mod text_input_tests;
+
+#[cfg(test)]
+mod observation_guard_tests;

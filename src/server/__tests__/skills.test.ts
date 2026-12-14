@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import iconv from 'iconv-lite'
 import { getCwdState, setCwdState } from '../../bootstrap/state.js'
 import { clearInstalledPluginsCache } from '../../utils/plugins/installedPluginsManager.js'
 import { clearPluginCache } from '../../utils/plugins/pluginLoader.js'
@@ -82,6 +83,23 @@ describe('Skills API', () => {
 
     setCwdState(originalCwdState)
     await fs.rm(tmpHome, { recursive: true, force: true })
+  })
+
+  it('reads GBK skill metadata and markdown detail without changing the file', async () => {
+    const root = path.join(tmpHome, '.claude', 'skills', 'encoded')
+    await fs.mkdir(root, { recursive: true })
+    const file = path.join(root, 'SKILL.md')
+    const bytes = iconv.encode('---\ndescription: 中文技能\n---\n\n技能正文', 'gbk')
+    await fs.writeFile(file, bytes)
+    await fs.writeFile(path.join(root, 'guide.md'), iconv.encode('中文参考', 'gbk'))
+    const list = makeRequest('/api/skills')
+    const listing = await (await handleSkillsApi(list.req, list.url, list.segments)).json() as any
+    expect(listing.skills.find((skill: any) => skill.name === 'encoded').description).toBe('中文技能')
+    const detail = makeRequest('/api/skills/detail?source=user&name=encoded')
+    const result = await (await handleSkillsApi(detail.req, detail.url, detail.segments)).json() as any
+    expect(result.detail.files.find((file: any) => file.path === 'SKILL.md').body).toBe('技能正文')
+    expect(result.detail.files.find((file: any) => file.path === 'guide.md').content).toBe('中文参考')
+    expect(await fs.readFile(file)).toEqual(bytes)
   })
 
   it('lists user and project skills for the requested cwd', async () => {

@@ -207,3 +207,49 @@ fn snapshot_args_batch_json_defaults_timeout_and_force_electron_a11y_when_absent
     assert_eq!(args.timeout_ms, None);
     assert!(!args.force_electron_a11y);
 }
+
+#[test]
+fn screenshot_display_id_cli_and_batch_selectors_preserve_window_context() {
+    assert!(
+        ScreenshotArgs::try_parse_from([
+            "screenshot",
+            "--display-id",
+            "monitor-right",
+            "--target-window-id",
+            "w-42"
+        ])
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<ScreenshotArgs>(serde_json::json!({
+            "display_id": "monitor-right", "target_window_id": "w-42"
+        }))
+        .is_ok()
+    );
+}
+
+#[test]
+fn screenshot_display_id_rejects_screen_conflict_and_preserves_legacy_screen() {
+    let error = ScreenshotArgs::try_parse_from([
+        "screenshot",
+        "--display-id",
+        "monitor-right",
+        "--screen",
+        "1",
+    ])
+    .expect_err("display selectors conflict");
+    assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    let old = ScreenshotArgs::try_parse_from([
+        "screenshot",
+        "--screen",
+        "1",
+        "--target-window-id",
+        "w-42",
+    ])
+    .expect("legacy numeric selector still works with window context");
+    assert_eq!(old.screen, Some(1));
+    assert!(old.display_id.is_none());
+    let default = ScreenshotArgs::try_parse_from(["screenshot"]).unwrap();
+    assert!(default.screen.is_none());
+    assert!(default.display_id.is_none());
+}

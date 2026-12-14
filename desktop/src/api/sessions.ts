@@ -34,6 +34,9 @@ type MessagesResponse = {
   taskNotifications?: AgentTaskNotification[]
   /** Number of parseable root transcript entries before the UI projection filters. */
   transcriptMessageCount?: number
+  /** Present when the client requested a byte-budget page. */
+  hasMoreBefore?: boolean
+  nextBeforeId?: string | null
 }
 type CreateSessionResponse = { sessionId: string; workDir?: string }
 export type BatchDeleteSessionsResponse = {
@@ -484,8 +487,17 @@ export const sessionsApi = {
     return api.get<SessionsResponse>(`/api/sessions${qs ? `?${qs}` : ''}`)
   },
 
-  getMessages(sessionId: string) {
-    return api.get<MessagesResponse>(`/api/sessions/${sessionId}/messages`)
+  getMessages(
+    sessionId: string,
+    params?: { maxBytes?: number; beforeId?: string },
+  ) {
+    const query = new URLSearchParams()
+    if (params?.maxBytes !== undefined) query.set('maxBytes', String(params.maxBytes))
+    if (params?.beforeId) query.set('beforeId', params.beforeId)
+    const qs = query.toString()
+    return api.get<MessagesResponse>(
+      `/api/sessions/${sessionId}/messages${qs ? `?${qs}` : ''}`,
+    )
   },
 
   getChatStatus(sessionId: string, signal?: AbortSignal) {

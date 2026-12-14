@@ -12,6 +12,8 @@
 import { prepareSeasunComputerUseImages } from '../../utils/computerUse/seasunImageCompatibility.js'
 import { ProviderService } from '../services/providerService.js'
 import { providerRuntimeSnapshots } from './runtimeSnapshots.js'
+import { isSeasunToolSearchCapable } from '../providerIntegrations/seasun/toolSearchCapability.js'
+import type { SavedProvider } from '../types/provider.js'
 import { resolveModelTransport, resolveProtocolEndpoint } from './modelTransport.js'
 import type { ProviderModelTransport } from '../types/provider.js'
 import { resolvePromptCacheKey } from './promptCacheKey.js'
@@ -305,6 +307,9 @@ export async function handleProxyRequest(req: Request, url: URL, options?: { net
         'content-type': 'application/json',
         'anthropic-version': '2023-06-01',
         Authorization: `Bearer ${config.apiKey}`,
+        ...(scopeMatch && isSeasunToolSearchCapable(config as SavedProvider, body.model) &&
+          req.headers.get('anthropic-beta')?.split(',').map(value => value.trim()).includes('advanced-tool-use-2025-11-20')
+          ? { 'anthropic-beta': 'advanced-tool-use-2025-11-20' } : {}),
       }
       let upstream: Response
       let traceCall: ProxyTraceCall | undefined

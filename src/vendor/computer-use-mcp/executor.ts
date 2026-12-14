@@ -46,6 +46,31 @@ export interface ResolvePrepareCaptureResult extends ScreenshotResult {
   captureError?: string
 }
 
+export type InputBatchAction = {
+  command: 'click' | 'type' | 'key' | 'move_mouse' | 'scroll' | 'wait'
+  payload: Record<string, unknown>
+}
+
+export type InputBatchResult = {
+  completed: Array<{ index: number; command: string }>
+  failed?: { index: number; command: string; error: string }
+  remaining: number
+}
+
+/** Preserves completed input when cancellation or a release error rejects the call. */
+export class InputBatchError extends Error {
+  constructor(message: string, readonly batchResult: InputBatchResult) {
+    super(message)
+    this.name = 'InputBatchError'
+  }
+}
+
+export type OpenApplicationResult = {
+  status: 'restored' | 'activation_unconfirmed' | 'launched'
+  windowHwnd?: string
+  foreground?: boolean
+}
+
 export interface ComputerExecutor {
   capabilities: {
     screenshotFiltering: 'native' | 'none'
@@ -94,7 +119,8 @@ export interface ComputerExecutor {
   listInstalledApps(): Promise<InstalledApp[]>
   getAppIcon?(path: string): Promise<string | undefined>
   listRunningApps(): Promise<RunningApp[]>
-  openApp(bundleId: string): Promise<void>
+  openApp(bundleId: string): Promise<OpenApplicationResult | void>
+  inputBatch?(actions: InputBatchAction[]): Promise<InputBatchResult>
   readClipboard(): Promise<string>
   writeClipboard(text: string): Promise<void>
 }

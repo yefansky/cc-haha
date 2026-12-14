@@ -5,7 +5,6 @@ use agent_desktop_core::{
     KeyCombo, ProcessId, ProcessIdentity,
 };
 
-use crate::input::elevation::ensure_target_integrity_allows_input;
 use crate::input::keyboard::synthesize_key;
 use crate::system::process_identity;
 
@@ -26,9 +25,9 @@ pub(crate) fn press_for_app_impl(
         allow_focus_steal = policy.allow_focus_steal,
         "system: press key for app"
     );
+    crate::input::observation_guard::keyboard(deadline)?;
     deadline.ensure_remaining()?;
     require_process(&process)?;
-    ensure_injection_integrity(process.pid)?;
     ensure_foreground_for_delivery(&process, policy)?;
     require_process(&process)?;
     require_keyboard_focus(process.pid, &process.instance, deadline)?;
@@ -41,40 +40,6 @@ pub(crate) fn press_for_app_impl(
     require_process(&process)?;
     run_synthesize(combo, deadline)?;
     post_delivery_process_result(&process)
-}
-
-fn ensure_injection_integrity(pid: ProcessId) -> Result<(), AdapterError> {
-    #[cfg(all(test, target_os = "windows"))]
-    if force_higher_integrity::is_active() {
-        return crate::input::elevation::evaluate_integrity_gate(Some(0x2000), Some(0x3000))
-            .map_err(as_predelivery_refusal);
-    }
-    ensure_target_integrity_allows_input(pid).map_err(as_predelivery_refusal)
-}
-
-/// Reframes the shared elevation gate's `raw_input_emitted` claim into this
-/// file's own `physical_delivery_started` vocabulary.
-///
-/// `ensure_injection_integrity` runs at the top of `press_for_app_impl`,
-/// before foreground verification or focus polling ever run, so the honest
-/// claim at this call site is that the whole key-press delivery never
-/// started - not narrowly that a raw injection call was skipped. The shared
-/// gate's own wording stays correct for its other callers, which sit
-/// immediately ahead of a raw injection call; leaving it unchanged here
-/// would leave this file's own refusals describing the same fact two
-/// different ways.
-fn as_predelivery_refusal(mut error: AdapterError) -> AdapterError {
-    let Some(object) = error
-        .details
-        .as_mut()
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return error;
-    };
-    if let Some(value) = object.remove("raw_input_emitted") {
-        object.insert("physical_delivery_started".to_string(), value);
-    }
-    error
 }
 
 fn ensure_foreground_for_delivery(
@@ -255,8 +220,7 @@ mod hooks;
 
 #[cfg(all(test, target_os = "windows"))]
 use hooks::{
-    between_verify_and_inject, force_focus_lost, force_higher_integrity,
-    force_keyboard_focus_denied, synthesis_probe,
+    between_verify_and_inject, force_focus_lost, force_keyboard_focus_denied, synthesis_probe,
 };
 
 #[cfg(test)]
@@ -265,7 +229,7 @@ mod tests;
 
 /// Split from `key_dispatch_tests.rs`, which sits at the per-file line cap:
 /// this module owns the keyboard-focus verification timeout, a scenario
-/// distinct from that file's foreground and integrity preflight gates.
+/// distinct from that file's foreground-delivery checks.
 #[cfg(test)]
 #[path = "key_dispatch_focus_tests.rs"]
 mod focus_tests;

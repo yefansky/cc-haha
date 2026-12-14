@@ -1,3 +1,4 @@
+import type { CuCallToolResult } from "./toolCalls.js";
 import type {
   ComputerExecutor,
   InstalledApp,
@@ -299,6 +300,13 @@ export interface ComputerUseSessionContext {
    *  `bindSessionContext` reconstructs `{...dims, base64: ""}` so scaleCoord
    *  works and pixelCompare correctly skips. */
   getLastScreenshotDims?(): ScreenshotDims | undefined;
+  /** Authoritative host observation projection. When wired, undefined means
+   *  there is no current image; the binder must not restore older dims. */
+  getUnifiedScreenshot?(): ScreenshotResult | undefined;
+  /** A real compatibility capture may update the same host observation source. */
+  onUnifiedScreenshot?(shot: ScreenshotResult): void;
+  /** Optional host plan execution; does not enable teach-mode capability. */
+  unifiedTeaching?: UnifiedTeachingCallbacks;
 
   // ── Write-back callbacks ───────────────────────────────────────────
 
@@ -404,6 +412,7 @@ export interface ComputerUseOverrides {
    * cold start → pixel validation skipped (click proceeds).
    */
   lastScreenshot?: ScreenshotResult;
+  unifiedTeaching?: UnifiedTeachingCallbacks;
 
   /**
    * Fired after every `prepareForAction` with the bundle IDs it just hid.
@@ -620,4 +629,20 @@ export interface CuTeachPermissionRequest {
   willHide?: Array<{ bundleId: string; displayName: string }>;
   /** Same semantics as `CuPermissionRequest.autoUnhideEnabled`. */
   autoUnhideEnabled?: boolean;
+}
+
+/** Prepared before showing Next, executed only after the user chooses Next.
+ *  The host owns the source, coordinate conversion, route and receipts. */
+export interface PreparedTeachExecution {
+  anchorLogical?: { x: number; y: number };
+  /** No migrated image source: use the existing vendor anchor transform. */
+  legacyAnchor?: true;
+  execute(): Promise<CuCallToolResult>;
+}
+
+export interface UnifiedTeachingCallbacks {
+  prepare(actions: Array<Record<string, unknown>>, anchor?: [number, number]): Promise<PreparedTeachExecution>;
+  observe(): Promise<CuCallToolResult>;
+  /** Signal the existing abort/release path; never reacquire the host queue. */
+  cancel(): Promise<void>;
 }

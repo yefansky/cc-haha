@@ -11,7 +11,11 @@
  * VERTEX_REGION_CLAUDE_* is prefix-matched. New providers or new routing
  * config vars (endpoint, project, region, auth) do.
  */
+export const HOST_TOOL_SEARCH_MARKER = 'CC_HAHA_HOST_TOOL_SEARCH_MODEL'
+export const HOST_TOOL_SEARCH_MODEL = 'deepseek-v4.1-flash-1017'
+
 const PROVIDER_MANAGED_ENV_VARS = new Set([
+  HOST_TOOL_SEARCH_MARKER,
   // The flag itself — settings can't unset it once the host set it
   'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
   // Provider selection

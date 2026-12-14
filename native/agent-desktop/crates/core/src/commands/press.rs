@@ -34,7 +34,19 @@ pub fn execute(
         )?;
         let process = crate::commands::helpers::process_identity(&live)?;
         pressed_process = Some(process.pid);
-        if context.physical_input_policy().is_headed() {
+        let guarded_window = if context.observation().is_some() && window.is_none() {
+            Some(crate::system::window_lookup::find_window_for_process(
+                process.clone(),
+                adapter,
+                lease.deadline(),
+            )?)
+        } else {
+            window.clone()
+        };
+        let _target = crate::context::observation::bind_target_window(
+            guarded_window.as_ref().map(|window| window.id.as_str()),
+        );
+        if context.observation().is_none() && context.physical_input_policy().is_headed() {
             match &window {
                 Some(window) => crate::actions::headed_focus::focus_exact_window(
                     window, adapter, context, &lease,

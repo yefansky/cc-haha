@@ -50,6 +50,7 @@ const COMMAND_SPECIFIC_TESTS: &[&str] = &[
     "skills",
     "session",
     "snapshot",
+    "text-input",
     "status",
     "trace",
     "wait",
@@ -152,11 +153,11 @@ fn every_cli_subcommand_has_explicit_test_coverage_classification() {
 }
 
 #[test]
-fn macos_capability_count_includes_restored_notifications() {
+fn published_cli_command_count_includes_windows_focused_text_input() {
     let commands = cli_command_names();
     assert_eq!(
         commands.len(),
-        60,
+        61,
         "the published CLI command count changed; update capability documentation"
     );
 }

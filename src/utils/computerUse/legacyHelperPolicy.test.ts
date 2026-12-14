@@ -13,3 +13,12 @@ test('legacy legal long holds retain release margin without waiting or pressing 
   }
   expect(legacyHelperTimeout('screenshot', { durationMs: Infinity })).toBe(90_000)
 })
+
+test('input batch deadline includes all explicit waits in the sequence', () => {
+  expect(legacyHelperTimeout('input_batch', { actions: [
+    { command: 'click', payload: { x: 1, y: 2 } },
+    { command: 'wait', payload: { durationMs: 100_000 } },
+    { command: 'wait', payload: { durationMs: 95_000 } },
+  ] })).toBe(205_000)
+  expect(legacyHelperTimeout('input_batch', { actions: [{ command: 'type', payload: { text: 'hello' } }] })).toBe(90_000)
+})

@@ -18,6 +18,7 @@ const root=process.argv[2],scratch=process.argv[3];
 await mkdir(join(scratch,'cc-haha'),{recursive:true});await writeFile(join(scratch,'cc-haha/computer-use-config.json'),JSON.stringify({enabled:true,authorizedApps:[],grantFlags:{}}));
 const logger={silly(){},debug(){},info(){},warn(){},error(){}};
 mock.module(root+'/src/utils/computerUse/hostAdapter.ts',()=>({getComputerUseHostAdapter:()=>({serverName:'computer-use',logger,executor:{capabilities:{platform:'win32',screenshotFiltering:'none',hostBundleId:'owned-file-test'},listRunningApps:async()=>[],listInstalledApps:async()=>[]},ensureOsPermissions:async()=>({granted:true}),isDisabled:()=>false,getSubGates:()=>({}),getAutoUnhideEnabled:()=>true,cropRawPatch:()=>null})}));
+mock.module(root+'/src/utils/computerUse/nativeArtifact.ts',()=>({resolveNativeArtifact:async()=>{throw Error('Native execution is forbidden in this read-only wrapper fixture')}}));
 const {getComputerUseMCPToolOverrides,settleComputerUseCalls}=await import(root+'/src/utils/computerUse/wrapper.tsx');
 const {cleanupComputerUseAfterTurn}=await import(root+'/src/utils/computerUse/cleanup.ts');
 const {runCleanupFunctions}=await import(root+'/src/utils/cleanupRegistry.ts');

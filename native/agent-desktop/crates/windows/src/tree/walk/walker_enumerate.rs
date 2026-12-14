@@ -64,7 +64,6 @@ pub struct TreeWalk<'a, S: TreeSource> {
     complete: bool,
     failures: Vec<AdapterError>,
     suppressed_failures: u32,
-    authorization_error: Option<AdapterError>,
 }
 
 impl<'a, S: TreeSource> TreeWalk<'a, S> {
@@ -77,7 +76,6 @@ impl<'a, S: TreeSource> TreeWalk<'a, S> {
             complete: true,
             failures: Vec::new(),
             suppressed_failures: 0,
-            authorization_error: None,
         }
     }
 
@@ -106,13 +104,6 @@ impl<'a, S: TreeSource> TreeWalk<'a, S> {
             self.note_deadline_exhausted();
             return None;
         }
-        if self.authorization_error.is_some() {
-            return None;
-        }
-        if let Err(error) = self.source.authorize(&node) {
-            self.authorization_error = Some(error);
-            return None;
-        }
         let key = self.source.identity(&node);
         if self.is_ancestor(&key, &node) {
             self.stats.traversal.cycles_skipped += 1;
@@ -132,9 +123,6 @@ impl<'a, S: TreeSource> TreeWalk<'a, S> {
                 "element tree walk retained {} ancestor entries",
                 self.ancestors.len()
             )));
-        }
-        if let Some(error) = self.authorization_error {
-            return Err(error);
         }
         let mut failures = self.failures;
         if let Some(last) = failures.last_mut() {

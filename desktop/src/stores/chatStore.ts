@@ -158,6 +158,11 @@ export type PerSessionState = {
   userDecisionResponseAttempts?: UserDecisionResponseAttempts
   historyStatus?: 'idle' | 'loading' | 'ready' | 'error'
   historyError?: string | null
+  /** Older history pages remain available beyond the currently loaded window. */
+  historyHasMoreBefore?: boolean
+  /** Oldest loaded transcript message id; pass as beforeId for the next older page. */
+  historyBeforeId?: string | null
+  historyLoadingOlder?: boolean
   streamingText: string
   streamingToolInput: string
   activeToolUseId: string | null
@@ -232,6 +237,9 @@ const DEFAULT_SESSION_STATE: PerSessionState = {
   connectionSnapshotReady: false,
   historyStatus: 'idle',
   historyError: null,
+  historyHasMoreBefore: false,
+  historyBeforeId: null,
+  historyLoadingOlder: false,
   streamingText: '',
   streamingToolInput: '',
   activeToolUseId: null,
@@ -891,6 +899,7 @@ type ChatStore = {
   stopGeneration: (sessionId: string) => void
   stopBackgroundTask: (sessionId: string, taskId: string) => void
   loadHistory: (sessionId: string, options?: { forceTranscriptBase?: boolean }) => Promise<void>
+  loadOlderHistory: (sessionId: string) => Promise<void>
   reloadHistory: (
     sessionId: string,
     guard?: {
@@ -1760,6 +1769,31 @@ function refreshCompletedTranscriptHistory(
   })
 }
 
+// A transcript replacement invalidates projections from the discarded tail.
+// Otherwise includeProjectedAsks can recreate questions that no longer exist.
+function reconcileReplacedTranscriptInteractions(
+  session: PerSessionState,
+  retainedMessages: UIMessage[],
+): Partial<PerSessionState> {
+  const retainedToolIds = new Set(retainedMessages.flatMap((message) =>
+    message.type === 'tool_use' ? [message.toolUseId] : [],
+  ))
+  return {
+    pendingPermission: null,
+    pendingPermissions: {},
+    pendingComputerUsePermission: null,
+    pendingComputerUsePermissions: {},
+    userDecisionSnapshot: session.userDecisionSnapshot
+      ? {
+          ...session.userDecisionSnapshot,
+          decisions: session.userDecisionSnapshot.decisions.filter((decision) =>
+            retainedToolIds.has(decision.decisionId)),
+        }
+      : undefined,
+    userDecisionResponseAttempts: {},
+  }
+}
+
 function reconcileCompletedTranscriptHistory(
   get: () => ChatStore,
   sessionId: string,
@@ -1927,8 +1961,60 @@ function summarizeTokenUsageFromHistory(messages: MessageEntry[]): TokenUsage | 
   }
 }
 
-async function fetchAndMapSessionHistory(sessionId: string) {
-  const { messages, taskNotifications, transcriptMessageCount } = await sessionsApi.getMessages(sessionId)
+/** Soft byte budget for one history page (UTF-8 JSON of messages). Local and bridge share this. */
+
+const backgroundHistoryBackfillInFlight = new Set<string>()
+
+function scheduleBackgroundHistoryBackfill(
+  get: () => ChatStore,
+  sessionId: string,
+) {
+  if (backgroundHistoryBackfillInFlight.has(sessionId)) return
+  backgroundHistoryBackfillInFlight.add(sessionId)
+  void (async () => {
+    try {
+      while (true) {
+        const session = get().sessions[sessionId]
+        if (!session) return
+        if (session.historyStatus !== 'ready') return
+        if (!session.historyHasMoreBefore || !session.historyBeforeId) return
+        if (session.historyLoadingOlder) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          continue
+        }
+        const beforeId = session.historyBeforeId
+        await get().loadOlderHistory(sessionId)
+        const after = get().sessions[sessionId]
+        // Stop if nothing advanced to avoid a tight loop on sticky cursors.
+        if (!after || after.historyBeforeId === beforeId) return
+        await new Promise((resolve) => setTimeout(resolve, 30))
+      }
+    } finally {
+      backgroundHistoryBackfillInFlight.delete(sessionId)
+    }
+  })()
+}
+
+const HISTORY_PAGE_MAX_BYTES = 2 * 1024 * 1024
+
+async function fetchAndMapSessionHistory(
+  sessionId: string,
+  options?: { maxBytes?: number; beforeId?: string; paged?: boolean },
+) {
+  const paged = options?.paged !== false
+  const params = paged
+    ? {
+        maxBytes: options?.maxBytes ?? HISTORY_PAGE_MAX_BYTES,
+        ...(options?.beforeId ? { beforeId: options.beforeId } : {}),
+      }
+    : undefined
+  const {
+    messages,
+    taskNotifications,
+    transcriptMessageCount,
+    hasMoreBefore,
+    nextBeforeId,
+  } = await sessionsApi.getMessages(sessionId, params)
   const uiMessages = mapHistoryMessagesToUiMessages(messages)
   const restoredNotifications = {
     ...reconstructAgentNotifications(messages),
@@ -1936,6 +2022,9 @@ async function fetchAndMapSessionHistory(sessionId: string) {
   }
   return {
     transcriptMessageCount,
+    hasMoreBefore: hasMoreBefore === true,
+    nextBeforeId: nextBeforeId ?? null,
+    rawMessages: messages,
     uiMessages,
     activeGoal: deriveActiveGoalFromMessages(uiMessages),
     restoredNotifications,
@@ -1944,6 +2033,39 @@ async function fetchAndMapSessionHistory(sessionId: string) {
     hasMessagesAfterTaskCompletion: hasUserMessagesAfterTaskCompletion(messages),
     tokenUsage: summarizeTokenUsageFromHistory(messages),
   }
+}
+
+function historyMessageKey(message: UIMessage): string {
+  if ('transcriptMessageId' in message && typeof message.transcriptMessageId === 'string' && message.transcriptMessageId) {
+    return message.transcriptMessageId
+  }
+  return message.id
+}
+
+/** Keep already-loaded older messages when a newer page refresh arrives. */
+function retainOlderLoadedHistory(
+  existing: UIMessage[],
+  pageMessages: UIMessage[],
+): UIMessage[] {
+  if (existing.length === 0) return pageMessages
+  if (pageMessages.length === 0) return existing
+  const pageKeys = new Set(pageMessages.map(historyMessageKey))
+  const oldestPageTimestamp = pageMessages[0]?.timestamp
+  const retained: UIMessage[] = []
+  for (const message of existing) {
+    const key = historyMessageKey(message)
+    if (pageKeys.has(key)) continue
+    if (
+      oldestPageTimestamp !== undefined &&
+      typeof message.timestamp === 'number' &&
+      message.timestamp > oldestPageTimestamp
+    ) {
+      // Live/newer than the restored page window — keep via normal live merge paths instead.
+      continue
+    }
+    retained.push(message)
+  }
+  return [...retained, ...pageMessages]
 }
 
 const historyLoadsInFlight = new Map<string, Promise<void>>()
@@ -2112,6 +2234,17 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           userDecisionSnapshot: undefined,
           userDecisionResponseAttempts: existing?.userDecisionResponseAttempts ?? {},
           messages: existing?.messages ?? [],
+          // Keep paged history window + cursors across disconnect/reconnect.
+          // Closing a tab still goes through disconnectSession and deletes state.
+          ...(existing?.messages?.length
+            ? {
+                historyStatus: existing.historyStatus ?? 'idle',
+                historyError: existing.historyError ?? null,
+                historyHasMoreBefore: existing.historyHasMoreBefore === true,
+                historyBeforeId: existing.historyBeforeId ?? null,
+                historyLoadingOlder: false,
+              }
+            : {}),
           activeGoal: existing?.activeGoal ?? null,
           composerDraft: existing?.composerDraft ?? null,
           repositoryLaunchDraft: existing?.repositoryLaunchDraft ?? null,
@@ -2185,7 +2318,16 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     }
 
     if (!options?.minimalBootstrap) {
-      get().loadHistory(sessionId)
+      const restored = get().sessions[sessionId]
+      if (
+        restored?.historyStatus === 'ready' &&
+        (restored.messages?.length ?? 0) > 0
+      ) {
+        // Reconnect with an already-paged window: keep cache/cursors, only backfill.
+        scheduleBackgroundHistoryBackfill(get, sessionId)
+      } else {
+        get().loadHistory(sessionId)
+      }
       sessionsApi.getSlashCommands(sessionId)
         .then(({ commands }) => {
           if (get().sessions[sessionId]) {
@@ -2279,7 +2421,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         ? session.messages.slice(0, replaceFromIndex)
         : session.messages
 
-      const newMessages = pendingAssistantText.trim()
+      const newMessages = replaceFromIndex < 0 && pendingAssistantText.trim()
         ? appendAssistantTextMessage(retainedMessages, pendingAssistantText, now)
         : [...retainedMessages]
       if (!isMemberSession && allTasksDone) {
@@ -2314,6 +2456,9 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           ...s.sessions,
           [sessionId]: {
             ...session,
+            ...(replaceFromIndex >= 0
+              ? reconcileReplacedTranscriptInteractions(session, retainedMessages)
+              : {}),
             messages: newMessages,
             chatState: 'thinking',
             historyMutationEpoch: (session.historyMutationEpoch ?? 0) + 1,
@@ -2755,6 +2900,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         })
         const {
           transcriptMessageCount,
+          hasMoreBefore,
+          nextBeforeId,
           uiMessages,
           activeGoal,
           restoredNotifications,
@@ -2765,6 +2912,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         } = await fetchAndMapSessionHistory(sessionId)
         const expectedMessageCount = useSessionStore.getState().sessions
           .find((session) => session.id === sessionId)?.messageCount
+        // Integrity uses full transcriptMessageCount, not the paged messages.length.
         if (
           expectedMessageCount !== undefined &&
           transcriptMessageCount !== undefined &&
@@ -2802,12 +2950,17 @@ export const useChatStore = create<ChatStore>((set, get) => ({
                 s.backgroundAgentTasks ?? {},
                 restoredBackgroundTasks,
               )
+              const historyWindow = retainOlderLoadedHistory(s.messages, uiMessages)
+              const retainedOlder = historyWindow.length > uiMessages.length
               const liveMessages = mergeBackgroundTaskMessages(
-                s.messages,
+                historyWindow,
                 backgroundAgentTasks,
               )
               const messages = useTranscriptBase
-                ? mergePartialLiveMessagesIntoRestoredHistory(uiMessages, liveMessages)
+                ? mergePartialLiveMessagesIntoRestoredHistory(
+                    retainedOlder ? historyWindow : uiMessages,
+                    liveMessages,
+                  )
                 : mergeRestoredHistoryIntoLiveMessages(liveMessages, uiMessages)
               const reconciled = reconcilePendingBackgroundTaskStopFailures(
                 s,
@@ -2817,6 +2970,13 @@ export const useChatStore = create<ChatStore>((set, get) => ({
               return {
                 historyStatus: 'ready',
                 historyError: null,
+                historyHasMoreBefore: retainedOlder
+                  ? Boolean(s.historyHasMoreBefore)
+                  : hasMoreBefore,
+                historyBeforeId: retainedOlder
+                  ? (s.historyBeforeId ?? nextBeforeId)
+                  : nextBeforeId,
+                historyLoadingOlder: false,
                 activeGoal: activeGoal ?? s.activeGoal ?? null,
                 agentTaskNotifications: { ...restoredNotifications, ...s.agentTaskNotifications },
                 backgroundAgentTasks,
@@ -2838,6 +2998,9 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             return {
               historyStatus: 'ready',
               historyError: null,
+              historyHasMoreBefore: hasMoreBefore,
+              historyBeforeId: nextBeforeId,
+              historyLoadingOlder: false,
               activeGoal,
               agentTaskNotifications: { ...restoredNotifications, ...s.agentTaskNotifications },
               backgroundAgentTasks,
@@ -2855,6 +3018,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           return
         }
         historyLoadAbortRetries.delete(sessionId)
+        // Newest page is visible; keep fetching older pages one-by-one in the background.
+        scheduleBackgroundHistoryBackfill(get, sessionId)
         if (lastTodos && lastTodos.length > 0) {
           const taskStore = useCLITaskStore.getState()
           if (taskStore.sessionId === sessionId && taskStore.tasks.length === 0) taskStore.setTasksFromTodos(lastTodos, sessionId)
@@ -2910,6 +3075,91 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     return load
   },
 
+  loadOlderHistory: async (sessionId) => {
+    const session = get().sessions[sessionId]
+    if (!session) return
+    if (session.historyStatus !== 'ready') return
+    if (!session.historyHasMoreBefore) return
+    if (session.historyLoadingOlder) return
+    const beforeId = session.historyBeforeId
+    if (!beforeId) return
+
+    set((state) => ({
+      sessions: updateSessionIn(state.sessions, sessionId, () => ({
+        historyLoadingOlder: true,
+      })),
+    }))
+
+    try {
+      const {
+        hasMoreBefore,
+        nextBeforeId,
+        uiMessages,
+        restoredNotifications,
+        restoredBackgroundTasks,
+      } = await fetchAndMapSessionHistory(sessionId, { beforeId })
+
+      set((state) => {
+        const current = state.sessions[sessionId]
+        if (!current) return state
+        // Drop the load if the user switched away or a full reload replaced the window.
+        if (current.historyBeforeId !== beforeId) {
+          return {
+            sessions: updateSessionIn(state.sessions, sessionId, () => ({
+              historyLoadingOlder: false,
+            })),
+          }
+        }
+        const existingKeys = new Set(current.messages.map(historyMessageKey))
+        const olderOnly = uiMessages.filter((message) => !existingKeys.has(historyMessageKey(message)))
+        if (olderOnly.length === 0) {
+          return {
+            sessions: updateSessionIn(state.sessions, sessionId, () => ({
+              historyHasMoreBefore: hasMoreBefore,
+              historyBeforeId: nextBeforeId ?? current.historyBeforeId ?? null,
+              historyLoadingOlder: false,
+            })),
+          }
+        }
+        const backgroundAgentTasks = mergeBackgroundAgentTaskRecords(
+          current.backgroundAgentTasks ?? {},
+          restoredBackgroundTasks,
+        )
+        const messages = mergeBackgroundTaskMessages(
+          [...olderOnly, ...current.messages],
+          backgroundAgentTasks,
+        )
+        return {
+          sessions: updateSessionIn(state.sessions, sessionId, (s) => ({
+            historyHasMoreBefore: hasMoreBefore,
+            historyBeforeId: nextBeforeId ?? s.historyBeforeId ?? null,
+            historyLoadingOlder: false,
+            agentTaskNotifications: { ...restoredNotifications, ...s.agentTaskNotifications },
+            backgroundAgentTasks,
+            ...reconcilePendingBackgroundTaskStopFailures(
+              s,
+              backgroundAgentTasks,
+              messages,
+            ),
+          })),
+        }
+      })
+    } catch (error) {
+      set((state) => ({
+        sessions: updateSessionIn(state.sessions, sessionId, () => ({
+          historyLoadingOlder: false,
+          // Keep the already-visible latest page; surface older-page failure separately.
+          historyError: error instanceof Error ? error.message : String(error),
+        })),
+      }))
+    } finally {
+      const latest = get().sessions[sessionId]
+      if (latest?.historyHasMoreBefore && latest.historyStatus === 'ready') {
+        scheduleBackgroundHistoryBackfill(get, sessionId)
+      }
+    }
+  },
+
   reloadHistory: async (sessionId, guard) => {
     const reloadGeneration = (historyReloadGenerations.get(sessionId) ?? 0) + 1
     historyReloadGenerations.set(sessionId, reloadGeneration)
@@ -2918,6 +3168,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       const pendingLoad = historyLoadsInFlight.get(sessionId)
       if (pendingLoad) await pendingLoad
       const {
+        hasMoreBefore,
+        nextBeforeId,
         uiMessages,
         activeGoal,
         restoredNotifications,
@@ -2949,15 +3201,26 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           session.backgroundAgentTasks ?? {},
           restoredBackgroundTasks,
         )
-        const messages = mergeBackgroundTaskMessages(uiMessages, backgroundAgentTasks)
+        // Prefer not to wipe already-loaded older pages on a latest-page refresh.
+        const retainedHistory = retainOlderLoadedHistory(session.messages, uiMessages)
+        const messages = mergeBackgroundTaskMessages(retainedHistory, backgroundAgentTasks)
+        const retainedOlder = retainedHistory.length > uiMessages.length
         historyApplied = true
         return {
           sessions: updateSessionIn(state.sessions, sessionId, () => ({
             historyStatus: 'ready',
             historyError: null,
+            historyHasMoreBefore: retainedOlder
+              ? Boolean(session.historyHasMoreBefore)
+              : hasMoreBefore,
+            historyBeforeId: retainedOlder
+              ? (session.historyBeforeId ?? nextBeforeId)
+              : nextBeforeId,
+            historyLoadingOlder: false,
             activeGoal,
             agentTaskNotifications: { ...restoredNotifications, ...session.agentTaskNotifications },
             backgroundAgentTasks,
+            ...reconcileReplacedTranscriptInteractions(session, retainedHistory),
             tokenUsage: tokenUsage ?? session.tokenUsage,
             chatState: 'idle',
             activeThinkingId: null,

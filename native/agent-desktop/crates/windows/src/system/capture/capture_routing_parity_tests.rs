@@ -116,9 +116,11 @@ fn screenshot_user_path_bypasses_private_policy_that_refuses_reparse() {
 
     let response = screenshot::execute(
         ScreenshotArgs {
+            target_window_id: None,
             app: None,
             window_id: None,
             screen: None,
+            display_id: None,
             output_path: Some(user_path.clone()),
         },
         &adapter,

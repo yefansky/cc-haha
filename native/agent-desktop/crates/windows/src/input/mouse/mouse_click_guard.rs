@@ -1,10 +1,7 @@
 //! Click delivery/release-guard state.
 //!
-//! Arms immediately before each mouse-down and disarms only after the
-//! matching up posts; `Drop` is the sole place that posts a corrective up
-//! when the sequence aborts mid-click. Cleanup is best-effort like every
-//! other post here: `SendInput`'s return value is never treated as delivery
-//! evidence (A9-3).
+//! Arms only after an accepted mouse-down. Explicit finalization records the
+//! corrective up acceptance; Drop remains a fallback without ACK authority.
 
 use crate::input::mouse::mouse_send::{button_input, post_mouse_inputs};
 use crate::input::release_state::ReleaseState;
@@ -14,6 +11,8 @@ pub(crate) const CLICK_SUGGESTION: &str = "Inspect whether a mouse button may st
 pub(crate) struct ClickReleaseGuard {
     up_flag: u32,
     state: ReleaseState,
+    ticket: crate::input::release_ack::Ticket,
+    finalized: bool,
 }
 
 impl ClickReleaseGuard {
@@ -21,6 +20,8 @@ impl ClickReleaseGuard {
         Self {
             up_flag,
             state: ReleaseState::default(),
+            ticket: crate::input::release_ack::Ticket::new(),
+            finalized: false,
         }
     }
 
@@ -35,14 +36,34 @@ impl ClickReleaseGuard {
     pub(crate) fn should_release(&self) -> bool {
         self.state.should_release()
     }
+
+    pub(crate) fn finalize(&mut self) -> Result<(), agent_desktop_core::AdapterError> {
+        if self.finalized {
+            return Ok(());
+        }
+        let release = if self.should_release() {
+            crate::input::release_ack::cleanup(|| post_mouse_inputs(&[button_input(self.up_flag)]))
+        } else {
+            Ok(())
+        };
+        if release.is_ok() {
+            self.disarm();
+        }
+        if release.is_err() {
+            self.ticket.failed();
+        }
+        self.ticket.finish();
+        self.finalized = true;
+        release
+    }
 }
 
 impl Drop for ClickReleaseGuard {
     fn drop(&mut self) {
-        if !self.should_release() {
+        if self.finalized || !self.should_release() {
             return;
         }
-        post_mouse_inputs(&[button_input(self.up_flag)]);
+        let _ = post_mouse_inputs(&[button_input(self.up_flag)]);
     }
 }
 

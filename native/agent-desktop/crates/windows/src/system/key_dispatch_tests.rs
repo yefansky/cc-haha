@@ -261,27 +261,30 @@ fn focus_fallback_background_target_fails_closed_without_activation() {
 
 #[cfg(target_os = "windows")]
 #[test]
-fn higher_integrity_is_perm_denied_not_delivered_before_synthesis() {
+fn higher_integrity_does_not_preempt_key_delivery_or_query_target_token() {
     let _stage = crate::tree::fixture::fixture_window::on_screen_stage();
-    let (_fixture, identity) = staged_hosted_target();
+    let (fixture, identity) = staged_hosted_target();
+    let staged = stage_as_foreground(&fixture);
     synthesis_probe::reset();
-    let error = force_higher_integrity::with(|| {
-        press_for_app_impl(
+    crate::input::keyboard_send_fake_sink::reset();
+    crate::input::elevation::token_probe::with_higher_target(|| {
+        let result = press_for_app_impl(
             identity,
             &combo_a(),
             InteractionPolicy::headed(),
             deadline(10_000),
-        )
-        .expect_err("higher integrity")
+        );
+        assert_eq!(crate::input::elevation::token_probe::target_reads(), 0);
+        if staged {
+            result.expect("a ready target reaches the OS sender without an integrity gate");
+            assert_eq!(synthesis_probe::count(), 1);
+            assert!(!crate::input::keyboard_send_fake_sink::recorded().is_empty());
+        } else {
+            let error = result.expect_err("an unavailable foreground still reports its real cause");
+            assert_ne!(error.code, ErrorCode::PermDenied);
+            assert_eq!(synthesis_probe::count(), 0);
+        }
     });
-    assert_eq!(error.code, ErrorCode::PermDenied);
-    assert_not_delivered(&error);
-    assert!(
-        error.message.contains("integrity"),
-        "must use the input-worded elevation denial, got {}",
-        error.message
-    );
-    assert_eq!(synthesis_probe::count(), 0);
 }
 
 #[cfg(target_os = "windows")]

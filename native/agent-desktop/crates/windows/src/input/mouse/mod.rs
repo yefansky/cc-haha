@@ -1,17 +1,6 @@
-//! `InputOps::mouse_event`: `SendInput` mouse synthesis.
-//!
-//! Bare-coordinate path: `hover`/`mouse-move`/`mouse-click`/
-//! `mouse-wheel` are all `--xy`, headed-only, and carry no target window to
-//! verify, so there is no window-identity gate here - `--headed` is the
-//! guard, enforced upstream. FFI reaches this method directly
-//! (`crates/ffi/src/input/mouse.rs`), bypassing the core command layer, so
-//! the guarantees core's commands validate are re-enforced here too: point
-//! validity, click-count bounds, and the held-edge rejection.
-//!
-//! Delivery is best-effort throughout: `SendInput`'s return value is never
-//! treated as evidence (A9-3), so every post here is fire-and-forget and
-//! `Ok(())` follows injection rather than a re-read this method has no way
-//! to perform for a bare coordinate.
+//! Physical mouse synthesis with SendInput acceptance accounting.
+//! Accepted moves are read back before dependent click/wheel events.
+//! Bare coordinates retain their existing headed policy; standalone holds stay unsupported.
 
 use std::time::Duration;
 
@@ -40,20 +29,26 @@ const CLICK_HOLD_DELAY: Duration = Duration::from_millis(10);
 const CLICK_GAP_DELAY: Duration = Duration::from_millis(20);
 
 pub(crate) fn synthesize_mouse(event: MouseEvent, deadline: Deadline) -> Result<(), AdapterError> {
-    crate::host_policy::check()?;
-    deadline.ensure_remaining()?;
-    event.point.validate()?;
-    match event.kind {
-        MouseEventKind::Down | MouseEventKind::Up => Err(standalone_state_error()),
-        MouseEventKind::Move => dispatch_move(&event),
-        MouseEventKind::Click { count } => {
-            validate_mouse_click_count(count)?;
-            dispatch_click(&event, count, deadline)
-        }
-        MouseEventKind::Wheel { delta_x, delta_y } => {
-            dispatch_wheel(&event, delta_x, delta_y, deadline)
-        }
-    }
+    crate::input::send_count::capture(|| {
+        crate::input::release_ack::route(|| {
+            crate::host_policy::check()?;
+            deadline.ensure_remaining()?;
+            event.point.validate()?;
+            crate::input::observation_guard::pointer(&event.point, deadline)?;
+            match event.kind {
+                MouseEventKind::Down | MouseEventKind::Up => Err(standalone_state_error()),
+                MouseEventKind::Move => dispatch_move(&event),
+                MouseEventKind::Click { count } => {
+                    validate_mouse_click_count(count)?;
+                    dispatch_click(&event, count, deadline)
+                }
+                MouseEventKind::Wheel { delta_x, delta_y } => {
+                    dispatch_wheel(&event, delta_x, delta_y, deadline)
+                }
+            }
+        })
+    })
+    .map(|(value, _)| value)
 }
 
 pub(crate) fn standalone_state_error() -> AdapterError {
@@ -73,7 +68,8 @@ pub(crate) fn standalone_state_error() -> AdapterError {
 
 fn dispatch_move(event: &MouseEvent) -> Result<(), AdapterError> {
     let normalized = mouse_coord::normalize_point(&event.point);
-    post_mouse_inputs(&[move_input(normalized)]);
+    post_mouse_inputs(&[move_input(normalized)])?;
+    pointer_readback::verify(&event.point)?;
     Ok(())
 }
 
@@ -81,10 +77,10 @@ fn dispatch_click(event: &MouseEvent, count: u32, deadline: Deadline) -> Result<
     crate::host_policy::check()?;
     deadline.ensure_remaining()?;
     let normalized = mouse_coord::normalize_point(&event.point);
-    let mut modifiers = press_modifiers(&event.modifiers);
-    let result = post_click_sequence(&event.button, normalized, count, deadline);
-    modifiers.release();
-    result
+    let mut modifiers = press_modifiers(&event.modifiers)?;
+    let result = post_click_sequence(&event.button, normalized, count, &event.point, deadline);
+    let release = modifiers.finalize(result.is_err());
+    result.and(release)
 }
 
 /// Delivery accounting spans the whole sequence while cleanup stays per
@@ -96,20 +92,23 @@ fn post_click_sequence(
     button: &MouseButton,
     normalized: NormalizedPoint,
     count: u32,
+    point: &agent_desktop_core::Point,
     deadline: Deadline,
 ) -> Result<(), AdapterError> {
-    post_mouse_inputs(&[move_input(normalized)]);
+    post_mouse_inputs(&[move_input(normalized)])?;
+    pointer_readback::verify(point)?;
     let (down_flag, up_flag) = button_flags(button);
     let mut sequence = ReleaseState::default();
     for click_index in 0..count {
         if let Err(error) = crate::host_policy::check().and_then(|()| deadline.ensure_remaining()) {
             return Err(sequence.enrich_error(error, CLICK_SUGGESTION));
         }
+        crate::input::observation_guard::pointer(point, deadline)?;
         let mut guard = ClickReleaseGuard::new(up_flag);
-        let outcome = click_once(down_flag, up_flag, &mut guard, &mut sequence, deadline);
-        if let Err(error) = outcome {
-            return Err(sequence.enrich_error(error, CLICK_SUGGESTION));
-        }
+        let outcome = click_once(down_flag, up_flag, &mut guard, &mut sequence, deadline)
+            .map_err(|error| sequence.enrich_error(error, CLICK_SUGGESTION));
+        let release = guard.finalize();
+        outcome.and(release)?;
         if click_index + 1 < count
             && let Err(error) = sleep_bounded(deadline, CLICK_GAP_DELAY)
         {
@@ -126,12 +125,12 @@ fn click_once(
     sequence: &mut ReleaseState,
     deadline: Deadline,
 ) -> Result<(), AdapterError> {
+    post_mouse_inputs(&[button_input(down_flag)])?;
     guard.arm();
     sequence.arm();
-    post_mouse_inputs(&[button_input(down_flag)]);
     sequence.mark_delivered();
     sleep_bounded(deadline, CLICK_HOLD_DELAY)?;
-    post_mouse_inputs(&[button_input(up_flag)]);
+    post_mouse_inputs(&[button_input(up_flag)])?;
     sequence.mark_delivered();
     guard.disarm();
     sequence.disarm();
@@ -153,11 +152,12 @@ fn dispatch_wheel(
         ));
     }
     let normalized = mouse_coord::normalize_point(&event.point);
-    post_mouse_inputs(&[move_input(normalized)]);
-    let mut modifiers = press_modifiers(&event.modifiers);
+    post_mouse_inputs(&[move_input(normalized)])?;
+    pointer_readback::verify(&event.point)?;
+    let mut modifiers = press_modifiers(&event.modifiers)?;
     let result = post_wheel_chunks(y_chunks, x_chunks, deadline);
-    modifiers.release();
-    result
+    let release = modifiers.finalize(result.is_err());
+    result.and(release)
 }
 
 /// A large delta is split across several events, so a deadline crossed
@@ -181,7 +181,7 @@ fn post_wheel_chunks(
             {
                 return Err(delivered.enrich_error(error, WHEEL_SUGGESTION));
             }
-            post_mouse_inputs(&[wheel_input(flag, lines)]);
+            post_mouse_inputs(&[wheel_input(flag, lines)])?;
             delivered.mark_delivered();
         }
     }
@@ -285,3 +285,9 @@ mod tests;
 #[cfg(all(test, target_os = "windows"))]
 #[path = "mouse_wheel_tests.rs"]
 mod wheel_tests;
+
+mod pointer_readback;
+
+#[cfg(all(test, target_os = "windows"))]
+#[path = "acceptance_tests.rs"]
+mod acceptance_tests;

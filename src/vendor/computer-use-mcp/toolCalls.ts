@@ -44,6 +44,7 @@ import type {
   InstalledApp,
   ScreenshotResult,
 } from "./executor.js";
+import { InputBatchError, type InputBatchAction, type InputBatchResult } from "./executor.js";
 import { isSystemKeyCombo } from "./keyBlocklist.js";
 import { validateClickTarget } from "./pixelCompare.js";
 import { SENTINEL_BUNDLE_IDS } from "./sentinelApps.js";
@@ -60,6 +61,7 @@ import type {
   Logger,
   ResolvedAppRequest,
   TeachStepRequest,
+  PreparedTeachExecution,
 } from "./types.js";
 
 /**
@@ -224,6 +226,7 @@ function scaleCoord(
   display: DisplayGeometry,
   lastScreenshot: ScreenshotResult | undefined,
   logger: Logger,
+  platform?: "darwin" | "win32",
 ): { x: number; y: number } {
   if (mode === "normalized_0_100") {
     // Origin offset targets the selected display in virtual-screen space.
@@ -251,6 +254,12 @@ function scaleCoord(
     };
   }
 
+  // Without a captured image, Windows pixels are native display pixels.
+  if (platform === "win32") return {
+    x: Math.round(rawX) + display.originX,
+    y: Math.round(rawY) + display.originY,
+  };
+
   // Cold start: model sent pixel coords without having taken a screenshot.
   // Degenerate — fall back to the old /sf behavior and warn.
   logger.warn(
@@ -261,6 +270,18 @@ function scaleCoord(
     x: Math.round(rawX / display.scaleFactor) + display.originX,
     y: Math.round(rawY / display.scaleFactor) + display.originY,
   };
+}
+
+async function coordinateDisplay(
+  adapter: ComputerUseHostAdapter,
+  overrides: ComputerUseOverrides,
+): Promise<DisplayGeometry> {
+  const shot = overrides.lastScreenshot;
+  if (adapter.executor.capabilities.platform === "win32" && overrides.coordinateMode === "pixels" && shot) {
+    return { width: shot.displayWidth, height: shot.displayHeight, scaleFactor: 1,
+      originX: shot.originX, originY: shot.originY, displayId: shot.displayId };
+  }
+  return adapter.executor.getDisplaySize(overrides.selectedDisplayId);
 }
 
 /**
@@ -418,6 +439,9 @@ async function runInputActionGates(
   subGates: CuSubGates,
   actionKind: CuActionKind,
 ): Promise<CuCallToolResult | null> {
+  // Windows physical input follows the desktop like the user keyboard/mouse.
+  if (adapter.executor.capabilities.platform === "win32") return null;
+
   // Step A+B — hide non-allowlisted apps + defocus us. Sub-gated. After this
   // runs, the frontmost gate below becomes a rare edge-case detector (something
   // popped up between prepare and action) rather than a normal-path blocker.
@@ -552,8 +576,7 @@ async function runInputActionGates(
  * Returns null on pass (target is tier-"click"/"full", or desktop/Finder/us),
  * error-result on block.
  *
- * When `appUnderPoint` returns null (desktop, or platform without hit-test),
- * falls through — the frontmost check in `runInputActionGates` already ran.
+ * Windows physical input does not use this app-permission gate.
  */
 async function runHitTestGate(
   adapter: ComputerUseHostAdapter,
@@ -563,8 +586,11 @@ async function runHitTestGate(
   y: number,
   actionKind: CuActionKind,
 ): Promise<CuCallToolResult | null> {
+  // Windows physical input follows the desktop like the user keyboard/mouse.
+  if (adapter.executor.capabilities.platform === "win32") return null;
+
   const target = await adapter.executor.appUnderPoint(x, y);
-  if (!target) return null; // desktop / nothing under point / platform no-op
+  if (!target) return null; // Preserve the macOS desktop/no-op contract.
 
   // Finder (desktop, file dialogs) is always clickable — same exemption as
   // runInputActionGates. Our own overlay is filtered by Swift (pid != self).
@@ -827,6 +853,13 @@ async function handleRequestAccess(
   overrides: ComputerUseOverrides,
   tccState: { accessibility: boolean; screenRecording: boolean } | undefined,
 ): Promise<CuCallToolResult> {
+  if (adapter.executor.capabilities.platform === "win32" && args.clipboardRead !== true && args.clipboardWrite !== true) {
+    return okJson({
+      granted: [], denied: [], inputMode: "desktop",
+      guidance: "Windows keyboard, mouse and screenshots use the current desktop without individual application grants. Call the action directly. request_access is only needed for explicit clipboard read/write.",
+    });
+  }
+
   if (!overrides.onPermissionRequest) {
     return errorResult(
       "This session was not wired with a permission handler. Computer control is not available here.",
@@ -892,7 +925,7 @@ async function handleRequestAccess(
     );
   }
 
-  const rawApps = args.apps;
+  const rawApps = adapter.executor.capabilities.platform === "win32" ? [] : args.apps;
   if (!Array.isArray(rawApps) || !rawApps.every((a) => typeof a === "string")) {
     return errorResult('"apps" must be an array of strings.', "bad_args");
   }
@@ -905,13 +938,10 @@ async function handleRequestAccess(
   if (typeof args.clipboardWrite === "boolean") {
     requestedFlags.clipboardWrite = args.clipboardWrite;
   }
-  if (typeof args.systemKeyCombos === "boolean") {
+  if (adapter.executor.capabilities.platform !== "win32" && typeof args.systemKeyCombos === "boolean") {
     requestedFlags.systemKeyCombos = args.systemKeyCombos;
   }
 
-  if (process.platform === "win32" && process.arch === "x64" && typeof args.globalDesktop === "boolean") {
-    requestedFlags.globalDesktop = args.globalDesktop;
-  }
 
   const {
     needDialog,
@@ -920,13 +950,10 @@ async function handleRequestAccess(
     tieredApps,
     userDenied,
     policyDenied,
-  } = await buildAccessRequest(
-    adapter,
-    apps,
-    overrides.allowedApps,
-    new Set(overrides.userDeniedBundleIds),
-    overrides.selectedDisplayId,
-  );
+  } = adapter.executor.capabilities.platform === "win32"
+    ? { needDialog: [], skipDialogGrants: [], willHide: [], tieredApps: [], userDenied: [], policyDenied: [] }
+    : await buildAccessRequest(adapter, apps, overrides.allowedApps,
+        new Set(overrides.userDeniedBundleIds), overrides.selectedDisplayId);
 
   let dialogGranted: AppGrant[] = [];
   let dialogDenied: Array<{
@@ -1536,6 +1563,7 @@ interface ValidatedTeachStep {
   nextPreview: string;
   anchorLogical: TeachStepRequest["anchorLogical"];
   actions: Array<Record<string, unknown>>;
+  prepared?: PreparedTeachExecution;
 }
 
 /**
@@ -1589,6 +1617,7 @@ async function validateTeachStepArgs(
   }
 
   let anchorLogical: TeachStepRequest["anchorLogical"];
+  let anchorTuple: [number, number] | undefined;
   if (raw.anchor !== undefined) {
     const anchor = raw.anchor;
     if (
@@ -1603,24 +1632,30 @@ async function validateTeachStepArgs(
         `${label}: "anchor" must be a [x, y] number tuple or omitted.`,
       );
     }
-    const display = await adapter.executor.getDisplaySize(
-      overrides.selectedDisplayId,
-    );
+    anchorTuple = [anchor[0], anchor[1]];
+  }
+  const prepared = await overrides.unifiedTeaching?.prepare(
+    actions as Array<Record<string, unknown>>, anchorTuple,
+  );
+  if (anchorTuple && (!prepared || prepared.legacyAnchor)) {
+    const display = await coordinateDisplay(adapter, overrides);
     anchorLogical = scaleCoord(
-      anchor[0],
-      anchor[1],
+      anchorTuple[0],
+      anchorTuple[1],
       overrides.coordinateMode,
       display,
       overrides.lastScreenshot,
       adapter.logger,
+      adapter.executor.capabilities.platform,
     );
   }
 
   return {
     explanation,
     nextPreview,
-    anchorLogical,
+    anchorLogical: prepared && !prepared.legacyAnchor ? prepared.anchorLogical : anchorLogical,
     actions: actions as Array<Record<string, unknown>>,
+    prepared,
   };
 }
 
@@ -1628,6 +1663,7 @@ async function validateTeachStepArgs(
 type TeachStepOutcome =
   | { kind: "exit" }
   | { kind: "ok"; results: BatchActionResult[] }
+  | { kind: "host_result"; result: CuCallToolResult }
   | {
       kind: "action_error";
       executed: number;
@@ -1638,6 +1674,14 @@ type TeachStepOutcome =
        *  when the failure happened inside a batch. */
       telemetry: CuCallTelemetry | undefined;
     };
+
+async function cancelTeachExecution(
+  adapter: ComputerUseHostAdapter,
+  overrides: ComputerUseOverrides,
+): Promise<void> {
+  try { await overrides.unifiedTeaching?.cancel(); }
+  finally { await releaseHeldMouse(adapter); }
+}
 
 /**
  * Show the tooltip, block for Next/Exit, run actions on Next.
@@ -1669,7 +1713,7 @@ async function executeTeachStep(
     // The host's Exit handler also calls stopSession, so the turn is
     // already unwinding. Caller decides what to return for the transcript.
     // A PREVIOUS step's left_mouse_down may have left the OS button held.
-    await releaseHeldMouse(adapter);
+    await cancelTeachExecution(adapter, overrides);
     return { kind: "exit" };
   }
 
@@ -1680,7 +1724,22 @@ async function executeTeachStep(
     return { kind: "ok", results: [] };
   }
 
-  if (subGates.hideBeforeAction) {
+  if (step.prepared) {
+    if (overrides.isAborted?.()) {
+      await cancelTeachExecution(adapter, overrides);
+      return { kind: "exit" };
+    }
+    let result: CuCallToolResult;
+    try { result = await step.prepared.execute(); }
+    catch (error) {
+      await cancelTeachExecution(adapter, overrides);
+      throw error;
+    }
+    if (result.isError) await cancelTeachExecution(adapter, overrides);
+    return { kind: "host_result", result };
+  }
+
+  if (adapter.executor.capabilities.platform !== "win32" && subGates.hideBeforeAction) {
     const hidden = await adapter.executor.prepareForAction(
       overrides.allowedApps.map((a) => a.bundleId),
       overrides.selectedDisplayId,
@@ -1758,12 +1817,19 @@ async function appendTeachScreenshot(
   overrides: ComputerUseOverrides,
   subGates: CuSubGates,
 ): Promise<CuCallToolResult> {
-  const shotResult = await handleScreenshot(adapter, overrides, subGates);
+  let shotResult: CuCallToolResult;
+  if (overrides.unifiedTeaching) {
+    try { shotResult = await overrides.unifiedTeaching.observe(); }
+    catch (error) {
+      return okJson({ ...asRecord(resultJson), observation_error: error instanceof Error ? error.message : String(error) });
+    }
+  } else shotResult = await handleScreenshot(adapter, overrides, subGates);
   if (shotResult.isError) {
     // Hide+screenshot failed (rare — e.g. SCContentFilter error). Don't
     // tank the step; just omit the image. Model will call screenshot
     // itself and see the real error.
-    return okJson(resultJson);
+    return okJson(overrides.unifiedTeaching
+      ? { ...asRecord(resultJson), observation_error: firstTextContent(shotResult) } : resultJson);
   }
   return {
     content: [
@@ -1776,6 +1842,24 @@ async function appendTeachScreenshot(
     // For serverDef.ts to stash. Next teach_step.anchor scales against this.
     screenshot: shotResult.screenshot,
   };
+}
+
+function hostTeachResult(result: CuCallToolResult): Record<string, unknown> {
+  const output = firstTextContent(result);
+  let value: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(output);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid teaching execution result");
+    value = parsed as Record<string, unknown>;
+  } catch (error) {
+    // The original compatibility dispatcher also returns plain-text errors.
+    // Preserve that evidence without claiming which actions were not sent.
+    if (result.isError) return { executed: 0, results: [], remaining: null, error: output };
+    throw error;
+  }
+  const { completed, ...evidence } = value;
+  const results = Array.isArray(completed) ? completed : [];
+  return { executed: results.length, results, ...evidence };
 }
 
 /**
@@ -1807,6 +1891,11 @@ async function handleTeachStep(
 
   if (outcome.kind === "exit") {
     return okJson({ exited: true });
+  }
+  if (outcome.kind === "host_result") {
+    const value = hostTeachResult(outcome.result);
+    if (outcome.result.isError) return { ...okJson(value, outcome.result.telemetry), isError: true };
+    return appendTeachScreenshot(value, adapter, overrides, subGates);
   }
   if (outcome.kind === "action_error") {
     return okJson(
@@ -1885,13 +1974,24 @@ async function handleTeachBatch(
   }
 
   const allResults: BatchActionResult[][] = [];
+  const hostExecutions: unknown[] = [];
   for (const [i, step] of steps.entries()) {
     const outcome = await executeTeachStep(step, adapter, overrides, subGates);
 
     if (outcome.kind === "exit") {
       return okJson({ exited: true, stepsCompleted: i });
     }
-    if (outcome.kind === "action_error") {
+      if (outcome.kind === "host_result") {
+      const value = hostTeachResult(outcome.result);
+      if (outcome.result.isError) return {
+        ...okJson({ ...value, stepsCompleted: i, stepFailed: i, results: allResults }, outcome.result.telemetry),
+        isError: true,
+      };
+      allResults.push(value.results as BatchActionResult[]);
+      hostExecutions.push(value.execution);
+      continue;
+    }
+  if (outcome.kind === "action_error") {
       return okJson(
         {
           stepsCompleted: i,
@@ -1909,7 +2009,8 @@ async function handleTeachBatch(
 
   // Final screenshot only if any step ran actions (screen changed).
   const screenChanged = steps.some((s) => s.actions.length > 0);
-  const resultJson = { stepsCompleted: steps.length, results: allResults };
+  const resultJson = { stepsCompleted: steps.length, results: allResults,
+    ...(hostExecutions.length ? { execution: hostExecutions } : {}) };
   if (!screenChanged) {
     return okJson(resultJson);
   }
@@ -2029,7 +2130,7 @@ async function handleScreenshot(
   subGates: CuSubGates,
 ): Promise<CuCallToolResult> {
   // §2 — empty allowlist → tool error, no screenshot.
-  if (overrides.allowedApps.length === 0) {
+  if (adapter.executor.capabilities.platform !== "win32" && overrides.allowedApps.length === 0) {
     return errorResult(
       "No applications are granted for this session. Call request_access first.",
       "allowlist_empty",
@@ -2056,7 +2157,7 @@ async function handleScreenshot(
       // Keep the hideBeforeAction sub-gate independently rollable —
       // atomic path honors the same toggle the non-atomic path checks
       // at the prepareForAction call site.
-      doHide: subGates.hideBeforeAction,
+      doHide: adapter.executor.capabilities.platform !== "win32" && subGates.hideBeforeAction,
     });
 
     // Non-atomic path's takeScreenshotWithRetry has a MIN_SCREENSHOT_BYTES
@@ -2147,7 +2248,7 @@ async function handleScreenshot(
   // out, but the pixels BELOW it are what the model would see, and those are
   // NOT what's actually there. Hiding first makes the screenshot TRUE.
   let hiddenSinceLastSeen: string[] = [];
-  if (subGates.hideBeforeAction) {
+  if (adapter.executor.capabilities.platform !== "win32" && subGates.hideBeforeAction) {
     const hidden = await adapter.executor.prepareForAction(
       overrides.allowedApps.map((a) => a.bundleId),
       overrides.selectedDisplayId,
@@ -2323,6 +2424,7 @@ async function handleClickVariant(
     // via native.key(m, "press") — a non-modifier like "q" in text="cmd+q"
     // gets pressed while Cmd is held → Cmd+Q fires before the click.
     if (
+      adapter.executor.capabilities.platform !== "win32" &&
       isSystemKeyCombo(args.text, adapter.executor.capabilities.platform) &&
       !overrides.grantFlags.systemKeyCombos
     ) {
@@ -2352,9 +2454,7 @@ async function handleClickVariant(
   );
   if (gate) return gate;
 
-  const display = await adapter.executor.getDisplaySize(
-    overrides.selectedDisplayId,
-  );
+  const display = await coordinateDisplay(adapter, overrides);
 
   // §6 item P — pixel-validation staleness check. Sub-gated.
   // Runs AFTER the gates (no point validating if we're about to refuse
@@ -2401,6 +2501,7 @@ async function handleClickVariant(
     display,
     overrides.lastScreenshot,
     adapter.logger,
+    adapter.executor.capabilities.platform,
   );
 
   const hitGate = await runHitTestGate(
@@ -2414,7 +2515,9 @@ async function handleClickVariant(
   if (hitGate) return hitGate;
 
   await adapter.executor.click(x, y, button, count, modifiers);
-  return okText("Clicked.");
+  return okText(adapter.executor.capabilities.platform === "win32"
+    ? "Mouse click sent; its effect in the application is unverified."
+    : "Clicked.");
 }
 
 async function handleType(
@@ -2434,24 +2537,14 @@ async function handleType(
   );
   if (gate) return gate;
 
-  // §6 item 3 — clipboard-paste fast path. On macOS we also prefer the
-  // clipboard path for ordinary text when clipboardWrite is granted, because
-  // IME/input-source state can corrupt keystroke-by-keystroke typing even for
-  // plain ASCII. On Windows, non-ASCII text (Chinese, Japanese, emoji, etc.)
-  // is much more reliable through paste than through synthetic key events,
-  // which otherwise go through the active IME and can land in the wrong field
-  // or composition state. The save/restore lives in the EXECUTOR, not here.
-  const hasNonControlText = /[^\r\n\t]/u.test(text);
-  const hasNonAsciiText = /[^\u0000-\u007f]/u.test(text);
-  const viaClipboard =
-    (text.includes("\n") ||
-      (adapter.executor.capabilities.platform === "darwin" &&
-        hasNonControlText) ||
-      (adapter.executor.capabilities.platform === "win32" &&
-        hasNonAsciiText)) &&
-    overrides.grantFlags.clipboardWrite &&
-    subGates.clipboardPasteMultiline;
+  if (adapter.executor.capabilities.platform === "win32") {
+    await adapter.executor.type(text, { viaClipboard: false });
+    return okText("Text input sent; insertion in the application is unverified. Check the field before submitting; do not resend blindly.");
+  }
 
+  const viaClipboard =
+    (text.includes("\n") || /[^\r\n\t]/u.test(text)) &&
+    overrides.grantFlags.clipboardWrite && subGates.clipboardPasteMultiline;
   if (viaClipboard) {
     await adapter.executor.type(text, { viaClipboard: true });
     return okText("Typed (via clipboard).");
@@ -2520,6 +2613,7 @@ async function handleKey(
   // app frontmost should return the blocklist error, not the frontmost
   // error — the model's fix is to request the flag, not change focus.
   if (
+    adapter.executor.capabilities.platform !== "win32" &&
     isSystemKeyCombo(keySequence, adapter.executor.capabilities.platform) &&
     !overrides.grantFlags.systemKeyCombos
   ) {
@@ -2538,7 +2632,9 @@ async function handleKey(
   if (gate) return gate;
 
   await adapter.executor.key(keySequence, repeat);
-  return okText("Key pressed.");
+  return okText(adapter.executor.capabilities.platform === "win32"
+    ? "Key input sent; its effect in the application is unverified. Check the target before continuing."
+    : "Key pressed.");
 }
 
 async function handleScroll(
@@ -2574,9 +2670,7 @@ async function handleScroll(
   const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
   if (gate) return gate;
 
-  const display = await adapter.executor.getDisplaySize(
-    overrides.selectedDisplayId,
-  );
+  const display = await coordinateDisplay(adapter, overrides);
   const { x, y } = scaleCoord(
     rawX,
     rawY,
@@ -2584,6 +2678,7 @@ async function handleScroll(
     display,
     overrides.lastScreenshot,
     adapter.logger,
+    adapter.executor.capabilities.platform,
   );
 
   // When the button is held, executor.scroll's internal moveMouse generates
@@ -2644,9 +2739,7 @@ async function handleDrag(
   const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
   if (gate) return gate;
 
-  const display = await adapter.executor.getDisplaySize(
-    overrides.selectedDisplayId,
-  );
+  const display = await coordinateDisplay(adapter, overrides);
   const from =
     rawFrom === undefined
       ? undefined
@@ -2657,6 +2750,7 @@ async function handleDrag(
           display,
           overrides.lastScreenshot,
           adapter.logger,
+          adapter.executor.capabilities.platform,
         );
   const to = scaleCoord(
     rawTo[0],
@@ -2665,6 +2759,7 @@ async function handleDrag(
     display,
     overrides.lastScreenshot,
     adapter.logger,
+    adapter.executor.capabilities.platform,
   );
 
   // Check both drag endpoints. `from` is where the mouseDown happens (picks
@@ -2724,9 +2819,7 @@ async function handleMoveMouse(
   );
   if (gate) return gate;
 
-  const display = await adapter.executor.getDisplaySize(
-    overrides.selectedDisplayId,
-  );
+  const display = await coordinateDisplay(adapter, overrides);
   const { x, y } = scaleCoord(
     rawX,
     rawY,
@@ -2734,6 +2827,7 @@ async function handleMoveMouse(
     display,
     overrides.lastScreenshot,
     adapter.logger,
+    adapter.executor.capabilities.platform,
   );
 
   if (mouseButtonHeld) {
@@ -2753,7 +2847,7 @@ async function handleMoveMouse(
 
   await adapter.executor.moveMouse(x, y);
   if (mouseButtonHeld) mouseMoved = true;
-  return okText("Moved.");
+  return okText(adapter.executor.capabilities.platform === "win32" ? "Pointer position verified." : "Moved.");
 }
 
 async function handleOpenApplication(
@@ -2763,6 +2857,22 @@ async function handleOpenApplication(
 ): Promise<CuCallToolResult> {
   const app = requireString(args, "app");
   if (app instanceof Error) return errorResult(app.message, "bad_args");
+
+  if (adapter.executor.capabilities.platform === "win32") {
+    const installed = await adapter.executor.listInstalledApps();
+    const target = installed.find(candidate => candidate.bundleId.toLowerCase() === app.toLowerCase()
+      || candidate.displayName.toLowerCase() === app.toLowerCase());
+    if (!target) return errorResult(`Application "${app}" was not found. Use desktop list-apps to get an application name or ID.`, "bad_args");
+    const result = await adapter.executor.openApp(target.bundleId);
+    if (result && result.status === "restored") return okJson({ app: target.displayName, ...result });
+    if (result && result.status === "activation_unconfirmed") return {
+      ...okJson({ app: target.displayName, ...result,
+        message: "The existing application window could not be confirmed in the foreground." }),
+      isError: true,
+    };
+    return okJson({ app: target.displayName, ...(result ?? { status: "launched" }),
+      message: "Launch request sent; the application window has not yet been observed." });
+  }
 
   // Resolve display-name → bundle ID. Same logic as request_access.
   const allowed = new Set(overrides.allowedApps.map((g) => g.bundleId));
@@ -3038,6 +3148,14 @@ async function handleCursorPosition(
     const y = Math.round(localY * (shot.height / shot.displayHeight));
     return okJson({ x, y, coordinateSpace: "image_pixels" });
   }
+  if (adapter.executor.capabilities.platform === "win32") {
+    const display = await coordinateDisplay(adapter, overrides);
+    return okJson({
+      x: logical.x - display.originX,
+      y: logical.y - display.originY,
+      coordinateSpace: "display_pixels",
+    });
+  }
   return okJson({
     x: logical.x,
     y: logical.y,
@@ -3078,6 +3196,7 @@ async function handleHoldKey(
   // Blocklist check BEFORE gates — same reasoning as handleKey. Holding
   // cmd+q is just as dangerous as tapping it.
   if (
+    adapter.executor.capabilities.platform !== "win32" &&
     isSystemKeyCombo(text, adapter.executor.capabilities.platform) &&
     !overrides.grantFlags.systemKeyCombos
   ) {
@@ -3138,7 +3257,9 @@ async function handleLeftMouseDown(
   await adapter.executor.mouseDown();
   mouseButtonHeld = true;
   mouseMoved = false;
-  return okText("Mouse button pressed.");
+  return okText(adapter.executor.capabilities.platform === "win32"
+    ? "Mouse button-down input sent; its effect in the application is unverified."
+    : "Mouse button pressed.");
 }
 
 /**
@@ -3193,7 +3314,9 @@ async function handleLeftMouseUp(
   await adapter.executor.mouseUp();
   mouseButtonHeld = false;
   mouseMoved = false;
-  return okText("Mouse button released.");
+  return okText(adapter.executor.capabilities.platform === "win32"
+    ? "Mouse button-up input sent; its effect in the application is unverified."
+    : "Mouse button released.");
 }
 
 // ---------------------------------------------------------------------------
@@ -3260,6 +3383,96 @@ interface BatchActionResult {
  * always refer to the PRE-BATCH `lastScreenshot`. If the model wants to click
  * based on a new screenshot, it ends the batch and screenshots separately.
  */
+const WINDOWS_BATCH_CLICKS: Record<string, { button: "left" | "right" | "middle"; count: 1 | 2 | 3 }> = {
+  left_click: { button: "left", count: 1 }, double_click: { button: "left", count: 2 },
+  triple_click: { button: "left", count: 3 }, right_click: { button: "right", count: 1 },
+  middle_click: { button: "middle", count: 1 },
+};
+const WINDOWS_INPUT_BATCH_ACTIONS = new Set([
+  ...Object.keys(WINDOWS_BATCH_CLICKS), "type", "key", "mouse_move", "scroll", "wait",
+]);
+
+async function handleWindowsInputBatch(
+  actions: Array<Record<string, unknown>>,
+  adapter: ComputerUseHostAdapter,
+  overrides: ComputerUseOverrides,
+): Promise<CuCallToolResult> {
+  const prepared: InputBatchAction[] = [];
+  let argumentFailure: { index: number; message: string } | undefined;
+  let display: DisplayGeometry | undefined;
+  const point = async (args: Record<string, unknown>) => {
+    const value = extractCoordinate(args);
+    if (value instanceof Error) throw value;
+    display ??= await coordinateDisplay(adapter, overrides);
+    return scaleCoord(value[0], value[1], overrides.coordinateMode, display,
+      overrides.lastScreenshot, adapter.logger, "win32");
+  };
+  for (const [index, args] of actions.entries()) {
+    const action = args.action as string;
+    try {
+      if (WINDOWS_BATCH_CLICKS[action]) {
+        const coordinate = await point(args);
+        const modifiers = args.text === undefined ? undefined : requireString(args, "text");
+        if (modifiers instanceof Error) throw modifiers;
+        prepared.push({ command: "click", payload: { ...coordinate, ...WINDOWS_BATCH_CLICKS[action],
+          ...(modifiers === undefined ? {} : { modifiers: parseKeyChord(modifiers) }) } });
+      } else if (action === "mouse_move") {
+        prepared.push({ command: "move_mouse", payload: await point(args) });
+      } else if (action === "scroll") {
+        const coordinate = await point(args);
+        const direction = args.scroll_direction, amount = args.scroll_amount;
+        if (!["up", "down", "left", "right"].includes(String(direction))) throw new Error("scroll_direction must be 'up', 'down', 'left', or 'right'");
+        if (typeof amount !== "number" || !Number.isInteger(amount) || amount < 0) throw new Error("scroll_amount must be a non-negative int");
+        if (amount > 100) throw new Error("scroll_amount exceeds maximum of 100");
+        prepared.push({ command: "scroll", payload: { ...coordinate,
+          deltaX: direction === "left" ? -amount : direction === "right" ? amount : 0,
+          deltaY: direction === "up" ? -amount : direction === "down" ? amount : 0 } });
+      } else if (action === "type" || action === "key") {
+        const text = requireString(args, "text");
+        if (text instanceof Error) throw text;
+        if (action === "type") prepared.push({ command: "type", payload: { text } });
+        else {
+          const repeat = args.repeat;
+          if (repeat !== undefined && (typeof repeat !== "number" || !Number.isInteger(repeat) || repeat < 1)) throw new Error("repeat must be a positive integer");
+          if (typeof repeat === "number" && repeat > 100) throw new Error("repeat exceeds maximum of 100");
+          prepared.push({ command: "key", payload: { keySequence: text, repeat: repeat ?? 1 } });
+        }
+      } else {
+        const duration = args.duration;
+        if (typeof duration !== "number" || !Number.isFinite(duration)) throw new Error("duration must be a number");
+        if (duration < 0) throw new Error("duration must be non-negative");
+        if (duration > 100) throw new Error("duration is too long. Duration is in seconds.");
+        prepared.push({ command: "wait", payload: { durationMs: duration * 1000 } });
+      }
+    } catch (error) {
+      argumentFailure = { index, message: error instanceof Error ? error.message : String(error) };
+      break;
+    }
+  }
+  if (overrides.isAborted?.()) return errorResult("Batch aborted before input (user interrupt).");
+  let result: InputBatchResult = { completed: [], remaining: 0 };
+  let releaseError: string | undefined;
+  try {
+    if (prepared.length) result = await adapter.executor.inputBatch!(prepared);
+  } catch (error) {
+    if (!(error instanceof InputBatchError)) throw error;
+    result = error.batchResult;
+    releaseError = error.message;
+  }
+  const completed = result.completed.map(step => ({ index: step.index,
+    action: actions[step.index].action, ok: true, output: "Input sent; application effect is unverified." }));
+  const failed = result.failed ?? (argumentFailure && { index: argumentFailure.index,
+    command: actions[argumentFailure.index].action as string, error: argumentFailure.message });
+  if (failed) return {
+    ...okJson({ completed, failed: { index: failed.index, action: actions[failed.index].action,
+      ok: false, output: failed.error + (releaseError ? ` ${releaseError}` : "") },
+      remaining: actions.length - failed.index - 1 }),
+    isError: true,
+  };
+  if (releaseError) return { ...okJson({ completed, error: releaseError, remaining: actions.length - completed.length }), isError: true };
+  return okJson({ completed });
+}
+
 async function handleComputerBatch(
   adapter: ComputerUseHostAdapter,
   args: Record<string, unknown>,
@@ -3288,9 +3501,14 @@ async function handleComputerBatch(
     }
   }
 
+  if (adapter.executor.capabilities.platform === "win32" && adapter.executor.inputBatch && !mouseButtonHeld
+    && actions.every(act => WINDOWS_INPUT_BATCH_ACTIONS.has((act as Record<string, unknown>).action as string))) {
+    return handleWindowsInputBatch(actions as Array<Record<string, unknown>>, adapter, overrides);
+  }
+
   // prepareForAction ONCE. After this, inner dispatches skip it via
   // hideBeforeAction:false.
-  if (subGates.hideBeforeAction) {
+  if (adapter.executor.capabilities.platform !== "win32" && subGates.hideBeforeAction) {
     const hidden = await adapter.executor.prepareForAction(
       overrides.allowedApps.map((a) => a.bundleId),
       overrides.selectedDisplayId,
@@ -3357,14 +3575,14 @@ async function handleComputerBatch(
       // handleType, or a frontmost gate, landing between mouse_down and
       // mouse_up.
       await releaseHeldMouse(adapter);
-      return okJson(
-        {
+      return {
+        ...okJson({
           completed: results.slice(0, -1),
           failed: result,
           remaining: actions.length - results.length,
-        },
-        inner.telemetry,
-      );
+        }, inner.telemetry),
+        isError: true,
+      };
     }
   }
 

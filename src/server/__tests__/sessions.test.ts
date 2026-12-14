@@ -884,7 +884,7 @@ describe('SessionService', () => {
       createdAt: '2026-07-01T01:00:00.000Z',
       modifiedAt: '2026-07-01T02:05:00.000Z',
       lastUserMessageAt: '2026-07-01T02:00:00.000Z',
-      messageCount: 3,
+      messageCount: 2, // meta user entry excluded
       workDir: '/repo/.claude/worktrees/parity-latest',
       permissionMode: 'acceptEdits',
       runtimeProviderId: null,
@@ -1919,6 +1919,42 @@ describe('SessionService', () => {
         type: 'assistant',
       },
     ])
+  })
+
+  it('counts isMeta records the same way in the session list and history transcriptMessageCount', async () => {
+    const sessionId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const firstUserId = crypto.randomUUID()
+    const firstAssistantId = crypto.randomUUID()
+    const metaUserId = crypto.randomUUID()
+    const followUpId = crypto.randomUUID()
+
+    await writeSessionFile('-tmp-project', sessionId, [
+      makeSnapshotEntry(),
+      {
+        ...makeUserEntry('Hello Claude', firstUserId),
+        parentUuid: null,
+      },
+      {
+        ...makeAssistantEntry('Hi there!', firstUserId),
+        uuid: firstAssistantId,
+      },
+      {
+        ...makeUserEntry('# Windows computer use skill instructions', metaUserId),
+        parentUuid: firstAssistantId,
+        isMeta: true,
+      },
+      {
+        ...makeUserEntry('Follow up', followUpId),
+        parentUuid: metaUserId,
+      },
+    ])
+
+    const listed = await service.listSessions()
+    const session = listed.sessions.find((item) => item.id === sessionId)
+    const history = await service.getSessionMessagesWithEvidence(sessionId)
+
+    expect(history.transcriptMessageCount).toBe(3)
+    expect(session?.messageCount).toBe(history.transcriptMessageCount)
   })
 
   it('should hide task-notification turns and their automatic responses from history', async () => {

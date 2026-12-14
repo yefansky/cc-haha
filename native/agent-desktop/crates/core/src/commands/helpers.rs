@@ -283,6 +283,9 @@ pub(crate) fn execute_ref_action_result_with_context(
 /// `ref.resolve.ok` event on top of the entry this returns.
 pub(crate) fn load_ref_entry(ref_id: &str, context: &CommandContext) -> Result<RefEntry, AppError> {
     let (resolved_snapshot_id, local_ref) = crate::refs::ref_token::resolve_ref_target(ref_id)?;
+    if let Some(observation) = context.observation() {
+        observation.verify_snapshot(&resolved_snapshot_id)?;
+    }
     let store = RefStore::for_session(context.session_id())?;
     context.trace_lazy(
         "ref.resolve.start",

@@ -265,3 +265,46 @@ fn a_parent_junction_is_refused() {
     let _ = std::fs::remove_dir(&junction);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn non_directory_lease_error_names_the_path_and_validation_stage() {
+    let root = scratch_root("diagnostic-file");
+    let target = root.join("lockdir");
+    std::fs::write(&target, b"keep").unwrap();
+
+    let error = directory::ensure_private(&target).expect_err("a file cannot be a lease directory");
+    let details = error
+        .details
+        .as_ref()
+        .expect("diagnostics must be structured");
+    assert_eq!(details["kind"], "lease_directory_untrusted");
+    assert_eq!(details["path"], target.to_string_lossy().as_ref());
+    assert_eq!(details["stage"], "validate_directory");
+    assert!(error.message.contains(&*target.to_string_lossy()));
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn lease_creation_error_preserves_the_win32_code_and_requested_path() {
+    let root = scratch_root("diagnostic-create");
+    let blocker = root.join("file");
+    std::fs::write(&blocker, b"keep").unwrap();
+    let target = blocker.join("child").join("lockdir");
+    let expected_code = std::fs::create_dir_all(target.parent().unwrap())
+        .expect_err("a file cannot contain a directory")
+        .raw_os_error()
+        .expect("the filesystem failure must have a Win32 code");
+
+    let error = directory::ensure_private(&target).expect_err("creation must be refused");
+    let details = error
+        .details
+        .as_ref()
+        .expect("diagnostics must be structured");
+    assert_eq!(details["kind"], "lease_directory_untrusted");
+    assert_eq!(details["path"], target.to_string_lossy().as_ref());
+    assert_eq!(details["stage"], "create_directory");
+    assert_eq!(details["win32_code"], expected_code);
+    assert_eq!(std::fs::read(&blocker).unwrap(), b"keep");
+    std::fs::remove_dir_all(&root).unwrap();
+}

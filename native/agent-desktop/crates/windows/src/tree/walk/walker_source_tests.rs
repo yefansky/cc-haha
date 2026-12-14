@@ -387,3 +387,34 @@ mod non_windows_only {
         assert!(outcome.tree.into_accessibility_tree().is_ok());
     }
 }
+
+
+#[test]
+fn hosted_tree_walks_do_not_disable_property_batching_or_query_application_permissions() {
+    assert_source_forbids(
+        &[("walker_source.rs", include_str!("walker_source.rs"))],
+        |line| line.contains("host_policy::"),
+    );
+}
+
+
+#[cfg(target_os = "windows")]
+#[test]
+fn hosted_fixture_keeps_the_provider_property_batch_cache() {
+    const CHILD: &str = "CC_HAHA_CACHE_FIXTURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tree::walk::walker_source::tests::hosted_fixture_keeps_the_provider_property_batch_cache", "--nocapture"])
+            .env(CHILD, "1")
+            .env("CC_HAHA_DESKTOP_POLICY_JSON", "{}")
+            .status().expect("cache fixture child starts");
+        assert!(status.success());
+        return;
+    }
+    crate::tree::fixture::ensure_test_apartment();
+    let fixture = crate::tree::fixture::HostedFixture::spawn().expect("fixture host");
+    let root = crate::tree::automation::root_from_hwnd(fixture.handle(), crate::tree::walk::walker_fake::deadline()).expect("fixture root");
+    assert!(crate::tree::walk::cache::policy_for_root(&root).batches(), "cross-process fixture uses provider batching");
+    let source = UiaTreeSource::for_root(&root).expect("tree source");
+    assert!(source.property_batches_enabled(), "host integration must retain the provider's batched UIA property reads");
+}

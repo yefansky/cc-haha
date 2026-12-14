@@ -33,6 +33,14 @@ describe('context source breakdown', () => {
     expect(result.rows.every(r => r.unavailable && r.tokens === 0)).toBe(true)
     expect(result.note).toContain('Transcript estimate only')
   })
+  it('shows tool definitions in descending order with an estimate explanation', () => {
+    const data = snapshot([cat('System tools', 1000)], 1000)
+    data.systemTools = [{ name: 'Read', tokens: 100 }, { name: 'Bash', tokens: 300 }]
+    const row = buildContextBreakdown(data, t).rows[0]!
+    expect(row.items.map(item => item.name)).toEqual(['Bash', 'Read'])
+    expect(row.hint).toContain('estimates')
+    expect(row.tokens).toBe(1000)
+  })
   it('projects available details and excludes unloaded MCP definitions', () => {
     const data = snapshot(['Memory files', 'Skills', 'MCP tools', 'Custom agents'].map(n => cat(n, 100)), 400)
     data.memoryFiles = [{ path: '/rules/CLAUDE.md', type: 'project', tokens: 100 }]

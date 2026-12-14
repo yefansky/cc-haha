@@ -113,6 +113,17 @@ describe('managedEnv', () => {
     expect(health.status).toBe(200)
   })
 
+  test('does not accept the host tool-search marker from settings in standalone mode', async () => {
+    const key = 'CC_HAHA_HOST_TOOL_SEARCH_MODEL'
+    const previous = process.env[key]
+    try {
+      delete process.env[key]
+      await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), { env: { [key.toLowerCase()]: 'deepseek-v4.1-flash-1017' } })
+      applySafeConfigEnvironmentVariables()
+      expect(process.env[key]).toBeUndefined()
+    } finally { if (previous === undefined) delete process.env[key]; else process.env[key] = previous }
+  })
+
   test('does not let settings replace host-owned provider routing credentials', async () => {
     await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
       env: {

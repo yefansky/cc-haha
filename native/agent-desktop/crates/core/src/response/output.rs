@@ -16,6 +16,8 @@ pub struct Response {
     pub data: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_release: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -41,6 +43,7 @@ impl Response {
             command: command.into(),
             data: Some(data),
             error: None,
+            input_release: None,
         }
     }
 
@@ -51,6 +54,7 @@ impl Response {
             command: command.into(),
             data: None,
             error: Some(payload),
+            input_release: None,
         }
     }
 }

@@ -25,7 +25,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import org.json.JSONObject;
 
@@ -45,6 +44,17 @@ public final class MainActivity extends Activity {
         Uri origin = Uri.parse(ORIGIN);
         return origin.getScheme().equals(uri.getScheme()) && origin.getHost().equals(uri.getHost())
             && origin.getPort() == uri.getPort();
+    }
+
+    /** Open http(s) URLs in an external browser. Same-origin gateway pages are allowed so H5 can hand off. */
+    private void openExternal(Uri uri) {
+        String scheme = uri.getScheme();
+        if (!("https".equals(scheme) || "http".equals(scheme))) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (android.content.ActivityNotFoundException ignored) {
+            Toast.makeText(this, "未找到外部浏览器", Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Override public void onCreate(Bundle state) {
@@ -120,6 +130,21 @@ public final class MainActivity extends Activity {
                             && value.optString("password").length() <= 4096) pendingLogin = value;
                     } catch (Exception ignored) { /* Malformed page messages never reach storage. */ }
                 });
+            // H5 "open in system browser": only from the gateway origin, only http(s).
+            // Same-origin URLs are intentionally allowed; they used to stay inside the WebView.
+            WebViewCompat.addWebMessageListener(web, "ccHahaOpenExternal", Collections.singleton(ORIGIN),
+                (view, message, sourceOrigin, mainFrame, reply) -> {
+                    if (!mainFrame || !trusted(sourceOrigin) || view.getUrl() == null || !trusted(Uri.parse(view.getUrl()))) return;
+                    try {
+                        JSONObject value = new JSONObject(message.getData());
+                        if (!"open".equals(value.optString("type"))) return;
+                        String raw = value.optString("url");
+                        if (raw.isEmpty() || raw.length() > 8192) return;
+                        Uri uri = Uri.parse(raw);
+                        if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) return;
+                        openExternal(uri);
+                    } catch (Exception ignored) { /* Ignore malformed open requests. */ }
+                });
         } else {
             Toast.makeText(this, "更新系统 Android WebView 后可保存账号密码；当前仍可保持网桥登录。", Toast.LENGTH_LONG).show();
         }
@@ -140,8 +165,7 @@ public final class MainActivity extends Activity {
                 Uri uri = request.getUrl();
                 if (trusted(uri)) return false;
                 if (request.isForMainFrame() && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) {
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
-                    catch (android.content.ActivityNotFoundException ignored) { Toast.makeText(MainActivity.this, "未找到外部浏览器", Toast.LENGTH_SHORT).show(); }
+                    openExternal(uri);
                 }
                 return true;
             }

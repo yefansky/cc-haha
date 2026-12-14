@@ -166,3 +166,5 @@ pub use wait::surface_signal::SurfaceSignal;
 pub use wait::ui_event::UiEvent;
 pub use wait::wait_budget::{MAX_WAIT_TIMEOUT_MS, wait_timeout_duration};
 pub use wait::wait_wakeup::WaitWakeup;
+
+pub use system::capture_metadata::{CaptureMetadata, CaptureSurface, CaptureTarget};

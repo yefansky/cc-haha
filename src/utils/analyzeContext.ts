@@ -28,7 +28,6 @@ import {
   type ToolPermissionContext,
   type Tools,
   type ToolUseContext,
-  toolMatchesName,
 } from '../Tool.js'
 import type {
   AgentDefinition,
@@ -427,32 +426,6 @@ async function countBuiltInToolTokens(
         )
       : 0
 
-  // Build per-tool breakdown for always-loaded tools (ant-only, proportional
-  // split of the bulk count based on rough schema size estimation). Excludes
-  // SkillTool since its tokens are shown in the separate Skills category.
-  let systemToolDetails: SystemToolDetail[] = []
-  if (process.env.USER_TYPE === 'ant') {
-    const toolsForBreakdown = alwaysLoadedTools.filter(
-      t => !toolMatchesName(t, SKILL_TOOL_NAME),
-    )
-    if (toolsForBreakdown.length > 0) {
-      const estimates = toolsForBreakdown.map(t =>
-        roughTokenCountEstimation(jsonStringify(t.inputSchema ?? {})),
-      )
-      const estimateTotal = estimates.reduce((s, e) => s + e, 0) || 1
-      const distributable = Math.max(
-        0,
-        alwaysLoadedTokens - TOOL_TOKEN_COUNT_OVERHEAD,
-      )
-      systemToolDetails = toolsForBreakdown
-        .map((t, i) => ({
-          name: t.name,
-          tokens: Math.round((estimates[i]! / estimateTotal) * distributable),
-        }))
-        .sort((a, b) => b.tokens - a.tokens)
-    }
-  }
-
   // Count deferred builtin tools individually for details
   const deferredBuiltinDetails: DeferredBuiltinTool[] = []
   let loadedDeferredTokens = 0
@@ -509,25 +482,28 @@ async function countBuiltInToolTokens(
         loadedDeferredTokens += tokens
       }
     }
-  } else if (deferredBuiltinTools.length > 0) {
-    // Tool search not enabled - count deferred tools as regular
+  }
+
+  // Detail estimates are local and include the actual description and JSON schema.
+  // They do not require a token-count API call and are not provider usage.
+  const loadedNames = new Set(deferredBuiltinDetails.filter(t => t.isLoaded).map(t => t.name))
+  const includedTools = builtInTools.filter(t => !isDeferred || !isDeferredTool(t) || loadedNames.has(t.name))
+  const systemToolDetails = await Promise.all(includedTools.map(async tool => ({
+    name: tool.name,
+    tokens: roughTokenCountEstimationForAPIRequest([], [await toolToAPISchema(tool, {
+      getToolPermissionContext, tools, agents: agentInfo?.activeAgents ?? [], model,
+    })]),
+  })))
+  systemToolDetails.sort((a, b) => b.tokens - a.tokens)
+
+  if (!isDeferred && deferredBuiltinTools.length > 0) {
     const deferredTokens = await countToolDefinitionTokens(
-      deferredBuiltinTools,
-      getToolPermissionContext,
-      agentInfo,
-      model,
-      estimateOnly,
+      deferredBuiltinTools, getToolPermissionContext, agentInfo, model, estimateOnly,
     )
-    return {
-      builtInToolTokens: alwaysLoadedTokens + deferredTokens,
-      deferredBuiltinDetails: [],
-      deferredBuiltinTokens: 0,
-      systemToolDetails,
-    }
+    return { builtInToolTokens: alwaysLoadedTokens + deferredTokens, deferredBuiltinDetails: [], deferredBuiltinTokens: 0, systemToolDetails }
   }
 
   return {
-    // When deferred, only count always-loaded tools + any loaded deferred tools
     builtInToolTokens: alwaysLoadedTokens + loadedDeferredTokens,
     deferredBuiltinDetails,
     deferredBuiltinTokens: totalDeferredTokens - loadedDeferredTokens,
@@ -1403,8 +1379,7 @@ export async function analyzeContextUsage(
     mcpTools: mcpToolDetails,
     deferredBuiltinTools:
       process.env.USER_TYPE === 'ant' ? deferredBuiltinDetails : undefined,
-    systemTools:
-      process.env.USER_TYPE === 'ant' ? systemToolDetails : undefined,
+    systemTools: systemToolDetails,
     systemPromptSections:
       process.env.USER_TYPE === 'ant' ? systemPromptSections : undefined,
     agents: agentDetails,

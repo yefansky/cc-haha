@@ -189,7 +189,7 @@ fn an_expired_deadline_mid_click_posts_corrective_up_with_enrichment() {
     assert_eq!(error.code, ErrorCode::Timeout);
     assert_eq!(
         error.disposition.delivery(),
-        DeliveryDisposition::DeliveredUnverified
+        DeliveryDisposition::DeliveryUncertain
     );
     let details = error.details.expect("abort-after-down enrichment");
     assert_eq!(details["delivered_events"], 1);
@@ -307,7 +307,7 @@ fn a_multi_click_that_times_out_after_the_first_cycle_reports_cumulative_deliver
 
     assert_eq!(
         error.disposition.delivery(),
-        DeliveryDisposition::DeliveredUnverified,
+        DeliveryDisposition::DeliveryUncertain,
         "input landed, so the caller must not be told it is safe to repeat"
     );
     let delivered = error.details.expect("delivery evidence")["delivered_events"]

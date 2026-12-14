@@ -1,10 +1,10 @@
-//! Click-tier clipboard protection. Payloads remain in private native session
+//! Clipboard recovery. Payloads remain in private native session
 //! storage and are never returned to the model or written to ordinary logs.
-use crate::host_clipboard_access::{LockedClipboard, capture};
+use crate::host_clipboard_access::LockedClipboard;
 use crate::host_clipboard_state::{RestoreDecision, Stash, decide};
 use crate::host_policy::CleanupScope;
 use agent_desktop_core::{
-    Action, AdapterError, Deadline, DeliverySemantics, ErrorCode, NativeHandle, PrivateFileOps,
+    AdapterError, Deadline, DeliverySemantics, ErrorCode, PrivateFileOps,
 };
 use std::path::PathBuf;
 const MAX_STASH_BYTES: u64 = 8 * 1024 * 1024;
@@ -116,106 +116,9 @@ pub(crate) fn restore_with_lease(
     let _lease=crate::system::interaction_lease::acquire(deadline).map_err(|_|isolation("Clipboard restore could not acquire the interaction lease; original stash was preserved",scope))?;
     restore(scope, deadline)
 }
-fn before_click(scope: &CleanupScope, deadline: Deadline) -> Result<(), AdapterError> {
-    crate::host_clipboard_owner::ensure(scope, deadline)?;
-    for _ in 0..2 {
-        if let Some(mut stash) = read(scope)? {
-            let mut clip = LockedClipboard::open(deadline).map_err(|_| {
-                isolation(
-                    "Protected clipboard could not be opened; original stash was preserved",
-                    scope,
-                )
-            })?;
-            match decide(&stash, clip.sequence()) {
-                RestoreDecision::Restore => {
-                    stash.cancel_file = scope.cancel_file.clone();
-                    stash.restore_pending = true;
-                    save(scope, &stash)?;
-                    clip.empty().map_err(|_|isolation("Protected clipboard clear was not confirmed; original stash was preserved",scope))?;
-                    let sequence = clip.sequence();
-                    if sequence == 0 {
-                        return Err(isolation(
-                            "Protected clipboard clear sequence is unknown; original stash was preserved",
-                            scope,
-                        ));
-                    }
-                    stash.owned_sequence = Some(sequence);
-                    stash.restore_pending = false;
-                    save(scope, &stash)?;
-                    crate::host_clipboard_owner::require_alive(scope)?;
-                    return Ok(());
-                }
-                RestoreDecision::NoMutation => retire(scope, "not_modified")?,
-                RestoreDecision::Superseded => {
-                    retire(scope, "superseded_by_external_clipboard_change")?
-                }
-                RestoreDecision::Uncertain => {
-                    return Err(isolation(
-                        "Clipboard protection has an incomplete previous transaction",
-                        scope,
-                    ));
-                }
-            }
-            drop(clip);
-        }
-        let snapshot = capture(deadline)?;
-        let mut clip = LockedClipboard::open(deadline)?;
-        if snapshot.sequence == 0 || clip.sequence() != snapshot.sequence {
-            continue;
-        }
-        let mut stash = Stash {
-            version: 1,
-            product_session: scope.product_session.clone(),
-            native_session: scope.native_session.clone(),
-            host_pid: scope.host_pid,
-            host_instance: scope.host_instance.clone(),
-            original_sequence: snapshot.sequence,
-            owned_sequence: None,
-            restore_pending: false,
-            cancel_file: scope.cancel_file.clone(),
-            formats: snapshot.formats,
-        };
-        save(scope, &stash)?; // Original data is durable before any destructive call.
-        crate::host_clipboard_owner::require_alive(scope)?;
-        clip.empty().map_err(|_| {
-            isolation(
-                "Protected clipboard clear was not confirmed; original stash was preserved",
-                scope,
-            )
-        })?;
-        let sequence = clip.sequence();
-        if sequence == 0 {
-            return Err(isolation(
-                "Protected clipboard clear sequence is unknown; original stash was preserved",
-                scope,
-            ));
-        }
-        stash.owned_sequence = Some(sequence);
-        save(scope, &stash)?;
-        crate::host_clipboard_owner::require_alive(scope)?;
-        return Ok(());
-    }
-    Err(AdapterError::new(
-        ErrorCode::ActionFailed,
-        "Clipboard changed before protection could be established",
-    )
-    .with_disposition(DeliverySemantics::not_delivered()))
-}
-pub(crate) fn before_action(
-    handle: &NativeHandle,
-    action: &Action,
-    deadline: Deadline,
-) -> Result<(), AdapterError> {
-    let Some(scope) = crate::host_policy::current_scope()? else {
-        return Ok(());
-    };
-    if crate::host_policy::is_click_tier(handle)?
-        && crate::host_policy::action_tier(action) == crate::host_policy::Tier::Click
-    {
-        before_click(&scope, deadline)
-    } else {
-        restore(&scope, deadline)
-    }
+pub(crate) fn before_action(deadline: Deadline) -> Result<(), AdapterError> {
+    let Some(scope) = crate::host_policy::current_scope()? else { return Ok(()); };
+    restore(&scope, deadline)
 }
 /// Explicit host clipboard writes made while a protective stash exists must
 /// retain its original bytes but update which new sequence the session owns.

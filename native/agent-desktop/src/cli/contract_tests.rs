@@ -318,3 +318,40 @@ fn negative_coordinate_flags_state_the_equals_form_in_help() {
         assert!(help.contains(example), "{command} --{arg}: {help}");
     }
 }
+
+#[test]
+fn focused_text_input_accepts_unicode_without_a_ref() {
+    assert!(Cli::try_parse_from(["agent-desktop", "--headed", "text-input", "中文😀"]).is_ok());
+    assert!(
+        Cli::try_parse_from([
+            "agent-desktop",
+            "--headed",
+            "text-input",
+            "文本",
+            "--window-id",
+            "w-42"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn display_capture_accepts_a_read_only_target_window_selector() {
+    assert!(
+        Cli::try_parse_from(["agent-desktop", "screenshot", "--target-window-id", "w-42"]).is_ok()
+    );
+}
+
+#[test]
+fn observation_guard_is_a_global_host_parameter() {
+    let cli = Cli::try_parse_from([
+        "agent-desktop",
+        "--observation",
+        r#"{"observation_id":"o","snapshot_id":"s"}"#,
+        "--headed",
+        "text-input",
+        "text",
+    ])
+    .unwrap();
+    assert!(cli.observation.is_some());
+}

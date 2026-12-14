@@ -2733,6 +2733,41 @@ describe('chatStore history mapping', () => {
     if (session?.elapsedTimer) clearInterval(session.elapsedTimer)
   })
 
+  it.each(['user-0', 'user-1'])('discards rewound question projections when editing %s', (targetId) => {
+    const oldPermission = {
+      requestId: 'old-request', toolUseId: 'old-question', toolName: 'AskUserQuestion',
+      input: { questions: [{ question: 'Old question?' }] },
+    }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      messages: [
+        { id: 'user-0', type: 'user_text', content: 'first prompt', timestamp: 1 },
+        { id: 'keep-question', type: 'tool_use', toolUseId: 'keep-question', toolName: 'AskUserQuestion', input: {}, timestamp: 2 },
+        { id: 'user-1', type: 'user_text', content: 'second prompt', timestamp: 3 },
+        { id: 'old-question', type: 'tool_use', toolUseId: 'old-question', toolName: 'AskUserQuestion', input: oldPermission.input, timestamp: 4 },
+      ],
+      chatState: 'idle',
+      streamingText: 'discarded stream tail',
+      pendingPermission: oldPermission,
+      pendingPermissions: { 'old-request': oldPermission },
+      userDecisionSnapshot: {
+        transcriptEvidenceComplete: true,
+        decisions: [makeUserDecision('keep-question'), makeUserDecision('old-question')],
+      },
+      userDecisionResponseAttempts: {
+        'old-question': { attemptId: 'old-attempt', state: 'submitting', response: { kind: 'answer', answers: { 'Old question?': 'Continue' } } },
+      },
+    }) } })
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'edited prompt', undefined, { replaceFromMessageId: targetId })
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(selectAskUserDecisionProjection(session).views.map(view => view.toolUseId))
+      .toEqual(targetId === 'user-0' ? [] : ['keep-question'])
+    expect(session.pendingPermission).toBeNull()
+    expect(session.pendingPermissions).toEqual({})
+    expect(session.userDecisionResponseAttempts).toEqual({})
+    expect(session.messages.some(message => message.type === 'assistant_text' && message.content === 'discarded stream tail')).toBe(false)
+    if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+  })
+
   it('keeps queued message model context when editing the visible prompt text', () => {
     useChatStore.setState({
       sessions: {
@@ -3032,6 +3067,41 @@ describe('chatStore history mapping', () => {
     await useChatStore.getState().reloadHistory(TEST_SESSION_ID)
 
     expect(setTasksFromTodosMock).toHaveBeenCalledWith(todos, TEST_SESSION_ID)
+  })
+
+  it('reconciles projected questions with a replacement history without dropping retained questions', async () => {
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({ messages: [{
+      id: 'retained-assistant', type: 'assistant', timestamp: '2026-04-06T00:00:00.000Z',
+      content: [{ type: 'tool_use', name: 'AskUserQuestion', id: 'retained-question', input: {} }],
+    }] })
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'idle',
+      userDecisionSnapshot: { transcriptEvidenceComplete: true, decisions: [
+        makeUserDecision('retained-question'), makeUserDecision('discarded-question'),
+      ] },
+    }) } })
+    await useChatStore.getState().reloadHistory(TEST_SESSION_ID)
+    expect(selectAskUserDecisionProjection(useChatStore.getState().sessions[TEST_SESSION_ID])
+      .views.map(view => view.toolUseId)).toEqual(['retained-question'])
+  })
+
+  it('keeps projected questions for ordinary sends and accepts fresh questions after editing', () => {
+    const snapshot = { transcriptEvidenceComplete: true, decisions: [makeUserDecision('question-before-send')] }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle', userDecisionSnapshot: snapshot }) } })
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'normal follow-up')
+    let session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(session.userDecisionSnapshot).toBe(snapshot)
+    if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'edited', undefined, { replaceFromMessageId: session.messages[0]!.id })
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'permission_requests_snapshot', toolRequestIds: [], computerUseRequestIds: [], turnActive: true,
+      userDecisions: { transcriptEvidenceComplete: true, userDecisionResponseProtocol: 'orphaned-permission-v1', decisions: [makeUserDecision('fresh-question')] },
+    })
+    session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    const projection = selectAskUserDecisionProjection(session)
+    expect(projection.views.map(view => view.toolUseId)).toEqual(['fresh-question'])
+    expect(projection.active?.interaction.mode).toBe('editing')
+    if (session.elapsedTimer) clearInterval(session.elapsedTimer)
   })
 
   it('clears reloaded task state after completed history is followed by a user turn', async () => {

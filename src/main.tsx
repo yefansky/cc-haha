@@ -1933,7 +1933,7 @@ async function run(): Promise<CommanderCommand> {
     // await points, so the parallel getCommands() memoized an empty list.
     if (process.env.CLAUDE_CODE_ENTRYPOINT !== 'local-agent') {
       initBuiltinPlugins();
-      initBundledSkills();
+      initBundledSkills({ computerUseEnabledForSession: options.computerUse !== false && Boolean(dynamicMcpConfig['computer-use']) });
     }
     const setupPromise = process.env.CLAUDE_CODE_LOCAL_RECOVERY === '1' ? (async () => {
       setOriginalCwd(preSetupCwd);

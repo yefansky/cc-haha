@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ToolUseContext } from '../../Tool.js'
-import type { AppGrant, CuPermissionResponse } from '../../vendor/computer-use-mcp/types.js'
+import type { CuPermissionResponse } from '../../vendor/computer-use-mcp/types.js'
 import { getCwd } from '../cwd.js'
 import { getSessionId } from '../../bootstrap/state.js'
 import { isInBundledMode } from '../bundledMode.js'
@@ -12,9 +12,10 @@ import { resolveNativeArtifact } from './nativeArtifact.js'
 import { isNativeDesktopSupported } from './nativePlatform.js'
 import { getChicagoEnabled } from './gates.js'
 import { getComputerUseLockOwnerId, tryAcquireComputerUseLock } from './computerUseLock.js'
-import { buildPreAuthorizedAppGrants, getComputerUseConfigPath, loadStoredComputerUseConfig, parseStoredComputerUseConfig } from './preauthorizedConfig.js'
+import { getComputerUseConfigPath, loadStoredComputerUseConfig, parseStoredComputerUseConfig } from './preauthorizedConfig.js'
+import type { NativeObservationBinding } from './unifiedProtocol.js'
 
-type Consent = { hostGeneration: string; sessionId: string; apps: AppGrant[]; flags: CuPermissionResponse['flags'] }
+type Consent = { hostGeneration: string; sessionId: string; flags: Pick<CuPermissionResponse['flags'], 'clipboardRead' | 'clipboardWrite'> }
 const consents = new WeakMap<ToolUseContext['getAppState'], Consent>()
 const turnOwners = new WeakMap<AbortSignal, string>()
 export function recordComputerUseTurnOwner(signal: AbortSignal, sessionId: string): void {
@@ -30,13 +31,11 @@ export function recordProductDesktopConsent(context: ToolUseContext, response: C
   if (hostGeneration !== expectedGeneration) throw new Error('Computer Use settings changed while approval was pending')
   const previous = consents.get(context.getAppState)
   const existing = previous?.sessionId === sessionId && previous.hostGeneration === hostGeneration ? previous : undefined
-  const apps = new Map((existing?.apps ?? []).map(app => [app.bundleId, app]))
-  for (const grant of response.granted) apps.set(grant.bundleId, grant)
-  const flags = { clipboardRead: false, clipboardWrite: false, systemKeyCombos: false, ...existing?.flags }
-  for (const flag of ['clipboardRead', 'clipboardWrite', 'systemKeyCombos', 'globalDesktop'] as const) {
+  const flags = { clipboardRead: false, clipboardWrite: false, ...existing?.flags }
+  for (const flag of ['clipboardRead', 'clipboardWrite'] as const) {
     if (response.flags[flag] === true) flags[flag] = true
   }
-  consents.set(context.getAppState, { hostGeneration, sessionId, apps: [...apps.values()], flags })
+  consents.set(context.getAppState, { hostGeneration, sessionId, flags })
 }
 
 function readConfigSnapshot(): { enabled: boolean; generation: string } {
@@ -70,10 +69,10 @@ function getRuntime() {
     lockPath: join(getClaudeConfigHomeDir(), 'computer-use.lock') })
 }
 
-export async function executeProductDesktop(args: unknown, context: ToolUseContext, sessionId: string, authorizeReadPath?: (filename: string) => Promise<string>) {
+export async function executeProductDesktop(args: unknown, context: ToolUseContext, sessionId: string, authorizeReadPath?: (filename: string) => Promise<string>, observation?: NativeObservationBinding) {
   recordComputerUseTurnOwner(context.abortController.signal, sessionId)
   return getRuntime().execute(args, {
-    sessionId, signal: context.abortController.signal, lockOwnerId: getComputerUseLockOwnerId(sessionId), authorizeReadPath, cwd: getCwd(),
+    sessionId, signal: context.abortController.signal, lockOwnerId: getComputerUseLockOwnerId(sessionId), authorizeReadPath, cwd: getCwd(), observation,
     isAuthorizationCurrent: authorization => authorization.hostGeneration === readConfigSnapshot().generation,
     isEnabledNow: isProductDesktopEnabled,
     isCurrent: () => getSessionId() === sessionId,
@@ -89,13 +88,9 @@ export async function executeProductDesktop(args: unknown, context: ToolUseConte
       const consent = consents.get(context.getAppState)
       const current = consent?.sessionId === sessionId && consent.hostGeneration === after.generation ? consent : undefined
       if (consent && !current) consents.delete(context.getAppState)
-      const apps = new Map(buildPreAuthorizedAppGrants(config.authorizedApps).map(app => [app.bundleId, app]))
-      for (const app of current?.apps ?? []) apps.set(app.bundleId, app)
-      return { hostGeneration: after.generation, allowedApps: [...apps.values()], grantFlags: {
+      return { hostGeneration: after.generation, grantFlags: {
         clipboardRead: config.grantFlags.clipboardRead || current?.flags.clipboardRead === true,
         clipboardWrite: config.grantFlags.clipboardWrite || current?.flags.clipboardWrite === true,
-        systemKeyCombos: config.grantFlags.systemKeyCombos || current?.flags.systemKeyCombos === true,
-        globalDesktop: config.grantFlags.globalDesktop === true || current?.flags.globalDesktop === true,
       } }
     },
   })

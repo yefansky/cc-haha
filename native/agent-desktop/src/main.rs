@@ -197,8 +197,16 @@ fn execute_with_deadline(
                 std::env::var("AGENT_DESKTOP_SESSION").ok().as_deref(),
             )
             .map_err(|error| pre_dispatch_error(error.into()))?;
+            #[cfg(target_os = "windows")]
+            if let Some(session_id) = session_id.as_deref() {
+                agent_desktop_windows::begin_input_release(session_id);
+            } else {
+                // Without a native session identity no matching ACK is possible.
+                let _ = agent_desktop_windows::take_input_release();
+            }
             let context = CommandContext::new(session_id, cli.trace, cli.trace_strict)
                 .map_err(pre_dispatch_error)?
+                .with_observation_json(cli.observation.as_deref())?
                 .with_headed(cli.interaction.headed)
                 .with_wait_selector(wait_selector.clone());
             let agent_id = cli
@@ -352,10 +360,16 @@ fn finish(cmd_name: &str, result: Result<serde_json::Value, AppError>) -> ExitCo
 }
 
 fn response(cmd_name: &str, result: Result<serde_json::Value, AppError>) -> Response {
-    match result {
+    let response = match result {
         Ok(data) => Response::ok(cmd_name, data),
         Err(error) => Response::err(cmd_name, ErrorPayload::from_app_error(&error)),
-    }
+    };
+    #[cfg(target_os = "windows")]
+    let response = Response {
+        input_release: agent_desktop_windows::take_input_release(),
+        ..response
+    };
+    response
 }
 
 fn report_output_failure(write_err: std::io::Error) -> ExitCode {

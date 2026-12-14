@@ -61,16 +61,6 @@ impl ObservationOps for WindowsAdapter {
         root: ObservationRoot<'_>,
         request: &ObservationRequest,
     ) -> Result<agent_desktop_core::ObservedTree, AdapterError> {
-        match root {
-            ObservationRoot::Window(win) => {
-                crate::host_policy::window(win, crate::host_policy::Tier::Read)?
-            }
-            ObservationRoot::Element { entry, .. } => crate::host_policy::process(
-                entry.process.pid,
-                entry.process.process_instance.as_deref(),
-                crate::host_policy::Tier::Read,
-            )?,
-        }
         let tree = crate::tree::observe::observe_tree(root, request, self)?;
         crate::host_policy::check()?;
         Ok(tree)
@@ -99,12 +89,6 @@ impl ObservationOps for WindowsAdapter {
         entry: &RefEntry,
         deadline: Deadline,
     ) -> Result<NativeHandle, AdapterError> {
-        crate::host_policy::process(
-            entry.process.pid,
-            entry.process.process_instance.as_deref(),
-            crate::host_policy::Tier::Read,
-        )?;
-
         crate::tree::resolve::resolve_element_strict(entry, deadline)
     }
 
@@ -113,12 +97,6 @@ impl ObservationOps for WindowsAdapter {
         entry: &RefEntry,
         deadline: Deadline,
     ) -> Result<NativeHandle, AdapterError> {
-        crate::host_policy::process(
-            entry.process.pid,
-            entry.process.process_instance.as_deref(),
-            crate::host_policy::Tier::Read,
-        )?;
-
         crate::tree::resolve::resolve_anchor::resolve_locator_anchor(entry, deadline)
     }
 
@@ -145,8 +123,6 @@ impl ObservationOps for WindowsAdapter {
         handle: &NativeHandle,
         deadline: Deadline,
     ) -> Result<Option<std::ops::Range<usize>>, AdapterError> {
-        crate::host_policy::handle(handle, crate::host_policy::Tier::Read)?;
-
         crate::tree::text_selection::get_text_selection(handle, deadline)
     }
 
@@ -155,8 +131,6 @@ impl ObservationOps for WindowsAdapter {
         handle: &NativeHandle,
         deadline: Deadline,
     ) -> Result<Option<agent_desktop_core::Rect>, AdapterError> {
-        crate::host_policy::handle(handle, crate::host_policy::Tier::Read)?;
-
         crate::tree::text_insertion::get_insertion_caret(handle, deadline)
     }
 
@@ -165,8 +139,6 @@ impl ObservationOps for WindowsAdapter {
         process: Option<agent_desktop_core::ProcessId>,
         deadline: Deadline,
     ) -> Result<Option<agent_desktop_core::Rect>, AdapterError> {
-        crate::host_policy::global()?;
-
         crate::tree::text_insertion::get_focused_insertion_caret(process, deadline)
     }
 
@@ -212,8 +184,6 @@ impl ObservationOps for WindowsAdapter {
         point: agent_desktop_core::Point,
         deadline: Deadline,
     ) -> Result<agent_desktop_core::adapter::hit_test::HitTestResult, AdapterError> {
-        crate::host_policy::handle(handle, crate::host_policy::Tier::Read)?;
-
         crate::tree::hit_test::hit_test_impl(handle, point, deadline)
     }
 
@@ -224,10 +194,6 @@ impl ObservationOps for WindowsAdapter {
     ) -> Result<Vec<WindowInfo>, AdapterError> {
         crate::host_policy::check()?;
         let windows = crate::system::window::window_ops::list_windows_live(filter, deadline)?;
-        let windows = windows
-            .into_iter()
-            .filter(|win| crate::host_policy::window(win, crate::host_policy::Tier::Read).is_ok())
-            .collect();
         crate::host_policy::check()?;
         Ok(windows)
     }
@@ -235,17 +201,6 @@ impl ObservationOps for WindowsAdapter {
     fn list_apps(&self, deadline: Deadline) -> Result<Vec<AppInfo>, AdapterError> {
         crate::host_policy::check()?;
         let apps = crate::system::app_ops::list_apps_live(deadline)?;
-        let apps = apps
-            .into_iter()
-            .filter(|app| {
-                crate::host_policy::process(
-                    app.pid,
-                    app.process_instance.as_deref(),
-                    crate::host_policy::Tier::Read,
-                )
-                .is_ok()
-            })
-            .collect();
         crate::host_policy::check()?;
         Ok(apps)
     }
@@ -260,12 +215,6 @@ impl ObservationOps for WindowsAdapter {
         process: ProcessIdentity,
         deadline: Deadline,
     ) -> Result<Vec<SurfaceInfo>, AdapterError> {
-        crate::host_policy::process(
-            process.pid,
-            Some(&process.instance),
-            crate::host_policy::Tier::Read,
-        )?;
-
         crate::tree::surface_inventory::list_surfaces_for_process(process, deadline)
     }
 
@@ -280,8 +229,6 @@ impl ObservationOps for WindowsAdapter {
         surface: SnapshotSurface,
         deadline: Deadline,
     ) -> Result<WindowInfo, AdapterError> {
-        crate::host_policy::global()?;
-
         crate::system::shell::shell_surface::resolve_surface(surface, deadline)?
             .ok_or_else(|| crate::system::shell::shell_surface::not_open_error(surface))
     }
@@ -293,18 +240,12 @@ impl ActionOps for WindowsAdapter {
         request: agent_desktop_core::actions::action_request::ActionRequest,
         lease: &InteractionLease,
     ) -> Result<agent_desktop_core::ActionResult, AdapterError> {
-        use agent_desktop_core::Action;
-        let tier = crate::host_policy::action_tier(&request.action);
-        crate::host_policy::handle(handle, tier)?;
-        if let Action::PressKey(combo) | Action::KeyDown(combo) | Action::KeyUp(combo) =
-            &request.action
-        {
-            crate::host_policy::key(combo)?;
-        }
         #[cfg(target_os = "windows")]
-        crate::host_clipboard::before_action(handle, &request.action, lease.deadline())?;
+        crate::host_clipboard::before_action(lease.deadline())?;
 
-        crate::actions::dispatch::execute_action_impl(handle, request, lease)
+        crate::input::send_count::action(|| {
+            crate::actions::dispatch::execute_action_impl(handle, request, lease)
+        })
     }
 
     fn scroll_into_view(
@@ -312,13 +253,8 @@ impl ActionOps for WindowsAdapter {
         handle: &NativeHandle,
         lease: &InteractionLease,
     ) -> Result<(), AdapterError> {
-        crate::host_policy::handle(handle, crate::host_policy::Tier::Click)?;
         #[cfg(target_os = "windows")]
-        crate::host_clipboard::before_action(
-            handle,
-            &agent_desktop_core::Action::ScrollTo,
-            lease.deadline(),
-        )?;
+        crate::host_clipboard::before_action(lease.deadline())?;
 
         crate::actions::scroll_into_view::scroll_into_view_impl(handle, lease)
     }
@@ -329,13 +265,14 @@ impl InputOps for WindowsAdapter {
         event: MouseEvent,
         lease: &InteractionLease,
     ) -> Result<OperationReport, AdapterError> {
-        crate::host_policy::global()?;
-
         #[cfg(target_os = "windows")]
         crate::host_clipboard::restore_before_full_action(lease.deadline())?;
 
-        let report = OperationReport::pointer_dispatched(&event, false);
-        crate::input::mouse::synthesize_mouse(event, lease.deadline())?;
+        let mut report = OperationReport::pointer_dispatched(&event, false);
+        let (_, count) = crate::input::send_count::capture(|| {
+            crate::input::mouse::synthesize_mouse(event, lease.deadline())
+        })?;
+        crate::input::send_count::merge(&mut report.result.details, count);
         Ok(report)
     }
 
@@ -343,15 +280,26 @@ impl InputOps for WindowsAdapter {
     /// boundary, so it rejects the same way macOS's `key_event` does -
     /// the atomic `press`/`type` composers live in the
     /// `execute_action` physical legs, not here.
+    fn text_input(
+        &self,
+        text: &str,
+        window: Option<&WindowInfo>,
+        lease: &InteractionLease,
+    ) -> Result<agent_desktop_core::ActionResult, AdapterError> {
+        #[cfg(target_os = "windows")]
+        crate::host_clipboard::restore_before_full_action(lease.deadline())?;
+        let _target = agent_desktop_core::context::observation::bind_target_window(
+            window.map(|window| window.id.as_str()),
+        );
+        crate::input::focused_text::execute(text, window, lease.deadline())
+    }
+
     fn key_event(
         &self,
         combo: &KeyCombo,
         down: bool,
         _lease: &InteractionLease,
     ) -> Result<(), AdapterError> {
-        crate::host_policy::global()?;
-        crate::host_policy::key(combo)?;
-
         crate::input::keyboard::reject_standalone_key_state(combo, down)
     }
 
@@ -360,13 +308,14 @@ impl InputOps for WindowsAdapter {
         params: DragParams,
         lease: &InteractionLease,
     ) -> Result<OperationReport, AdapterError> {
-        crate::host_policy::global()?;
-
         #[cfg(target_os = "windows")]
         crate::host_clipboard::restore_before_full_action(lease.deadline())?;
 
-        let report = OperationReport::drag_dispatched(&params);
-        crate::input::drag::synthesize_drag(params, lease.deadline())?;
+        let mut report = OperationReport::drag_dispatched(&params);
+        let (_, count) = crate::input::send_count::capture(|| {
+            crate::input::drag::synthesize_drag(params, lease.deadline())
+        })?;
+        crate::input::send_count::merge(&mut report.result.details, count);
         Ok(report)
     }
 

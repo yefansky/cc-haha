@@ -11,7 +11,7 @@
 //! guard added later inherits the report instead of restating it, and so
 //! the guards cannot drift apart on what an interrupted sequence claims.
 //!
-//! Cleanup itself stays with each guard's `Drop`: only the guard knows
+//! Cleanup itself stays with each guard's explicit finalize and fallback Drop: only the guard knows
 //! whether the corrective post is a button-up in place or a move back to the
 //! origin first.
 
@@ -49,7 +49,9 @@ impl ReleaseState {
     /// Nothing committed yet means the caller may retry freely; anything
     /// committed means the OS may have acted on it, so the error carries
     /// what was posted and never claims the corrective release was
-    /// acknowledged - `SendInput` cannot report that (A9-3).
+    /// acknowledged as application delivery. These compatibility fields are
+    /// retained; only the separate invocation ACK records explicit cleanup
+    /// acceptance and complete owned-state finalization.
     pub(crate) fn enrich_error(&self, error: AdapterError, suggestion: &str) -> AdapterError {
         if self.delivered_units() == 0 {
             return error.with_disposition(DeliverySemantics::not_delivered());

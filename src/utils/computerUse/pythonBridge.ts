@@ -10,7 +10,8 @@ import { launchLegacyKeeper, type LegacyKeeper } from './legacyHelperKeeper.js'
 import { legacyHelperTimeout } from './legacyHelperPolicy.js'
 import { getComputerUseLockOwnerId } from './computerUseLock.js'
 import { launchLegacyHelper, LegacyHelperProcessError } from './legacyHelperProcess.js'
-import { assertComputerUseRequestActive, legacyWindowsInputContext, recordLegacyWindowsForeground, recordLegacyWindowsHit } from './requestGuard.js'
+import { assertComputerUseRequestActive } from './requestGuard.js'
+import { InputBatchError, type InputBatchResult } from '../../vendor/computer-use-mcp/executor.js'
 import { buildPipInstallAttempts } from './pipInstall.js'
 import { loadStoredComputerUseConfig } from './preauthorizedConfig.js'
 import { syncComputerUseRuntimeFiles } from './runtimeResources.js'
@@ -97,6 +98,16 @@ async function getVenvCreationPythonCommand(): Promise<string> {
   return isWindows ? 'python' : 'python3'
 }
 
+export async function normalizeWindowsPythonIntegrity(
+  executable: string,
+  platform: NodeJS.Platform = process.platform,
+  run: typeof runOrThrow = runOrThrow,
+): Promise<void> {
+  if (platform !== 'win32') return
+  // A venv executable copied under a Low-labeled profile otherwise launches Low.
+  await run('icacls', [executable, '/setintegritylevel', 'Medium'], 'Python runtime integrity normalization')
+}
+
 export async function ensureBootstrapped(): Promise<void> {
   if (bootstrapPromise) return bootstrapPromise
   bootstrapPromise = (async () => {
@@ -108,6 +119,8 @@ export async function ensureBootstrapped(): Promise<void> {
       const pythonCmd = await getVenvCreationPythonCommand()
       await runOrThrow(pythonCmd, ['-m', 'venv', venvRoot], 'python venv creation')
     }
+
+    await normalizeWindowsPythonIntegrity(pythonBinPath())
 
     const pipBin = isWindows
       ? path.join(venvRoot, 'Scripts', 'pip.exe')
@@ -148,7 +161,7 @@ const turns = new WeakMap<AbortSignal, LegacyTurn>()
 const preparingTurns = new WeakMap<AbortSignal, Promise<LegacyTurn>>()
 const liveTurns = new Set<LegacyTurn>()
 const isolated = new Map<LegacyTurn | undefined, string>()
-const inputCommands = new Set(['key', 'hold_key', 'type', 'click', 'drag', 'move_mouse', 'scroll', 'mouse_down', 'mouse_up', 'paste_clipboard', 'temporary_clipboard_begin'])
+const inputCommands = new Set(['input_batch', 'key', 'hold_key', 'type', 'click', 'drag', 'move_mouse', 'scroll', 'mouse_down', 'mouse_up', 'paste_clipboard', 'temporary_clipboard_begin'])
 
 type LegacyResponse<T> = {
   ok: boolean; result?: T; error?: { message?: string };
@@ -235,8 +248,7 @@ async function invokeLegacy<T>(command: string, payload: Record<string, unknown>
   }
   const invocation = launchLegacyHelper({
     executable: pythonBinPath(), args: [helperPath, command, '--payload', JSON.stringify(payload)],
-    cwd: runtimeStateRoot, env: { ...ownedEnvironment(turn), CC_HAHA_LEGACY_CANCEL_FILE: cancelFile,
-      ...(isWindows ? { CC_HAHA_LEGACY_WINDOWS_INPUT_CONTEXT: legacyWindowsInputContext() } : {}) },
+    cwd: runtimeStateRoot, env: { ...ownedEnvironment(turn), CC_HAHA_LEGACY_CANCEL_FILE: cancelFile },
     signal: cleanup ? undefined : signal,
     checkActive: cleanup ? undefined : checkActive,
     requestCancel: () => { writeFileSync(cancelFile, 'cancelled', { flag: 'w' }) },
@@ -259,12 +271,17 @@ async function invokeLegacy<T>(command: string, payload: Record<string, unknown>
       parsed.legacyInput.releaseConfirmed !== true || !Array.isArray(parsed.legacyInput.keys) || !Array.isArray(parsed.legacyInput.buttons) ||
       !parsed.legacyInput.keys.every(key => typeof key === 'string') || !parsed.legacyInput.buttons.every(button => typeof button === 'string'))) {
       isolated.set(turn, 'Legacy input release has not been confirmed; Computer Use remains isolated')
+      if (command === 'input_batch' && parsed.result) {
+        throw new InputBatchError(isolated.get(turn)!, parsed.result as InputBatchResult)
+      }
       throw new Error(isolated.get(turn))
     }
     if (turn && parsed.legacyInput?.owner === turn.owner) turn.heldInput = parsed.legacyInput.keys.length > 0 || parsed.legacyInput.buttons.length > 0 || parsed.legacyInput.clipboardPending === true
     if (result.cancelled || result.timedOut || result.outputLimited) {
       if (parsed.legacyInput?.keys.length || parsed.legacyInput?.buttons.length) isolated.set(turn, 'Cancelled legacy request still owns input; cleanup is required')
-      throw new Error(result.timedOut ? 'Python helper timed out; the operation was not retried' : result.outputLimited ? 'Python helper output limit exceeded; the operation was not retried' : 'Python helper cancelled; the operation was not retried')
+      const message = result.timedOut ? 'Python helper timed out; the operation was not retried' : result.outputLimited ? 'Python helper output limit exceeded; the operation was not retried' : 'Python helper cancelled; the operation was not retried'
+      if (command === 'input_batch' && parsed.result) throw new InputBatchError(message, parsed.result as InputBatchResult)
+      throw new Error(message)
     }
     if (!parsed.ok || result.code !== 0) throw new Error(parsed.error?.message || result.stderr || `Python helper ${command} failed`)
     return parsed
@@ -326,11 +343,6 @@ export async function callPythonHelper<T>(command: string, payload: Record<strin
   }
   const parsed = await invokeLegacy<T>(command, payload, turn, signal)
   assertComputerUseRequestActive()
-  if (isWindows) {
-    const identity = (parsed.result as { windowsInputIdentity?: unknown } | null)?.windowsInputIdentity
-    if (command === 'frontmost_app') recordLegacyWindowsForeground(identity)
-    if (command === 'app_under_point') recordLegacyWindowsHit(payload.x, payload.y, identity)
-  }
   return parsed.result as T
 }
 

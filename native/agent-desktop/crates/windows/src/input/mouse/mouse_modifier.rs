@@ -1,57 +1,71 @@
-//! Holds modifier VKs down around a mouse click or wheel sequence.
-//!
-//! A full chord primitive (release-guard sweep against live key state,
-//! blocked-combo canonicalization) belongs to keyboard synthesis; this is
-//! the minimal press/release a pointer event needs. It posts through
-//! `keyboard_send`, the crate's one `SendInput` keyboard seam, rather than
-//! opening a second: two independent seams would mean any change to how a
-//! key event is framed - scan codes, extended-key flags, an injection tag
-//! in `dwExtraInfo` - silently applied to chords but not to the modifiers
-//! held around a click.
-//!
-//! `ModifierGuard::drop` always posts the release, so an aborted sequence
-//! cannot leave a modifier held - best-effort, like every other physical
-//! post here: the release is sent, never verified.
-
-use agent_desktop_core::Modifier;
-
+//! Only accepted modifier edges are owned by this pointer operation.
 use crate::input::keyboard::keyboard_event::{key_input, modifier_vk};
 use crate::input::keyboard::keyboard_send::post_keyboard_inputs;
+use agent_desktop_core::{AdapterError, Modifier};
 
+#[derive(Debug)]
 pub(crate) struct ModifierGuard {
     held: Vec<u16>,
-    released: bool,
+    ticket: crate::input::release_ack::Ticket,
+    finalized: bool,
 }
-
 impl ModifierGuard {
-    pub(crate) fn release(&mut self) {
-        if self.released {
-            return;
+    pub(crate) fn release(&mut self) -> Result<(), AdapterError> {
+        let mut first_error = None;
+        for vk in std::mem::take(&mut self.held).into_iter().rev() {
+            if let Err(error) = post_keyboard_inputs(&[key_input(vk, true)]) {
+                self.held.push(vk);
+                first_error.get_or_insert(error);
+            }
         }
-        self.released = true;
-        for vk in self.held.iter().rev().copied() {
-            post_keyboard_inputs(&[key_input(vk, true)]);
+        first_error.map_or(Ok(()), Err)
+    }
+    pub(crate) fn finalize(&mut self, corrective: bool) -> Result<(), AdapterError> {
+        if self.finalized {
+            return Ok(());
         }
+        let result = if corrective {
+            crate::input::release_ack::cleanup(|| self.release())
+        } else {
+            let normal = self.release();
+            if normal.is_err() {
+                let _ = crate::input::release_ack::cleanup(|| self.release());
+            }
+            normal
+        };
+        if !self.held.is_empty() {
+            self.ticket.failed();
+        }
+        self.ticket.finish();
+        self.finalized = true;
+        result
     }
 }
-
 impl Drop for ModifierGuard {
     fn drop(&mut self) {
-        self.release();
+        if !self.finalized {
+            let _ = self.release();
+        }
     }
 }
-
-pub(crate) fn press_modifiers(modifiers: &[Modifier]) -> ModifierGuard {
-    let held: Vec<u16> = modifiers.iter().map(modifier_vk).collect();
-    for &vk in &held {
-        post_keyboard_inputs(&[key_input(vk, false)]);
+pub(crate) fn press_modifiers(modifiers: &[Modifier]) -> Result<ModifierGuard, AdapterError> {
+    let mut guard = ModifierGuard {
+        held: Vec::new(),
+        ticket: crate::input::release_ack::Ticket::new(),
+        finalized: false,
+    };
+    for modifier in modifiers {
+        let vk = modifier_vk(modifier);
+        if let Err(error) = post_keyboard_inputs(&[key_input(vk, false)]) {
+            let _ = guard.finalize(true);
+            return Err(error);
+        }
+        if !guard.held.contains(&vk) {
+            guard.held.push(vk);
+        }
     }
-    ModifierGuard {
-        held,
-        released: false,
-    }
+    Ok(guard)
 }
-
 #[cfg(all(test, target_os = "windows"))]
 #[path = "mouse_modifier_tests.rs"]
 mod tests;
