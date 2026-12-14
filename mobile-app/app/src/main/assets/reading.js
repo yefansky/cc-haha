@@ -210,6 +210,38 @@ function artifactScrollElement() {
   return artifactFrame?.contentDocument?.scrollingElement || artifactScroller;
 }
 
+function artifactReadingBlocks() {
+  const documentBody = artifactFrame?.contentDocument?.body;
+  return (documentBody || artifactBody).querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,pre,tr,figcaption');
+}
+
+function artifactBlockKey(block) {
+  return block.id || block.textContent.trim().slice(0, 160);
+}
+
+function artifactViewportTop() {
+  return artifactFrame ? 0 : artifactScroller.getBoundingClientRect().top;
+}
+
+function restoreArtifactScroll(element, anchor) {
+  if (!anchor) {
+    element.scrollTop = (artifact.progress || 0) * Math.max(0, element.scrollHeight - element.clientHeight);
+    return;
+  }
+  element.scrollTop = anchor.scrollTop;
+  if (anchor.key) {
+    const expectedTop = artifactViewportTop() + anchor.offset;
+    let delta = Infinity;
+    for (const block of artifactReadingBlocks()) {
+      if (artifactBlockKey(block) !== anchor.key || !block.getClientRects().length) continue;
+      const distance = block.getBoundingClientRect().top - expectedTop;
+      if (Math.abs(distance) < Math.abs(delta)) delta = distance;
+    }
+    if (Number.isFinite(delta)) element.scrollTop += delta;
+  }
+  saveArtifactPosition();
+}
+
 function showCachedArtifact(serialized) {
   const next = JSON.parse(serialized);
   artifact = next;
@@ -219,10 +251,16 @@ function showCachedArtifact(serialized) {
 function refreshCachedArtifact(serialized) {
   const next = JSON.parse(serialized);
   if (artifactPage.hidden || next.path !== artifact?.path) return;
-  const element = artifactScrollElement();
-  next.progress = element.scrollTop / Math.max(1, element.scrollHeight - element.clientHeight);
+  const viewportTop = artifactViewportTop();
+  const block = Array.from(artifactReadingBlocks()).find(node =>
+    node.getBoundingClientRect().bottom > viewportTop && node.getClientRects().length);
+  const anchor = { scrollTop: artifactScrollElement().scrollTop };
+  if (block) {
+    anchor.key = artifactBlockKey(block);
+    anchor.offset = block.getBoundingClientRect().top - viewportTop;
+  }
   artifact = next;
-  drawArtifact();
+  drawArtifact(anchor);
 }
 
 function openArtifact(report = true) {
@@ -231,7 +269,7 @@ function openArtifact(report = true) {
   drawArtifact();
 }
 
-function drawArtifact() {
+function drawArtifact(anchor) {
   if (!artifact) return;
   if (artifactPage.hidden) saveReadingPosition();
   chat.hidden = true;
@@ -257,7 +295,7 @@ function drawArtifact() {
       const doc = frame.contentDocument;
       if (!doc) return;
       const root = doc.scrollingElement;
-      if (root) root.scrollTop = (artifact.progress || 0) * Math.max(0, root.scrollHeight - root.clientHeight);
+      if (root) restoreArtifactScroll(root, anchor);
       doc.addEventListener('click', handlePreviewLink);
       frame.contentWindow?.addEventListener('scroll', rememberArtifactScroll, { passive: true });
     });
@@ -275,8 +313,7 @@ function drawArtifact() {
     appendText(pre, artifact.content);
     artifactBody.append(pre);
   }
-  artifactScroller.scrollTop = (artifact.progress || 0) *
-    Math.max(0, artifactScroller.scrollHeight - artifactScroller.clientHeight);
+  if (!artifactFrame) restoreArtifactScroll(artifactScroller, anchor);
 }
 
 function handlePreviewLink(event) {
