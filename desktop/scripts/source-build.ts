@@ -25,6 +25,7 @@ type Receipt = {
 }
 export type SourceBuildState = {
   fresh: boolean
+  buildLocked: boolean
   reason: string
   input: string
   completedAt: string | null
@@ -84,16 +85,19 @@ function outputFingerprint(repo: string): Record<string, string> {
 
 export function sourceBuildState(repo: string, runningSince?: number): SourceBuildState {
   const input = sourceFingerprint(repo)
-  const stale = (reason: string): SourceBuildState => ({ fresh: false, reason, input, completedAt: null })
+  const stale = (reason: string, buildLocked = false): SourceBuildState => ({ fresh: false, buildLocked, reason, input, completedAt: null })
+  const lock = path.join(path.dirname(receiptPath(repo)), 'source-build.lock')
+  if (existsSync(lock)) {
+    try {
+      if (JSON.parse(readFileSync(lock, 'utf8')).pid !== process.pid) return stale('另一轮源码构建正在进行或锁状态未知', true)
+    } catch { return stale('源码构建锁不可读取或格式无效', true) }
+  }
   try {
-    const lock = path.join(path.dirname(receiptPath(repo)), 'source-build.lock')
-    if (existsSync(lock) && JSON.parse(readFileSync(lock, 'utf8')).pid !== process.pid) return stale('另一轮源码构建正在进行')
-
     const receipt: Receipt = JSON.parse(readFileSync(receiptPath(repo), 'utf8'))
     if (receipt.version !== 1 || receipt.input !== input || !Number.isFinite(Date.parse(receipt.completedAt))) return stale('源码与上次成功构建不一致')
     if (JSON.stringify(receipt.outputs) !== JSON.stringify(outputFingerprint(repo))) return stale('构建产物缺失或被替换')
     if (runningSince !== undefined && (!Number.isFinite(runningSince) || runningSince < Date.parse(receipt.completedAt))) return stale('正在运行的进程早于本次构建')
-    return { fresh: true, reason: '源码和产物均匹配', input, completedAt: receipt.completedAt }
+    return { fresh: true, buildLocked: false, reason: '源码和产物均匹配', input, completedAt: receipt.completedAt }
   } catch { return stale('缺少有效构建记录或完整产物') }
 }
 

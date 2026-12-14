@@ -99,6 +99,9 @@ it('does not reuse a running instance while another builder owns the output file
   const f = fixture(); await ensureSourceBuild(f.repo, { run: f.run })
   write(f.repo, '.runtime/source-build.lock', JSON.stringify({ pid: process.pid + 1 }))
   expect(sourceBuildState(f.repo).fresh).toBe(false)
+  expect(sourceBuildState(f.repo).buildLocked).toBe(true)
+  write(f.repo, '.runtime/source-build.lock', '{')
+  expect(sourceBuildState(f.repo).buildLocked).toBe(true)
 })
 
 it('recovers a lock only after its original builder has exited', async () => {
