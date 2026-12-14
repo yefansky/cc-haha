@@ -124,6 +124,8 @@ export const jp: Record<TranslationKey, string> = {
   'attachments.selectionNoteTitle': '修正内容',
   'attachments.selectionBatch': '{count} 件のページ修正',
   'attachments.selectionItem': '選択要素 {number}：{name}',
+  'chat.showComposer': '入力欄を表示',
+  'chat.hideComposer': '入力欄を隠す',
   'chat.pendingMessageQueuedLabel': 'キュー済み',
   'repoLaunch.worktreeIsolatedDesc': 'このセッション用に分離された worktree を作成し、マージまで {branch} に影響しません。',
   'repoLaunch.worktreeCurrentDesc': 'プロジェクトディレクトリで直接作業し、変更はすぐに {branch} に反映されます。',

@@ -207,8 +207,8 @@ export function CurrentTurnChangeCard({
             ? <ChevronDown size={16} strokeWidth={1.9} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
             : <ChevronRight size={16} strokeWidth={1.9} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />}
           <span className="min-w-0 flex-1">
-            <span className="flex flex-wrap items-baseline gap-2">
-              <span className="text-sm font-semibold text-[var(--color-text-primary)]">
+            <span className="flex flex-nowrap items-baseline gap-1 sm:flex-wrap sm:gap-2">
+              <span className="whitespace-nowrap text-sm font-semibold text-[var(--color-text-primary)]">
                 {t('chat.turnChangesTitle', { count: files.length })}
               </span>
               <span className="rounded-[var(--radius-sm)] bg-[var(--color-diff-added-gutter)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--color-diff-added-text)]">
@@ -241,7 +241,7 @@ export function CurrentTurnChangeCard({
           className="shrink-0"
           icon={<span className="material-symbols-outlined text-[15px]" aria-hidden="true">undo</span>}
         >
-          {isUndoing ? t('chat.turnChangesUndoing') : undoLabel}
+          <span className="hidden sm:inline">{isUndoing ? t('chat.turnChangesUndoing') : undoLabel}</span>
         </Button>
       </div>
 
@@ -260,12 +260,12 @@ export function CurrentTurnChangeCard({
                   onClick={(event) => openChangedFile(event, fileEntry)}
                   aria-label={t('chat.turnChangesOpenInWorkspaceAria', { path: fileEntry.displayPath })}
                   title={fileEntry.displayPath}
-                  className="flex min-h-[52px] min-w-0 flex-1 items-center gap-3 rounded-[var(--radius-md)] px-4 text-left transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
+                  className="flex min-h-[40px] sm:min-h-[52px] min-w-0 flex-1 items-center gap-3 rounded-[var(--radius-md)] px-4 text-left transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
                 >
                   <span className="material-symbols-outlined shrink-0 text-[22px] text-[var(--color-text-tertiary)]">{typeInfo.icon}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-[var(--color-text-primary)]">{fileName}</span>
-                    <span className="block truncate text-xs text-[var(--color-text-tertiary)]">{`${t(typeInfo.categoryKey as Parameters<typeof t>[0])} · ${typeInfo.ext}`}</span>
+                    <span className="hidden truncate text-xs text-[var(--color-text-tertiary)] sm:block">{`${t(typeInfo.categoryKey as Parameters<typeof t>[0])} · ${typeInfo.ext}`}</span>
                   </span>
                   <ChevronRight size={17} strokeWidth={1.9} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
                 </button>

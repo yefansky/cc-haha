@@ -1887,6 +1887,13 @@ describe('ActiveSession task polling', () => {
     expect(screen.getByTestId('active-session-chat-column')).toHaveClass('min-w-0')
     expect(screen.getByTestId('message-list')).toHaveAttribute('data-compact', 'false')
     expect(screen.getByTestId('chat-input')).toHaveAttribute('data-compact', 'false')
+    const composer = screen.getByTestId('chat-input').parentElement!
+    fireEvent.click(screen.getByRole('button', { name: 'Hide input' }))
+    expect(composer).toHaveClass('hidden')
+    expect(screen.getByTestId('chat-input')).toBeInTheDocument()
+    expect(screen.getByTestId('message-list')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show input' }))
+    expect(composer).not.toHaveClass('hidden')
     expect(screen.queryByRole('heading', { name: 'Mobile Session' })).not.toBeInTheDocument()
     expect(within(screen.getByRole('dialog', { name: 'Workbench' })).getByTestId('workspace-panel')).toBeInTheDocument()
     expect(screen.queryByTestId('workspace-resize-handle')).not.toBeInTheDocument()

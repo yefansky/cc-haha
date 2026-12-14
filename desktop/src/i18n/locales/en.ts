@@ -123,6 +123,8 @@ export const en = {
   'attachments.selectionNoteTitle': 'Requested changes',
   'attachments.selectionBatch': '{count} selected page changes',
   'attachments.selectionItem': 'Selected element {number}: {name}',
+  'chat.showComposer': 'Show input',
+  'chat.hideComposer': 'Hide input',
   'chat.pendingMessageQueuedLabel': 'Queued',
   'repoLaunch.worktreeIsolatedDesc': 'Create an isolated worktree for this session; experiment safely without touching {branch} until merge.',
   'repoLaunch.worktreeCurrentDesc': 'Work directly in the project directory; changes land on {branch} immediately.',
