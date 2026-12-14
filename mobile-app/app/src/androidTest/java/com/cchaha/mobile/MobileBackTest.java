@@ -27,6 +27,9 @@ public class MobileBackTest extends TestCase {
     @Override protected void setUp() throws Exception {
         super.setUp();
         assertEquals("http://127.0.0.1:18765", BuildConfig.GATEWAY_ORIGIN);
+        instrumentation = InstrumentationRegistry.getInstrumentation();
+        // This fixture starts from management even if the isolated test app has been used before.
+        new ReadingCache(instrumentation.getTargetContext()).clear();
         server = new ServerSocket(18765);
         final ServerSocket listenerSocket = server;
         Thread listener = new Thread(() -> {
@@ -42,7 +45,6 @@ public class MobileBackTest extends TestCase {
             }
         });
         listener.setDaemon(true); listener.start();
-        instrumentation = InstrumentationRegistry.getInstrumentation();
         Intent intent = new Intent(instrumentation.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         activity = instrumentation.startActivitySync(intent);
         AtomicReference<WebView> found = new AtomicReference<>();
@@ -102,7 +104,7 @@ public class MobileBackTest extends TestCase {
     public void testBackClosesLayerThenSameDeviceHistoryWithoutReturningToManagement() throws Exception {
         load("/device/alpha/");
         load("/device/alpha/detail");
-        instrumentation.getUiAutomation().executeShellCommand("input swipe 1078 960 430 960 350").close();
+        pressSystemBack();
         waitFor("document.getElementById('status').textContent", "\"closed\"");
         assertEquals("\"/device/alpha/detail\"", js("location.pathname"));
         js("window.ccHahaHandleBack=()=>{throw new Error('fixture');}");
@@ -115,6 +117,18 @@ public class MobileBackTest extends TestCase {
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         Thread.sleep(500);
         assertEquals("\"/device/alpha/\"", js("location.pathname"));
+    }
+
+    private void pressSystemBack() throws Exception {
+        int mode = android.provider.Settings.Secure.getInt(activity.getContentResolver(), "navigation_mode", 0);
+        if (mode == 2) {
+            android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
+            int center = metrics.heightPixels / 2;
+            instrumentation.getUiAutomation().executeShellCommand("input swipe " + (metrics.widthPixels - 2)
+                + " " + center + " " + (metrics.widthPixels * 2 / 5) + " " + center + " 350").close();
+        } else {
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        }
     }
 
     private void assertForeground() throws Exception {
@@ -132,7 +146,7 @@ public class MobileBackTest extends TestCase {
             + "button.textContent='返回对话';button.onclick=()=>{document.getElementById('status').textContent='conversation';reader.remove()};"
             + "header.appendChild(button);reader.appendChild(header);document.body.appendChild(reader);return true})()");
         waitFor("document.getElementById('status').textContent", "\"markdown\"");
-        instrumentation.getUiAutomation().executeShellCommand("input swipe 1078 960 430 960 350").close();
+        pressSystemBack();
         waitFor("document.getElementById('status').textContent", "\"conversation\"");
         assertEquals("\"/device/alpha/\"", js("location.pathname"));
         assertForeground();
@@ -150,7 +164,7 @@ public class MobileBackTest extends TestCase {
             + "button.textContent='返回对话';button.onclick=()=>{document.getElementById('status').textContent='wrong'};header.appendChild(button);reader.appendChild(header);document.body.appendChild(reader);"
             + "const top=document.createElement('div');top.id='top';top.setAttribute('role','dialog');top.setAttribute('aria-modal','false');top.textContent='当前对话框';document.body.appendChild(top);return true})()");
         waitFor("document.getElementById('status').textContent", "\"markdown\"");
-        instrumentation.getUiAutomation().executeShellCommand("input swipe 1078 960 430 960 350").close();
+        pressSystemBack();
         Thread.sleep(300);
         assertEquals("\"markdown\"", js("document.getElementById('status').textContent"));
         assertForeground();

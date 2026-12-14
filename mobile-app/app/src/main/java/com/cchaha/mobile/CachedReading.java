@@ -1,0 +1,441 @@
+package com.cchaha.mobile;
+
+import android.app.AlertDialog;
+import android.net.Uri;
+import android.view.View;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import java.util.Collections;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** The local reader covers the existing live WebView until it has restored its reading position. */
+final class CachedReading {
+    private static final String READER_ORIGIN = "https://appassets.androidplatform.net";
+    private static final String READER_PAGE = READER_ORIGIN + "/assets/reading.html";
+    private static final String RESUME = "cc-haha-resume";
+    private static final int RETRY_MS = 12_000;
+
+    private final MainActivity activity;
+    private final WebView live;
+    private final FrameLayout frame;
+    private final String origin;
+    private final ReadingCache cache;
+    private final boolean enabled;
+    private LinearLayout overlay;
+    private TextView statusView;
+    private WebView reader;
+    private ReadingCache.Entry pending;
+    private JSONObject content, position, restoringPosition, artifact;
+    private boolean artifactOpen, synchronizedSession;
+    private boolean readerReady, locked;
+    private int readingGeneration;
+    private String liveAttempt;
+    private final Runnable retry = () -> {
+        setStatus("暂未同步 · 仍可查看缓存 · 点此重试");
+        connect();
+    };
+
+    CachedReading(MainActivity activity, WebView live, FrameLayout frame, String origin) {
+        this.activity = activity;
+        this.live = live;
+        this.frame = frame;
+        this.origin = origin;
+        cache = new ReadingCache(activity);
+        locked = cache.isLoginRequired();
+        enabled = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER);
+        if (enabled) WebViewCompat.addWebMessageListener(live, "ccHahaReading", Collections.singleton(origin),
+            (view, message, source, mainFrame, reply) -> {
+                if (!mainFrame || !MainActivity.trusted(source) || view.getUrl() == null) return;
+                Uri page = Uri.parse(view.getUrl());
+                String data = message.getData();
+                if (data == null || data.length() > ReadingCache.MAX_PAYLOAD || !MainActivity.trusted(page)) return;
+                try { receiveLive(page, new JSONObject(data)); }
+                catch (JSONException ignored) { /* Ignore malformed messages from the page. */ }
+            });
+    }
+
+    boolean openLast() {
+        if (!enabled || locked) return false;
+        for (ReadingCache.Entry entry : cache.entries()) {
+            if (open(entry)) return true;
+        }
+        return false;
+    }
+
+    void showHistory() {
+        List<ReadingCache.Entry> items = enabled && !locked ? cache.entries() : Collections.emptyList();
+        if (items.isEmpty()) {
+            new AlertDialog.Builder(activity).setTitle("历史记录")
+                .setMessage(locked ? "登录后可查看本机的会话历史。" : "在手机 App 打开会话后，会在这里保留最近 50 条。")
+                .setPositiveButton("知道了", null).show();
+            return;
+        }
+        String[] labels = items.stream().map(item -> item.title + "\n" + cache.machine(item.device)).toArray(String[]::new);
+        new AlertDialog.Builder(activity).setTitle("历史记录").setItems(labels, (dialog, index) -> {
+            if (!open(items.get(index))) toast("这条缓存暂时无法读取，请从原工作机进入。");
+        }).setNegativeButton("关闭", null).show();
+    }
+
+    private boolean open(ReadingCache.Entry entry) {
+        JSONObject snapshot = cache.read(entry);
+        if (snapshot == null || snapshot.optJSONArray("rows") == null) return false;
+        cache.touch(entry);
+        pending = entry;
+        liveAttempt = null;
+        readingGeneration++;
+        content = snapshot;
+        position = entry.position;
+        restoringPosition = null;
+        synchronizedSession = false;
+        artifact = cache.artifact(entry);
+        artifactOpen = artifact != null && artifact.optBoolean("open");
+        ensureReader();
+        // Keep the live view laid out under the opaque reader so it can paint before handoff.
+        live.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        overlay.setVisibility(View.VISIBLE);
+        if (readerReady) render();
+        connect();
+        return true;
+    }
+
+    private void ensureReader() {
+        if (reader != null) return;
+        overlay = new LinearLayout(activity);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setBackgroundColor(0xfffff8ec);
+        statusView = new TextView(activity);
+        float density = activity.getResources().getDisplayMetrics().density;
+        int space = Math.round(12 * density);
+        statusView.setPadding(space, space, space, space);
+        statusView.setTextColor(0xff60452f);
+        statusView.setBackgroundColor(0xfff3e8d7);
+        statusView.setOnClickListener(view -> {
+            restoringPosition = null;
+            connect();
+        });
+        overlay.addView(statusView);
+        reader = new WebView(activity);
+        reader.getSettings().setJavaScriptEnabled(true);
+        reader.getSettings().setAllowFileAccess(false);
+        reader.getSettings().setAllowContentAccess(false);
+        reader.getSettings().setBlockNetworkLoads(true);
+        overlay.addView(reader, new LinearLayout.LayoutParams(-1, 0, 1));
+        frame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+
+        WebViewAssetLoader assets = new WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(activity)).build();
+        reader.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return assets.shouldInterceptRequest(request.getUrl());
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return true; }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (!READER_PAGE.equals(url)) return;
+                readerReady = true;
+                if (pending != null) {
+                    render();
+                    if (restoringPosition != null) restore();
+                }
+            }
+        });
+        WebViewCompat.addWebMessageListener(reader, "ccHahaOffline", Collections.singleton(READER_ORIGIN),
+            (view, message, source, mainFrame, reply) -> {
+                if (!mainFrame || pending == null || !READER_ORIGIN.equals(source.toString())) return;
+                try {
+                    String data = message.getData();
+                    if (data == null || data.length() > 2048) return;
+                    JSONObject event = new JSONObject(data);
+                    if (event.optInt("generation", -1) != readingGeneration) return;
+                    switch (event.optString("type")) {
+                        case "link":
+                            toast("此链接或产物没有可用的本地副本。同步会话后可在原页面打开。");
+                            break;
+                        case "position":
+                            if (event.optJSONObject("position") != null) {
+                                position = event.getJSONObject("position");
+                                cache.savePosition(pending.device, pending.session, position);
+                            }
+                            break;
+                        case "artifact-open":
+                            artifactOpen = true;
+                            cache.setArtifactOpen(pending.device, pending.session, true);
+                            break;
+                        case "artifact-close":
+                            artifactOpen = false;
+                            cache.setArtifactOpen(pending.device, pending.session, false);
+                            if (synchronizedSession) finishHandoff();
+                            break;
+                        case "artifact-position":
+                            cache.saveArtifactPosition(pending.device, pending.session, event.optDouble("progress"));
+                            break;
+                        default: break;
+                    }
+                } catch (JSONException ignored) { /* The bundled reader may be closing. */ }
+            });
+        reader.loadUrl(READER_PAGE);
+    }
+
+    private void render() {
+        try {
+            JSONObject page = new JSONObject().put("title", pending.title)
+                .put("machine", cache.machine(pending.device)).put("content", content)
+                .put("position", position).put("generation", readingGeneration)
+                .put("artifact", artifact).put("artifactOpen", artifactOpen);
+            reader.evaluateJavascript("showReading(" + JSONObject.quote(page.toString()) + ")", null);
+        } catch (JSONException ignored) { /* The saved entry remains available. */ }
+    }
+
+    private void connect() {
+        if (pending == null || synchronizedSession || restoringPosition != null) return;
+        if (liveAttempt == null) setStatus("正在同步 · 缓存只读");
+        restoringPosition = null;
+        liveAttempt = Long.toString(android.os.SystemClock.elapsedRealtime());
+        live.loadUrl(origin + "/device/" + pending.device + "/?app-resume=" + liveAttempt + "#" + RESUME + "=" + pending.session);
+        scheduleRetry();
+    }
+
+    private void scheduleRetry() {
+        live.removeCallbacks(retry);
+        live.postDelayed(retry, RETRY_MS * 2L);
+    }
+
+    private boolean isPendingPage(String url) {
+        if (pending == null || url == null) return false;
+        Uri page = Uri.parse(url);
+        String attempt = page.getQueryParameter("app-resume");
+        return MainActivity.trusted(page) && pending.device.equals(device(page)) &&
+            (attempt == null || attempt.equals(liveAttempt)) &&
+            (RESUME + "=" + pending.session).equals(page.getFragment());
+    }
+
+    boolean pending() { return pending != null; }
+
+    boolean backFromArtifact() {
+        if (!artifactOpen || reader == null) return false;
+        reader.evaluateJavascript("closeArtifact()", null);
+        return true;
+    }
+
+    boolean failed(String url, int code) {
+        if (pending == null || url == null) return false;
+        Uri failed = Uri.parse(url);
+        String attempt = failed.getQueryParameter("app-resume");
+        if (!MainActivity.trusted(failed) || !pending.device.equals(device(failed)) ||
+            (attempt != null && !attempt.equals(liveAttempt))) return false;
+        if (code == 401) {
+            setLocked(true);
+            close();
+            return false;
+        }
+        if (code == 404) {
+            setStatus("工作机不可用 · 仍可查看缓存");
+            live.removeCallbacks(retry);
+        } else if (code == 503) {
+            setStatus("工作机离线 · 仍可查看缓存 · 点此重试");
+            scheduleRetry();
+        } else {
+            setStatus("连接未完成 · 仍可查看缓存 · 点此重试");
+            scheduleRetry();
+        }
+        return true;
+    }
+
+    void finished(Uri page) {
+        if ("/gateway/login".equals(page.getPath())) {
+            setLocked(true);
+            close();
+        } else if (("/gateway/devices".equals(page.getPath()) || !device(page).isEmpty()) && locked) {
+            setLocked(false);
+        }
+    }
+
+    // Called for the existing account actions before their forms leave the page.
+    void clearAccount() {
+        close();
+        cache.clear();
+        setLocked(true);
+    }
+
+    private void setLocked(boolean value) {
+        locked = value;
+        cache.setLoginRequired(value);
+    }
+
+    void refresh() {
+        if (pending != null) {
+            restoringPosition = null;
+            connect();
+        } else live.reload();
+    }
+
+    void paused() {
+        if (pending == null) {
+            live.evaluateJavascript("window.dispatchEvent(new Event('cc-haha:save-reading-position'))", null);
+        } else {
+            live.removeCallbacks(retry);
+            if (readerReady) reader.evaluateJavascript("saveReadingPosition()", null);
+        }
+    }
+
+    void resumed() { if (pending != null && !synchronizedSession) scheduleRetry(); }
+
+    void close() {
+        live.removeCallbacks(retry);
+        pending = null;
+        liveAttempt = null;
+        content = null;
+        position = null;
+        artifact = null;
+        artifactOpen = false;
+        synchronizedSession = false;
+        restoringPosition = null;
+        if (overlay != null) overlay.setVisibility(View.GONE);
+        live.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+    }
+
+    void destroy() {
+        close();
+        if (reader != null) {
+            overlay.removeView(reader);
+            reader.destroy();
+        }
+    }
+
+    private void receiveLive(Uri page, JSONObject event) {
+        String type = event.optString("type");
+        if ("machines".equals(type) && "/gateway/devices".equals(page.getPath()) && !locked) {
+            JSONArray rows = event.optJSONArray("machines");
+            if (rows == null) return;
+            for (int i = 0; i < Math.min(rows.length(), 200); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row != null) cache.rememberMachine(row.optString("device"), row.optString("name"));
+            }
+            return;
+        }
+        String device = device(page), session = event.optString("sessionId");
+        if (locked || device.isEmpty() || !ReadingCache.validSession(session)) return;
+        if (pending != null) {
+            if (!isPendingPage(page.toString()) || !pending.matches(device, session)) return;
+            switch (type) {
+                case "status":
+                    switch (event.optString("status")) {
+                        case "deleted":
+                            setStatus("会话已删除 · 仍可查看缓存");
+                            live.removeCallbacks(retry);
+                            break;
+                        case "offline": failed(page.toString(), 503); break;
+                        case "login":
+                            setLocked(true);
+                            close();
+                            live.loadUrl(origin + "/gateway/login");
+                            break;
+                        default: failed(page.toString(), 0); break;
+                    }
+                    break;
+                case "ready": restore(); break;
+                case "restored":
+                    if (restoringPosition == null) return;
+                    synchronizedSession = true;
+                    live.removeCallbacks(retry);
+                    if (artifactOpen) {
+                        setStatus("会话已同步 · 返回会话后可继续输入");
+                        live.evaluateJavascript("window.dispatchEvent(new CustomEvent('cc-haha:save-reading-position',{detail:true}))", null);
+                    } else {
+                        finishHandoff();
+                    }
+                    break;
+                case "snapshot":
+                    if (synchronizedSession) cache.save(device, session, event);
+                    break;
+                default: break; // Unsynced background content cannot overwrite the visible cache.
+            }
+        } else {
+            switch (type) {
+                case "snapshot": cache.save(device, session, event); break;
+                case "position":
+                    if (event.optJSONObject("position") != null) cache.savePosition(device, session, event.optJSONObject("position"));
+                    break;
+                case "artifact": cache.saveArtifact(device, session, event.optJSONObject("artifact")); break;
+                case "artifact-unavailable":
+                    try { cache.saveArtifact(device, session, new JSONObject().put("path", event.optString("path"))); }
+                    catch (JSONException ignored) { }
+                    break;
+                case "artifact-closed": cache.setArtifactOpen(device, session, false); break;
+                case "artifact-position": cache.saveArtifactPosition(device, session, event.optDouble("progress")); break;
+                default: break;
+            }
+        }
+    }
+
+    private void finishHandoff() {
+        int generation = readingGeneration;
+        live.postVisualStateCallback(generation, new WebView.VisualStateCallback() {
+            @Override public void onComplete(long requestId) {
+                if (pending == null || artifactOpen || requestId != readingGeneration ||
+                    !isPendingPage(live.getUrl())) return;
+                reader.evaluateJavascript("readingPositionForRestore()", now -> {
+                    if (pending == null || artifactOpen || requestId != readingGeneration ||
+                        !isPendingPage(live.getUrl())) return;
+                    if ("null".equals(now) || (now != null && now.startsWith("{") &&
+                        !now.equals(restoringPosition.toString()))) {
+                        synchronizedSession = false;
+                        restore();
+                        return;
+                    }
+                    close();
+                    live.evaluateJavascript("history.replaceState(history.state,'',location.pathname);"
+                        + "window.dispatchEvent(new CustomEvent('cc-haha:save-reading-position',{detail:true}))", null);
+                });
+            }
+        });
+    }
+
+    private void restore() {
+        if (!readerReady) {
+            // The asset load callback will restore after its first render.
+            restoringPosition = position;
+            return;
+        }
+        int generation = readingGeneration;
+        restoringPosition = position;
+        live.removeCallbacks(retry);
+        reader.evaluateJavascript("readingPositionForRestore()", result -> {
+            if (pending == null || generation != readingGeneration || !isPendingPage(live.getUrl())) return;
+            if ("null".equals(result)) {
+                live.postDelayed(() -> {
+                    if (pending != null && generation == readingGeneration) restore();
+                }, 220);
+                return;
+            }
+            JSONObject placement = position;
+            try {
+                if (result != null && result.startsWith("{")) placement = new JSONObject(result);
+            } catch (JSONException ignored) { /* Use the last reported reading position. */ }
+            restoringPosition = placement;
+            live.evaluateJavascript("window.dispatchEvent(new CustomEvent('cc-haha:restore-reading-position',"
+                + "{detail:JSON.parse(" + JSONObject.quote(placement.toString()) + ")}))", null);
+        });
+    }
+
+    private static String device(Uri page) {
+        List<String> segments = page.getPathSegments();
+        if (segments.size() != 2 || !"device".equals(segments.get(0))) return "";
+        String id = segments.get(1);
+        return ReadingCache.validDevice(id) ? id : "";
+    }
+
+    private void setStatus(String status) { if (statusView != null) statusView.setText(status); }
+    private void toast(String message) { Toast.makeText(activity, message, Toast.LENGTH_LONG).show(); }
+}

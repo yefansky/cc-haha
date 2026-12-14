@@ -1,0 +1,48 @@
+
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>会话缓存</title>
+<style>
+  :root { color-scheme: light; font: 14.5px/1.55 system-ui, sans-serif; color: #30271e; background: #fff8ec; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  [hidden] { display: none !important; }
+  header { padding: .4rem .8rem; min-height: 52px; background: #fffaf1; border-bottom: 1px solid #e8dccb; }
+  h1 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+  #machine, #note { color: #745e46; font-size: .8rem; }
+  #machine { margin: 0; }
+  .page { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  .scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  .body { max-width: 55rem; margin: 0 auto; padding: .65rem .8rem .85rem; }
+  article { padding: 1rem 1.15rem; margin-bottom: 1.1rem; background: #fffcf4; border: 1px solid #e8dccb; border-radius: 1rem; }
+  article[data-role="user"] { margin-left: auto; width: fit-content; max-width: 82%; background: #f1e7d5; padding: .8rem 1.1rem; border: 0; border-top-right-radius: .25rem; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  button, a { color: #315e4c; background: none; border: 0; padding: .15rem 0; font: inherit; text-align: left; text-decoration: underline; overflow-wrap: anywhere; }
+  .files { display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; margin-top: .55rem; }
+  #artifact-body { overflow-wrap: anywhere; }
+  #artifact-body img { max-width: 100%; }
+  #artifact-body pre { white-space: pre-wrap; }
+</style>
+<section class="page" id="chat">
+  <header>
+    <h1 id="title"></h1>
+    <p id="machine"></p>
+  </header>
+  <div class="scroll" id="chat-scroll"><main class="body">
+    <button id="last-artifact" type="button" hidden>查看上次产物</button>
+    <p id="note" hidden>内容较长，本机保留了上次阅读位置附近的部分。</p>
+    <section id="messages" aria-label="缓存消息"></section>
+  </main></div>
+</section>
+<section class="page" id="artifact" hidden>
+  <header>
+    <button id="back" type="button">返回会话</button>
+    <h1 id="artifact-title"></h1>
+  </header>
+  <div class="scroll" id="artifact-scroll"><main class="body" id="artifact-body"></main></div>
+</section>
+<script src="reading.js"></script>
+</html>

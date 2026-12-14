@@ -1,3 +1,4 @@
+import { publishMobileArtifact } from '../lib/mobileReading'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { ChevronDown, ChevronUp, Target } from 'lucide-react'
@@ -361,6 +362,14 @@ export function ActiveSession() {
     isMobileLayout && activeTabId && isSessionTabState(activeTabId, activeTabType)
       && !isMemberSession && state.isPanelOpen(activeTabId),
   ))
+  const previousMobileWorkbench = useRef<string | null>(null)
+  useEffect(() => {
+    const previous = previousMobileWorkbench.current
+    if (previous && !showMobileWorkbench && previous === activeTabId) {
+      publishMobileArtifact(previous, null)
+    }
+    previousMobileWorkbench.current = showMobileWorkbench ? activeTabId : null
+  }, [activeTabId, showMobileWorkbench])
   const rightPanelWidth = useWorkspacePanelStore((state) => state.width)
   const showTerminalPanel = useTerminalPanelStore((state) =>
     activeTabId && isSessionTabState(activeTabId, activeTabType) && !isMemberSession && !isMobileLayout

@@ -25,6 +25,7 @@ import { openDesktopNotificationTarget } from '../../lib/desktopNotificationNavi
 import { TabBar } from './TabBar'
 import { StartupErrorView } from './StartupErrorView'
 import { useTabStore, SETTINGS_TAB_ID } from '../../stores/tabStore'
+import { mobileReadingBridge, mobileReadingStatus, openRequestedMobileSession, requestedMobileSession } from '../../lib/mobileReading'
 import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useTranslation } from '../../i18n'
@@ -144,7 +145,16 @@ export function AppShell() {
         void (async () => {
           if (traceLaunch.windowMode) return
 
-          await useTabStore.getState().restoreTabs()
+          const restoringTabs = useTabStore.getState().restoreTabs()
+          const resumeSession = requestedMobileSession()
+          if (resumeSession) {
+            await openRequestedMobileSession(resumeSession, () => !cancelled)
+            if (!cancelled && useTabStore.getState().activeTabId === resumeSession) {
+              useChatStore.getState().connectToSession(resumeSession)
+            }
+            return
+          }
+          await restoringTabs
           if (cancelled) return
           if (traceLaunch.sessionId) {
             // A deep link arrives before the session list is in the store often
@@ -165,6 +175,10 @@ export function AppShell() {
         })().catch(() => {})
       } catch (error) {
         if (!cancelled) {
+          const sessionId = requestedMobileSession()
+          if (sessionId) mobileReadingBridge()?.postMessage(JSON.stringify({
+            type: 'status', sessionId, status: mobileReadingStatus(error),
+          }))
           if (!desktopRuntime && isH5ConnectionRequiredError(error)) {
             setH5StartupError(error)
             setStartupError(null)

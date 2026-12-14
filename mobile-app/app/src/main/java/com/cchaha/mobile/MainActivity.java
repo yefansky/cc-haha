@@ -18,6 +18,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ProgressBar;
@@ -33,6 +34,7 @@ public final class MainActivity extends Activity {
     private static final String ORIGIN = BuildConfig.GATEWAY_ORIGIN;
     private WebView web;
     private AppUpdater updater;
+    private CachedReading reading;
     private CredentialStore vault;
     private ProgressBar progress;
     private TextView error;
@@ -98,8 +100,13 @@ public final class MainActivity extends Activity {
         title.setPadding(dp(16), 0, 0, 0);
         bar.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
         Button home = new Button(this, null, android.R.attr.borderlessButtonStyle); home.setText("管理页"); home.setContentDescription("返回设备管理页");
-        home.setOnClickListener(v -> web.loadUrl(ORIGIN + "/gateway/devices"));
-        bar.addView(home, new LinearLayout.LayoutParams(dp(88), dp(48)));
+        home.setOnClickListener(v -> openManagement());
+        bar.addView(home, new LinearLayout.LayoutParams(dp(78), dp(48)));
+        Button history = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        history.setText("历史");
+        history.setContentDescription("历史记录");
+        history.setOnClickListener(v -> reading.showHistory());
+        bar.addView(history, new LinearLayout.LayoutParams(dp(68), dp(48)));
         Button more = new Button(this, null, android.R.attr.borderlessButtonStyle); more.setText("⋮"); more.setContentDescription("更多操作");
         more.setOnClickListener(this::showMenu);
         bar.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -111,7 +118,10 @@ public final class MainActivity extends Activity {
         error.setVisibility(View.GONE); error.setOnClickListener(v -> { error.setVisibility(View.GONE); web.reload(); });
         layout.addView(error);
         web = new WebView(this);
-        layout.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout body = new FrameLayout(this);
+        body.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        layout.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        reading = new CachedReading(this, web, body, ORIGIN);
         setContentView(layout);
         updater = new AppUpdater(this);
         web.postDelayed(() -> updater.check(false), 1500);
@@ -131,12 +141,16 @@ public final class MainActivity extends Activity {
                     try {
                         JSONObject value = new JSONObject(message.getData());
                         if ("logout".equals(value.optString("type"))) {
+                            reading.clearAccount();
                             vault.clear(); pendingLogin = null;
                         } else if ("login".equals(value.optString("type"))
                             && "/gateway/login".equals(Uri.parse(view.getUrl()).getPath())
                             && !value.optString("username").isEmpty() && !value.optString("password").isEmpty()
                             && value.optString("username").length() <= 256
-                            && value.optString("password").length() <= 4096) pendingLogin = value;
+                            && value.optString("password").length() <= 4096) {
+                            reading.clearAccount();
+                            pendingLogin = value;
+                        }
                     } catch (Exception ignored) { /* Malformed page messages never reach storage. */ }
                 });
             // H5 "open in system browser": only from the gateway origin, only http(s).
@@ -181,17 +195,21 @@ public final class MainActivity extends Activity {
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { error.setVisibility(View.GONE); }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 if (!request.isForMainFrame()) return;
+                if (reading.failed(request.getUrl().toString(), response.getStatusCode())) return;
                 if (response.getStatusCode() == 401 && trusted(request.getUrl()) && !"/gateway/login".equals(request.getUrl().getPath())) {
                     view.post(() -> view.loadUrl(ORIGIN + "/gateway/login"));
                 } else if (response.getStatusCode() >= 500) error.setVisibility(View.VISIBLE);
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError failure) {
-                if (request.isForMainFrame()) error.setVisibility(View.VISIBLE);
+                if (request.isForMainFrame() && !reading.failed(request.getUrl().toString(), 0)) {
+                    error.setVisibility(View.VISIBLE);
+                }
             }
             @Override public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
                 Uri uri = Uri.parse(url);
-                if (!trusted(uri)) return;
+                if (!trusted(uri) || !url.equals(view.getUrl())) return;
+                reading.finished(uri);
                 String path = uri.getPath();
                 if (pendingLogin != null && ("/gateway/devices".equals(path) || "/gateway/change-password".equals(path) || path.startsWith("/device/"))) {
                     try { vault.save(pendingLogin.getString("username"), pendingLogin.getString("password")); }
@@ -214,8 +232,12 @@ public final class MainActivity extends Activity {
                 }
             }
         });
-        // Always land at management. Gateway redirects anonymous/expired sessions to its existing login page.
-        if (state == null || web.restoreState(state) == null) web.loadUrl(ORIGIN + "/gateway/devices");
+        if (!reading.openLast() && (state == null || web.restoreState(state) == null)) openManagement();
+    }
+
+    private void openManagement() {
+        reading.close();
+        web.loadUrl(ORIGIN + "/gateway/devices");
     }
 
     private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
@@ -227,11 +249,12 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0, 3, 2, "清除保存的账号密码");
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 4) updater.check(true);
-            if (item.getItemId() == 1) web.reload();
+            if (item.getItemId() == 1) reading.refresh();
             if (item.getItemId() == 2) new AlertDialog.Builder(this).setMessage("退出当前账号并清除本机保存的密码？")
                 .setNegativeButton("取消", null).setPositiveButton("退出", (d, w) -> {
+                    reading.clearAccount();
                     vault.clear(); pendingLogin = null; switchingAccount = true;
-                    web.loadUrl(ORIGIN + "/gateway/devices");
+                    openManagement();
                 }).show();
             if (item.getItemId() == 3) { vault.clear(); Toast.makeText(this, "已清除保存的账号密码", Toast.LENGTH_SHORT).show(); }
             return true;
@@ -239,6 +262,8 @@ public final class MainActivity extends Activity {
         menu.show();
     }
     @Override public void onBackPressed() {
+        if (reading.backFromArtifact()) return;
+        if (reading.pending()) { openManagement(); return; }
         if (backPending) return;
         final String current = web.getUrl();
         if (current == null || !trusted(Uri.parse(current))) return;
@@ -277,7 +302,22 @@ public final class MainActivity extends Activity {
             ? "/device/" + parts[2] : null;
     }
     @Override protected void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
-    @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); web.onPause(); }
-    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); if (updater != null) updater.onResume(); }
-    @Override protected void onDestroy() { if (updater != null) updater.close(); web.destroy(); super.onDestroy(); }
+    @Override protected void onPause() {
+        super.onPause();
+        reading.paused();
+        CookieManager.getInstance().flush();
+        web.onPause();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) web.onResume();
+        if (reading != null) reading.resumed();
+        if (updater != null) updater.onResume();
+    }
+    @Override protected void onDestroy() {
+        if (updater != null) updater.close();
+        reading.destroy();
+        web.destroy();
+        super.onDestroy();
+    }
 }

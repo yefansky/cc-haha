@@ -1,3 +1,4 @@
+import { mobileReadingBridge, publishMobileArtifact, publishMobileArtifactScroll } from '../../lib/mobileReading'
 import { useEffect, useRef, useState } from 'react'
 import { useMobileBack } from '../../hooks/useMobileBack'
 import { useTranslation } from '../../i18n'
@@ -62,6 +63,19 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
   const [frameSrcDoc, setFrameSrcDoc] = useState<string | undefined>(undefined)
   const store = useBrowserPanelStore.getState()
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const frameRef = useRef<HTMLIFrameElement>(null)
+  const cachePreview = Boolean(mobileReadingBridge())
+  useEffect(() => {
+    if (!cachePreview) return
+    const remember = (event: MessageEvent) => {
+      if (event.source === frameRef.current?.contentWindow &&
+          event.data?.type === 'cc-haha-artifact-scroll' && Number.isFinite(event.data.progress)) {
+        publishMobileArtifactScroll(sessionId, event.data.progress)
+      }
+    }
+    window.addEventListener('message', remember)
+    return () => window.removeEventListener('message', remember)
+  }, [cachePreview, sessionId])
   useMobileBack(Boolean(session?.canGoBack), () => store.goBack(sessionId), () => surfaceRef.current, 20)
   const url = session ? resolveBrowserNavigationUrl(session.url, sessionId) : ''
   const safeUrl = /^https?:\/\//i.test(url) ? url : ''
@@ -94,7 +108,11 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
             const html = await response.text()
             const withBase = injectHtmlBaseHref(html, previewDirectoryHref(safeUrl))
             if (cancelled) return
-            setFrameSrcDoc(withBase)
+            if (cachePreview) {
+              publishMobileArtifact(sessionId, { path: new URL(safeUrl).pathname, format: 'html', content: html })
+            }
+            const observeScroll = "<script>(()=>{let timer;addEventListener('scroll',()=>{clearTimeout(timer);timer=setTimeout(()=>parent.postMessage({type:'cc-haha-artifact-scroll',progress:scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)},'*'),80)},{passive:true});})()</script>"
+            setFrameSrcDoc(cachePreview ? withBase + observeScroll : withBase)
             setFrameSrc('')
             store.setLoading(sessionId, false)
             return
@@ -104,6 +122,9 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
         }
       }
       if (cancelled) return
+      if (cachePreview) {
+        publishMobileArtifact(sessionId, { path: new URL(safeUrl).pathname, format: 'html', content: '' })
+      }
       setFrameSrcDoc(undefined)
       setFrameSrc(safeUrl)
     }
@@ -112,7 +133,7 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
     return () => {
       cancelled = true
     }
-  }, [safeUrl, reload, sessionId])
+  }, [cachePreview, safeUrl, reload, sessionId])
 
   if (!session) return null
 
@@ -126,7 +147,7 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
         onReload={() => { store.setLoading(sessionId, true); setReload((value) => value + 1) }}
         onOpenExternal={() => { if (!safeUrl) return; if (!openInAndroidSystemBrowser(safeUrl)) window.open(safeUrl, '_blank', 'noopener,noreferrer') }} />
       {frameSrcDoc != null ? (
-        <iframe key={`doc:${safeUrl}:${reload}`} title={t('workbench.modeBrowser')}
+        <iframe ref={frameRef} key={`doc:${safeUrl}:${reload}`} title={t('workbench.modeBrowser')}
           srcDoc={frameSrcDoc} sandbox="allow-scripts" referrerPolicy="no-referrer"
           className="min-h-0 w-full flex-1 border-0 bg-white"
           onLoad={() => store.setLoading(sessionId, false)}
