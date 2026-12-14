@@ -601,6 +601,13 @@ export const sessionsApi = {
     return api.get<WorkspaceReadFileResult>(buildWorkspacePath(sessionId, 'file', workspacePath, encoding), options)
   },
 
+  revalidateWorkspacePreview(sessionId: string, path: string, hash: string, encoding: WorkspaceTextEncoding = 'auto', signal?: AbortSignal) {
+    return api.get<WorkspaceReadFileResult | { state: 'unchanged' }>(
+      buildWorkspacePath(sessionId, 'file', path, encoding) + '&preview_hash=' + encodeURIComponent(hash),
+      { signal },
+    )
+  },
+
   writeWorkspaceFile(
     sessionId: string,
     body: WorkspaceWriteRequest,

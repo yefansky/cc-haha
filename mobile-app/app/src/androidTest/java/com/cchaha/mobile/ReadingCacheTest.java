@@ -77,6 +77,29 @@ public class ReadingCacheTest extends TestCase {
         assertNull(reopened.artifact(entry));
     }
 
+    public void testPreviewUpdatesLeaveOtherPathsAndPositionsIntact() throws Exception {
+        cache.save(WORK, "session", snapshot("Title"));
+        ReadingCache.Entry entry = cache.entries().get(0);
+        cache.saveArtifact(WORK, "session", new JSONObject().put("path", "docs/report.md")
+            .put("format", "markdown").put("content", "<p>Report</p>").put("hash", "report-v1"));
+        cache.saveArtifact(WORK, "session", new JSONObject().put("path", "web/report.html")
+            .put("format", "html").put("content", "<h1>Web</h1>").put("hash", "html-v1"));
+        cache.saveArtifactPosition(WORK, "session", "docs/report.md", .7);
+        cache.saveArtifactPosition(WORK, "session", "web/report.html", .3);
+        assertEquals(2, cache.artifactManifest(entry).length());
+        assertFalse(cache.saveArtifact(WORK, "session", new JSONObject().put("path", "docs/report.md")
+            .put("format", "markdown").put("content", "must not replace identical hash").put("hash", "report-v1"), false));
+        assertTrue(cache.saveArtifact(WORK, "session", new JSONObject().put("path", "docs/report.md")
+            .put("format", "text").put("content", "Raw Markdown").put("hash", "report-v1"), false));
+        assertTrue(cache.saveArtifact(WORK, "session", new JSONObject().put("path", "docs/report.md")
+            .put("format", "markdown").put("content", "Updated").put("hash", "report-v2"), false));
+        assertEquals("Updated", cache.artifact(entry, "docs/report.md").getString("content"));
+        assertEquals(.7, cache.artifact(entry, "docs/report.md").getDouble("progress"), .001);
+        assertEquals("<h1>Web</h1>", cache.artifact(entry, "web/report.html").getString("content"));
+        assertEquals(.3, cache.artifact(entry, "web/report.html").getDouble("progress"), .001);
+        assertEquals("web/report.html", cache.artifact(entry).getString("path"));
+    }
+
     private static JSONObject snapshot(String title) throws Exception {
         return new JSONObject().put("title", title).put("rows", new JSONArray().put(row("m1")));
     }

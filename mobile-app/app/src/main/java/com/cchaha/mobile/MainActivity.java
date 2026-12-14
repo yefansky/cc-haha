@@ -112,7 +112,7 @@ public final class MainActivity extends Activity {
         bar.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
         layout.addView(bar);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        layout.addView(progress, new LinearLayout.LayoutParams(-1, dp(2)));
+        progress.setVisibility(View.GONE);
         error = new TextView(this); error.setPadding(dp(16), dp(12), dp(16), dp(12));
         error.setText("连接失败，点击此处重试。也可从菜单返回管理页。");
         error.setVisibility(View.GONE); error.setOnClickListener(v -> { error.setVisibility(View.GONE); web.reload(); });
@@ -120,6 +120,7 @@ public final class MainActivity extends Activity {
         web = new WebView(this);
         FrameLayout body = new FrameLayout(this);
         body.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        body.addView(progress, new FrameLayout.LayoutParams(-1, dp(2), Gravity.TOP));
         layout.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         reading = new CachedReading(this, web, body, ORIGIN);
         setContentView(layout);

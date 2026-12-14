@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Iterator;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -16,7 +17,7 @@ import org.json.JSONObject;
 /** The index is small enough to update on scroll. Transcript files change only with content. */
 final class ReadingCache {
     static final int LIMIT = 50;
-    static final int MAX_PAYLOAD = 512_000;
+    static final int MAX_PAYLOAD = 1_100_000;
     private final SharedPreferences prefs;
     private final File directory;
 
@@ -73,10 +74,21 @@ final class ReadingCache {
 
     void save(String device, String session, JSONObject snapshot) {
         JSONArray rows = snapshot.optJSONArray("rows");
-        if (rows == null) return;
+        JSONObject view = snapshot.optJSONObject("view");
+        if (view == null && rows == null) return;
         try {
-            String content = new JSONObject().put("rows", rows)
-                .put("clipped", snapshot.optBoolean("clipped")).toString();
+            JSONObject saved = new JSONObject();
+            if (view != null) {
+                if (view.optString("html").isEmpty() || view.optString("css").isEmpty()) return;
+                saved.put("view", view);
+            } else {
+                AtomicFile previous = file(device, session);
+                JSONObject old = read(previous);
+                // An older desktop must not replace a faithfully rendered copy.
+                if (old != null && old.optJSONObject("view") != null) return;
+                saved.put("rows", rows).put("clipped", snapshot.optBoolean("clipped"));
+            }
+            String content = saved.toString();
             if (content.length() > MAX_PAYLOAD || (!directory.isDirectory() && !directory.mkdirs())) return;
             AtomicFile cache = file(device, session);
             FileOutputStream output = null;
@@ -94,32 +106,104 @@ final class ReadingCache {
         } catch (JSONException ignored) { /* Preserve the last valid snapshot. */ }
     }
 
+    private static final int PREVIEW_LIMIT = 16;
+
+    private JSONObject artifacts(String device, String session) {
+        JSONObject stored = read(artifactFile(device, session));
+        if (stored == null) return new JSONObject();
+        JSONObject values = stored.optJSONObject("items");
+        if (values != null) return values;
+        // Previously a session kept just one preview.
+        String path = stored.optString("path");
+        JSONObject migrated = new JSONObject();
+        if (!path.isEmpty()) {
+            try { migrated.put(path, stored); }
+            catch (JSONException ignored) { }
+        }
+        return migrated;
+    }
+
+    private String currentArtifactPath(String device, String session, JSONObject values) {
+        String path = prefs.getString(artifactKey(device, session) + ":path", "");
+        if (values.has(path)) return path;
+        Iterator<String> keys = values.keys();
+        return keys.hasNext() ? keys.next() : "";
+    }
+
     JSONObject artifact(Entry entry) {
-        JSONObject value = read(artifactFile(entry.device, entry.session));
+        JSONObject values = artifacts(entry.device, entry.session);
+        return artifact(entry, currentArtifactPath(entry.device, entry.session, values), values);
+    }
+
+    JSONObject artifact(Entry entry, String path) {
+        return artifact(entry, path, artifacts(entry.device, entry.session));
+    }
+
+    private JSONObject artifact(Entry entry, String path, JSONObject values) {
+        JSONObject value = values.optJSONObject(path);
         if (value == null) return null;
         String key = artifactKey(entry.device, entry.session);
         try {
-            value.put("open", prefs.getBoolean(key + ":open", false));
-            value.put("progress", prefs.getFloat(key + ":progress", 0));
-            return value;
+            JSONObject result = new JSONObject(value.toString());
+            result.put("open", prefs.getBoolean(key + ":open", false)
+                && currentArtifactPath(entry.device, entry.session, values).equals(path));
+            result.put("progress", prefs.getFloat(key + ":progress:" + path, prefs.getFloat(key + ":progress", 0)));
+            return result;
         } catch (JSONException ignored) { return null; }
     }
 
-    void saveArtifact(String device, String session, JSONObject value) {
-        if (value == null || value.toString().length() > 220_000) return;
-        if (!directory.isDirectory() && !directory.mkdirs()) return;
-        AtomicFile file = artifactFile(device, session);
-        JSONObject previous = read(file);
-        if (previous != null && !previous.optString("path").equals(value.optString("path"))) {
-            saveArtifactPosition(device, session, 0);
+    JSONArray artifactManifest(Entry entry) {
+        JSONArray result = new JSONArray();
+        JSONObject values = artifacts(entry.device, entry.session);
+        Iterator<String> keys = values.keys();
+        while (keys.hasNext() && result.length() < PREVIEW_LIMIT) {
+            JSONObject value = artifact(entry, keys.next(), values);
+            if (value == null) continue;
+            value.remove("content");
+            result.put(value);
         }
+        return result;
+    }
+
+    void saveArtifact(String device, String session, JSONObject value) {
+        saveArtifact(device, session, value, true);
+    }
+
+    boolean saveArtifact(String device, String session, JSONObject value, boolean opened) {
+        if (value == null || value.toString().length() > 280_000) return false;
+        String path = value.optString("path");
+        if (path.isEmpty() || path.length() > 4096) return false;
+        if (!directory.isDirectory() && !directory.mkdirs()) return false;
+        JSONObject values = artifacts(device, session);
+        JSONObject previous = values.optJSONObject(path);
+        if (opened) openArtifact(device, session, path);
+        String hash = value.optString("hash");
+        if (!hash.isEmpty() && previous != null && hash.equals(previous.optString("hash"))
+            && value.optString("format").equals(previous.optString("format"))) return false;
+        if (!opened && previous == null) return false;
+        AtomicFile file = artifactFile(device, session);
         FileOutputStream output = null;
         try {
+            values.remove(path);
+            values.put(path, value);
+            while (values.length() > PREVIEW_LIMIT || values.toString().length() > MAX_PAYLOAD) {
+                String evicted = values.keys().next();
+                values.remove(evicted);
+                prefs.edit().remove(artifactKey(device, session) + ":progress:" + evicted).apply();
+            }
             output = file.startWrite();
-            output.write(value.toString().getBytes(StandardCharsets.UTF_8));
+            output.write(new JSONObject().put("items", values).toString().getBytes(StandardCharsets.UTF_8));
             file.finishWrite(output);
-            setArtifactOpen(device, session, true);
-        } catch (IOException error) { file.failWrite(output); }
+            return true;
+        } catch (IOException | JSONException error) {
+            if (output != null) file.failWrite(output);
+            return false;
+        }
+    }
+
+    void openArtifact(String device, String session, String path) {
+        String key = artifactKey(device, session);
+        prefs.edit().putString(key + ":path", path).putBoolean(key + ":open", true).apply();
     }
 
     void setArtifactOpen(String device, String session, boolean open) {
@@ -127,12 +211,15 @@ final class ReadingCache {
     }
 
     void saveArtifactPosition(String device, String session, double progress) {
-        if (Double.isFinite(progress)) {
-            prefs.edit().putFloat(artifactKey(device, session) + ":progress",
+        saveArtifactPosition(device, session, currentArtifactPath(device, session, artifacts(device, session)), progress);
+    }
+
+    void saveArtifactPosition(String device, String session, String path, double progress) {
+        if (!path.isEmpty() && path.length() <= 4096 && Double.isFinite(progress)) {
+            prefs.edit().putFloat(artifactKey(device, session) + ":progress:" + path,
                 (float) Math.min(1, Math.max(0, progress))).apply();
         }
     }
-
     void touch(Entry entry) {
         List<Entry> items = entries();
         items.removeIf(item -> item.matches(entry.device, entry.session));
@@ -142,7 +229,11 @@ final class ReadingCache {
             file(evicted.device, evicted.session).delete();
             artifactFile(evicted.device, evicted.session).delete();
             String key = artifactKey(evicted.device, evicted.session);
-            prefs.edit().remove(key + ":open").remove(key + ":progress").apply();
+            SharedPreferences.Editor edit = prefs.edit().remove(key + ":open").remove(key + ":path").remove(key + ":progress");
+            for (String field : prefs.getAll().keySet()) {
+                if (field.startsWith(key + ":progress:")) edit.remove(field);
+            }
+            edit.apply();
         }
         writeIndex(items);
     }

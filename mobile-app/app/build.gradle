@@ -14,6 +14,8 @@ android {
         buildConfigField 'String', 'GATEWAY_ORIGIN', '"https://111.230.136.237:8081"'
     }
     buildFeatures { buildConfig true }
+    // The read-only page uses the same fonts as the live desktop web renderer.
+    sourceSets { main.assets.srcDir rootProject.file('../desktop/public/fonts') }
     signingConfigs {
         release {
             if (System.getenv('ANDROID_KEYSTORE')) {

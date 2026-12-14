@@ -1,3 +1,4 @@
+import { MobilePreviewSync } from './MobilePreviewSync'
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from 'react'
 import { Home } from 'lucide-react'
 import { Sidebar } from './Sidebar'
@@ -458,6 +459,7 @@ export function AppShell() {
       </main>
       <ToastContainer />
       <UpdateChecker />
+      <MobilePreviewSync sessionId={isActiveChatTab ? activeTabId : null} />
     </div>
   )
 }

@@ -2,13 +2,13 @@ package com.cchaha.mobile;
 
 import android.app.AlertDialog;
 import android.net.Uri;
+import android.view.Gravity;
 import android.view.View;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.webkit.WebViewAssetLoader;
@@ -33,7 +33,7 @@ final class CachedReading {
     private final String origin;
     private final ReadingCache cache;
     private final boolean enabled;
-    private LinearLayout overlay;
+    private FrameLayout overlay;
     private TextView statusView;
     private WebView reader;
     private ReadingCache.Entry pending;
@@ -55,15 +55,18 @@ final class CachedReading {
         cache = new ReadingCache(activity);
         locked = cache.isLoginRequired();
         enabled = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER);
-        if (enabled) WebViewCompat.addWebMessageListener(live, "ccHahaReading", Collections.singleton(origin),
-            (view, message, source, mainFrame, reply) -> {
+        if (enabled) {
+            WebViewCompat.WebMessageListener receive = (view, message, source, mainFrame, reply) -> {
                 if (!mainFrame || !MainActivity.trusted(source) || view.getUrl() == null) return;
                 Uri page = Uri.parse(view.getUrl());
                 String data = message.getData();
                 if (data == null || data.length() > ReadingCache.MAX_PAYLOAD || !MainActivity.trusted(page)) return;
                 try { receiveLive(page, new JSONObject(data)); }
                 catch (JSONException ignored) { /* Ignore malformed messages from the page. */ }
-            });
+            };
+            WebViewCompat.addWebMessageListener(live, "ccHahaReading", Collections.singleton(origin), receive);
+            WebViewCompat.addWebMessageListener(live, "ccHahaReadingVisual", Collections.singleton(origin), receive);
+        }
     }
 
     boolean openLast() {
@@ -90,7 +93,7 @@ final class CachedReading {
 
     private boolean open(ReadingCache.Entry entry) {
         JSONObject snapshot = cache.read(entry);
-        if (snapshot == null || snapshot.optJSONArray("rows") == null) return false;
+        if (snapshot == null || (snapshot.optJSONObject("view") == null && snapshot.optJSONArray("rows") == null)) return false;
         cache.touch(entry);
         pending = entry;
         liveAttempt = null;
@@ -112,26 +115,28 @@ final class CachedReading {
 
     private void ensureReader() {
         if (reader != null) return;
-        overlay = new LinearLayout(activity);
-        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay = new FrameLayout(activity);
         overlay.setBackgroundColor(0xfffff8ec);
         statusView = new TextView(activity);
         float density = activity.getResources().getDisplayMetrics().density;
-        int space = Math.round(12 * density);
-        statusView.setPadding(space, space, space, space);
+        int space = Math.round(8 * density);
+        statusView.setPadding(space, space / 2, space, space / 2);
+        statusView.setTextSize(12);
         statusView.setTextColor(0xff60452f);
         statusView.setBackgroundColor(0xfff3e8d7);
         statusView.setOnClickListener(view -> {
             restoringPosition = null;
             connect();
         });
-        overlay.addView(statusView);
         reader = new WebView(activity);
         reader.getSettings().setJavaScriptEnabled(true);
         reader.getSettings().setAllowFileAccess(false);
         reader.getSettings().setAllowContentAccess(false);
         reader.getSettings().setBlockNetworkLoads(true);
-        overlay.addView(reader, new LinearLayout.LayoutParams(-1, 0, 1));
+        overlay.addView(reader, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        statusParams.setMargins(space, space, space, space);
+        overlay.addView(statusView, statusParams);
         frame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
 
         WebViewAssetLoader assets = new WebViewAssetLoader.Builder()
@@ -155,7 +160,7 @@ final class CachedReading {
                 if (!mainFrame || pending == null || !READER_ORIGIN.equals(source.toString())) return;
                 try {
                     String data = message.getData();
-                    if (data == null || data.length() > 2048) return;
+                    if (data == null || data.length() > 5000) return;
                     JSONObject event = new JSONObject(data);
                     if (event.optInt("generation", -1) != readingGeneration) return;
                     switch (event.optString("type")) {
@@ -169,8 +174,7 @@ final class CachedReading {
                             }
                             break;
                         case "artifact-open":
-                            artifactOpen = true;
-                            cache.setArtifactOpen(pending.device, pending.session, true);
+                            showArtifact(event.optString("path"));
                             break;
                         case "artifact-close":
                             artifactOpen = false;
@@ -178,7 +182,8 @@ final class CachedReading {
                             if (synchronizedSession) finishHandoff();
                             break;
                         case "artifact-position":
-                            cache.saveArtifactPosition(pending.device, pending.session, event.optDouble("progress"));
+                            cache.saveArtifactPosition(pending.device, pending.session, event.optString("path"),
+                                event.optDouble("progress"));
                             break;
                         default: break;
                     }
@@ -192,9 +197,53 @@ final class CachedReading {
             JSONObject page = new JSONObject().put("title", pending.title)
                 .put("machine", cache.machine(pending.device)).put("content", content)
                 .put("position", position).put("generation", readingGeneration)
-                .put("artifact", artifact).put("artifactOpen", artifactOpen);
+                .put("artifact", artifact).put("artifactOpen", artifactOpen)
+                .put("previews", cache.artifactManifest(pending));
             reader.evaluateJavascript("showReading(" + JSONObject.quote(page.toString()) + ")", null);
         } catch (JSONException ignored) { /* The saved entry remains available. */ }
+    }
+
+    private void showArtifact(String path) {
+        JSONObject next = cache.artifact(pending, path);
+        if (next == null || next.optString("content").isEmpty()) {
+            toast("此预览没有可用的本地副本。同步后可从原会话打开。");
+            return;
+        }
+        artifactOpen = true;
+        artifact = next;
+        cache.openArtifact(pending.device, pending.session, path);
+        reader.evaluateJavascript("showCachedArtifact(" + JSONObject.quote(next.toString()) + ")", null);
+    }
+
+    private void syncPreviews(ReadingCache.Entry entry) {
+        JSONArray previews = cache.artifactManifest(entry);
+        if (previews.length() == 0) return;
+        try {
+            JSONObject request = new JSONObject().put("sessionId", entry.session).put("items", previews);
+            live.evaluateJavascript("window.dispatchEvent(new CustomEvent('cc-haha:sync-reading-previews',{detail:JSON.parse("
+                + JSONObject.quote(request.toString()) + ")}))", null);
+        } catch (JSONException ignored) { }
+    }
+
+    private void restoreArtifactPosition(String device, String session, String path) {
+        JSONObject stored = cache.artifact(new ReadingCache.Entry(device, session, "", null), path);
+        if (stored == null || stored.optDouble("progress", 0) <= 0) return;
+        try {
+            JSONObject value = new JSONObject().put("path", path).put("sessionId", session)
+                .put("progress", stored.getDouble("progress"));
+            live.evaluateJavascript("window.dispatchEvent(new CustomEvent('cc-haha:restore-preview-position',{detail:JSON.parse("
+                + JSONObject.quote(value.toString()) + ")}))", null);
+        } catch (JSONException ignored) { }
+    }
+
+    private void refreshArtifact(String device, String session, JSONObject value) {
+        if (!cache.saveArtifact(device, session, value, false)) return;
+        if (pending == null || !pending.matches(device, session) || !artifactOpen || artifact == null ||
+            !artifact.optString("path").equals(value.optString("path"))) return;
+        JSONObject next = cache.artifact(pending, value.optString("path"));
+        if (next == null) return;
+        artifact = next;
+        reader.evaluateJavascript("refreshCachedArtifact(" + JSONObject.quote(next.toString()) + ")", null);
     }
 
     private void connect() {
@@ -344,7 +393,11 @@ final class CachedReading {
                         default: failed(page.toString(), 0); break;
                     }
                     break;
-                case "ready": restore(); break;
+                case "ready":
+                    syncPreviews(pending);
+                    restore();
+                    break;
+                case "artifact-refresh": refreshArtifact(device, session, event.optJSONObject("artifact")); break;
                 case "restored":
                     if (restoringPosition == null) return;
                     synchronizedSession = true;
@@ -367,13 +420,22 @@ final class CachedReading {
                 case "position":
                     if (event.optJSONObject("position") != null) cache.savePosition(device, session, event.optJSONObject("position"));
                     break;
-                case "artifact": cache.saveArtifact(device, session, event.optJSONObject("artifact")); break;
+                case "artifact":
+                    JSONObject value = event.optJSONObject("artifact");
+                    cache.saveArtifact(device, session, value);
+                    if (value != null && value.has("hash")) restoreArtifactPosition(device, session, value.optString("path"));
+                    break;
+                case "artifact-refresh": refreshArtifact(device, session, event.optJSONObject("artifact")); break;
                 case "artifact-unavailable":
                     try { cache.saveArtifact(device, session, new JSONObject().put("path", event.optString("path"))); }
                     catch (JSONException ignored) { }
                     break;
                 case "artifact-closed": cache.setArtifactOpen(device, session, false); break;
-                case "artifact-position": cache.saveArtifactPosition(device, session, event.optDouble("progress")); break;
+                case "artifact-position":
+                    String path = event.optString("path");
+                    if (path.isEmpty()) cache.saveArtifactPosition(device, session, event.optDouble("progress"));
+                    else cache.saveArtifactPosition(device, session, path, event.optDouble("progress"));
+                    break;
                 default: break;
             }
         }

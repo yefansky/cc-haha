@@ -1,4 +1,5 @@
-import { boundReadingRows, mobileReadingBridge, mobileReadingKeys, mobileReadingRows, readMobilePosition, requestedMobileSession, resolveReadingAnchor, RESTORE_READING_POSITION, SAVE_READING_POSITION, type ReadingPosition } from '../../lib/mobileReading'
+import { captureMobileReadingView } from '../../lib/mobileReadingView'
+import { boundReadingRows, mobileReadingBridge, mobileReadingKeys, mobileReadingRows, mobileReadingVisualBridge, readMobilePosition, requestedMobileSession, resolveReadingAnchor, RESTORE_READING_POSITION, SAVE_READING_POSITION, type ReadingPosition } from '../../lib/mobileReading'
 import { includeProjectedAsks } from '../../lib/projectedAskTimeline'
 import { AssistantFileEvidenceIndex, type MessageFileEvidence, type FileEvidenceMessage } from '../../lib/assistantFileEvidence'
 import { useRef, useEffect, useMemo, memo, useState, useCallback, useDeferredValue, useLayoutEffect, type ReactNode } from 'react'
@@ -2764,6 +2765,43 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
     if (!readingBridge || !canCacheReading || !resolvedSessionId) return
     const container = scrollContainerRef.current
     if (!container) return
+    const visualBridge = mobileReadingVisualBridge()
+    if (visualBridge) {
+      let dirty = true
+      const shell = container.closest('.app-shell')
+      if (!shell) return
+      const observer = new MutationObserver(() => { dirty = true })
+      observer.observe(shell, { attributes: true, characterData: true, childList: true, subtree: true })
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] })
+      const markScrolled = () => { dirty = true }
+      const publish = () => {
+        const state = readingState.current
+        if (!dirty || state.historyStatus !== 'ready') return
+        if (requestedMobileSession() === resolvedSessionId) return
+        const keys = mobileReadingKeys(state.messages)
+        keys.set(STREAMING_ASSISTANT_NAVIGATION_KEY, STREAMING_ASSISTANT_NAVIGATION_KEY)
+        const position = readMobilePosition(container, keys)
+        const view = captureMobileReadingView(container, keys)
+        if (!view) return
+        visualBridge.postMessage(JSON.stringify({
+          type: 'snapshot', sessionId: resolvedSessionId, title: state.readingTitle, position, view,
+        }))
+        dirty = false
+      }
+      const flush = () => { dirty = true; publish() }
+      container.addEventListener('scroll', markScrolled, { passive: true })
+      window.addEventListener(SAVE_READING_POSITION, flush)
+      document.addEventListener('visibilitychange', publish)
+      const timer = window.setInterval(publish, 1000)
+      publish()
+      return () => {
+        observer.disconnect()
+        window.clearInterval(timer)
+        container.removeEventListener('scroll', markScrolled)
+        window.removeEventListener(SAVE_READING_POSITION, flush)
+        document.removeEventListener('visibilitychange', publish)
+      }
+    }
     let previousMessages: readonly UIMessage[] | undefined
     let previousStream: string | undefined
     let previousTitle: string | undefined

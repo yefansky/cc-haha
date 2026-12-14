@@ -1,4 +1,4 @@
-import { mobileReadingBridge, publishMobileArtifact, publishMobileArtifactScroll } from '../../lib/mobileReading'
+import { browserReadingPreview, mobileReadingBridge, mobileReadingVisualBridge, publishMobileArtifact, publishMobileArtifactScroll, publishReadingPreview, readingPreviewHash } from '../../lib/mobileReading'
 import { useEffect, useRef, useState } from 'react'
 import { useMobileBack } from '../../hooks/useMobileBack'
 import { useTranslation } from '../../i18n'
@@ -64,22 +64,40 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
   const store = useBrowserPanelStore.getState()
   const surfaceRef = useRef<HTMLDivElement>(null)
   const frameRef = useRef<HTMLIFrameElement>(null)
+  const pendingReadingPosition = useRef<number | null>(null)
   const cachePreview = Boolean(mobileReadingBridge())
-  useEffect(() => {
-    if (!cachePreview) return
-    const remember = (event: MessageEvent) => {
-      if (event.source === frameRef.current?.contentWindow &&
-          event.data?.type === 'cc-haha-artifact-scroll' && Number.isFinite(event.data.progress)) {
-        publishMobileArtifactScroll(sessionId, event.data.progress)
-      }
-    }
-    window.addEventListener('message', remember)
-    return () => window.removeEventListener('message', remember)
-  }, [cachePreview, sessionId])
-  useMobileBack(Boolean(session?.canGoBack), () => store.goBack(sessionId), () => surfaceRef.current, 20)
   const url = session ? resolveBrowserNavigationUrl(session.url, sessionId) : ''
   const safeUrl = /^https?:\/\//i.test(url) ? url : ''
   const downloadUrl = previewFileDownloadUrl(safeUrl)
+  useEffect(() => {
+    if (!cachePreview) return
+    pendingReadingPosition.current = null
+    let scrolled = false
+    const restore = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId: string; path: string; progress: number }>).detail
+      if (!safeUrl || scrolled || detail?.sessionId !== sessionId || (new URL(safeUrl)).hash ||
+          detail.path !== (new URL(safeUrl)).pathname || !Number.isFinite(detail.progress)) return
+      pendingReadingPosition.current = detail.progress
+      frameRef.current?.contentWindow?.postMessage({ type: 'cc-haha-restore-artifact', progress: detail.progress }, '*')
+    }
+    const remember = (event: MessageEvent) => {
+      if (event.source === frameRef.current?.contentWindow &&
+          event.data?.type === 'cc-haha-artifact-scroll' && Number.isFinite(event.data.progress)) {
+        scrolled = true
+        pendingReadingPosition.current = null
+        publishMobileArtifactScroll(sessionId, event.data.progress,
+          mobileReadingVisualBridge() && safeUrl ? new URL(safeUrl).pathname : undefined)
+      }
+    }
+    window.addEventListener('message', remember)
+    window.addEventListener('cc-haha:restore-preview-position', restore)
+    return () => {
+      window.removeEventListener('message', remember)
+      window.removeEventListener('cc-haha:restore-preview-position', restore)
+    }
+  }, [cachePreview, safeUrl, sessionId])
+  useMobileBack(Boolean(session?.canGoBack), () => store.goBack(sessionId), () => surfaceRef.current, 20)
+
 
   // Depend on safeUrl/reload/sessionId only — not the whole session object.
   // setLoading always used to allocate a new session; that re-fired this effect,
@@ -109,9 +127,17 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
             const withBase = injectHtmlBaseHref(html, previewDirectoryHref(safeUrl))
             if (cancelled) return
             if (cachePreview) {
-              publishMobileArtifact(sessionId, { path: new URL(safeUrl).pathname, format: 'html', content: html })
+              const path = new URL(safeUrl).pathname
+              const resource = browserReadingPreview(safeUrl, sessionId)
+              if (mobileReadingVisualBridge() && resource) {
+                void readingPreviewHash(html).then((hash) => {
+                  if (!cancelled) publishReadingPreview(sessionId, { path, resource, hash, format: 'html', kind: 'browser', content: html })
+                }).catch(() => {})
+              } else {
+                publishMobileArtifact(sessionId, { path, format: 'html', content: html })
+              }
             }
-            const observeScroll = "<script>(()=>{let timer;addEventListener('scroll',()=>{clearTimeout(timer);timer=setTimeout(()=>parent.postMessage({type:'cc-haha-artifact-scroll',progress:scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)},'*'),80)},{passive:true});})()</script>"
+            const observeScroll = "<script>(()=>{let timer;addEventListener('message',e=>{if(e.source===parent&&e.data?.type==='cc-haha-restore-artifact'&&Number.isFinite(e.data.progress))scrollTo(0,e.data.progress*Math.max(0,document.documentElement.scrollHeight-innerHeight))});addEventListener('scroll',()=>{clearTimeout(timer);timer=setTimeout(()=>parent.postMessage({type:'cc-haha-artifact-scroll',progress:scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)},'*'),80)},{passive:true});})()</script>"
             setFrameSrcDoc(cachePreview ? withBase + observeScroll : withBase)
             setFrameSrc('')
             store.setLoading(sessionId, false)
@@ -122,7 +148,7 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
         }
       }
       if (cancelled) return
-      if (cachePreview) {
+      if (cachePreview && !mobileReadingVisualBridge()) {
         publishMobileArtifact(sessionId, { path: new URL(safeUrl).pathname, format: 'html', content: '' })
       }
       setFrameSrcDoc(undefined)
@@ -150,7 +176,14 @@ export function WebBrowserSurface({ sessionId }: { sessionId: string }) {
         <iframe ref={frameRef} key={`doc:${safeUrl}:${reload}`} title={t('workbench.modeBrowser')}
           srcDoc={frameSrcDoc} sandbox="allow-scripts" referrerPolicy="no-referrer"
           className="min-h-0 w-full flex-1 border-0 bg-white"
-          onLoad={() => store.setLoading(sessionId, false)}
+          onLoad={() => {
+            store.setLoading(sessionId, false)
+            if (pendingReadingPosition.current != null) {
+              frameRef.current?.contentWindow?.postMessage({
+                type: 'cc-haha-restore-artifact', progress: pendingReadingPosition.current,
+              }, '*')
+            }
+          }}
           onError={() => store.setLoading(sessionId, false)} />
       ) : frameSrc ? (
         <iframe key={`${frameSrc}:${reload}`} title={t('workbench.modeBrowser')}

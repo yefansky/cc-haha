@@ -1,8 +1,11 @@
 
 'use strict';
-const chat = document.getElementById('chat');
-const scroller = document.getElementById('chat-scroll');
-const transcript = document.getElementById('messages');
+const chat = document.getElementById('cache-chat');
+const shell = document.getElementById('root');
+const cacheStyles = document.createElement('style');
+document.head.append(cacheStyles);
+let scroller = null;
+let bottomClipped = false;
 const artifactPage = document.getElementById('artifact');
 const artifactScroller = document.getElementById('artifact-scroll');
 const artifactBody = document.getElementById('artifact-body');
@@ -17,6 +20,8 @@ let lastMotion = 0;
 let touching = false;
 let rows = [];
 let artifact;
+let previews = [];
+let artifactFrame = null;
 
 function send(type, value) {
   window.ccHahaOffline?.postMessage(JSON.stringify({ type, generation, ...value }));
@@ -31,16 +36,32 @@ function link(label, target) {
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = label;
-  button.addEventListener('click', () => {
-    const destination = normalizedPath(target).replace(/^\.\//, '');
-    const cached = artifact ? normalizedPath(artifact.path) : '';
-    if (cached && destination && (cached === destination || cached.endsWith('/' + destination))) {
-      openArtifact();
-    } else {
-      send('link');
-    }
-  });
+  button.addEventListener('click', () => followCachedLink(target));
   return button;
+}
+
+function followCachedLink(target) {
+  if (!target) { send('link'); return; }
+  if (target.startsWith('#') && artifact && !artifactPage.hidden) {
+    const root = artifactFrame?.contentDocument || artifactBody;
+    const heading = Array.from(root.querySelectorAll('[id]')).find(node => node.id === target.slice(1));
+    if (heading) { heading.scrollIntoView(); return; }
+  }
+  const destination = normalizedPath(target).replace(/^file:\/\/+/, '').replace(/^\.\//, '');
+  const current = artifactPage.hidden ? '' : normalizedPath(artifact?.path || '');
+  let relative = '';
+  if (current && !/^(?:[a-z]+:|\/)/i.test(destination)) {
+    const folder = current.slice(0, current.lastIndexOf('/') + 1);
+    try { relative = new URL(destination, 'https://cached.invalid/' + folder.replace(/^\//, '')).pathname.slice(1); }
+    catch { /* The literal path is still considered below. */ }
+  }
+  const exact = previews.find(item => normalizedPath(item.path) === (relative || destination));
+  const matching = previews.filter(item => normalizedPath(item.path).endsWith('/' + (relative || destination)));
+  const fallback = matching.length === 1 ? matching[0] : null;
+  const selected = exact || fallback;
+  if (selected) { saveArtifactPosition(); send('artifact-open', { path: selected.path }); }
+  else if (artifact && normalizedPath(artifact.path) === destination) { openArtifact(false); }
+  else { send('link'); }
 }
 
 function appendText(container, text) {
@@ -53,6 +74,39 @@ function appendText(container, text) {
   container.append(text.slice(start));
 }
 
+function passiveView(html, keepStyles = false) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  sanitizeView(template.content, keepStyles);
+  return template.content;
+}
+
+function sanitizeView(root, keepStyles) {
+  const omitted = 'script,iframe,object,embed,link,meta,base,template,animate,animateMotion,animateTransform,set,discard';
+  root.querySelectorAll(omitted).forEach(node => node.remove());
+  if (!keepStyles) {
+    root.querySelectorAll('style').forEach(node => {
+      if (!node.closest('svg')) node.remove();
+    });
+  }
+  for (const node of root.querySelectorAll('*')) {
+    if (node.localName === 'a') {
+      node.dataset.readingTarget = node.getAttribute('data-file-path') || node.getAttribute('href') || '';
+    }
+    for (const attribute of Array.from(node.attributes)) {
+      const { name, value } = attribute;
+      if (name.startsWith('on') || /^(?:autofocus|srcset|srcdoc|action|formaction|poster|ping|download|target|xlink:href)$/i.test(name)) {
+        node.removeAttribute(name);
+      } else if (name === 'href') {
+        if (node.localName === 'a') node.setAttribute('href', '#');
+        else if (node.localName !== 'use' || !value.startsWith('#')) node.removeAttribute(name);
+      } else if (name === 'src' && !(node.localName === 'img' && /^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(value))) {
+        node.removeAttribute(name);
+      }
+    }
+  }
+}
+
 function showReading(serialized) {
   const page = JSON.parse(serialized);
   generation = page.generation;
@@ -61,58 +115,62 @@ function showReading(serialized) {
   lastMotion = 0;
   touching = false;
   artifact = page.artifact;
+  previews = Array.isArray(page.previews) ? page.previews : [];
+  artifactFrame = null;
   artifactPage.hidden = true;
   chat.hidden = false;
+  initialPosition = page.position;
+  initialVisualPosition = initialPosition;
+  previousPosition = initialPosition;
+  scroller = null;
+  rows = [];
+  const view = page.content.view;
+  const root = document.documentElement;
+  root.toggleAttribute('data-reading-view', Boolean(view));
+  root.removeAttribute('data-theme');
+  root.removeAttribute('data-touch-h5');
+  root.style.removeProperty('--app-zoom');
+  root.style.removeProperty('color-scheme');
+  root.lang = 'zh-CN';
+  document.getElementById('cache-placeholder').hidden = Boolean(view);
   lastArtifact.hidden = !artifact;
-  lastArtifact.textContent = !artifact?.content ? '上次产物' : '查看上次产物';
   document.getElementById('title').textContent = page.title;
   document.getElementById('machine').textContent = page.machine;
-  document.getElementById('note').hidden = !page.content.clipped;
-  rows = [];
-  const fragment = document.createDocumentFragment();
-  for (const row of page.content.rows) {
-    if (!row || typeof row.key !== 'string' || typeof row.text !== 'string') continue;
-    const article = document.createElement('article');
-    article.dataset.key = row.key;
-    article.dataset.role = row.role === 'user' ? 'user' : 'assistant';
-    const text = document.createElement('div');
-    text.className = 'text';
-    appendText(text, row.text);
-    article.append(text);
-    if (Array.isArray(row.files) && row.files.length) {
-      const files = document.createElement('div');
-      files.className = 'files';
-      for (const file of row.files) files.append(link(String(file), String(file)));
-      article.append(files);
+  cacheStyles.textContent = '';
+  shell.replaceChildren();
+  if (view) {
+    root.lang = view.language || 'zh-CN';
+    if (view.theme) root.setAttribute('data-theme', view.theme);
+    root.toggleAttribute('data-touch-h5', Boolean(view.touch));
+    if (view.zoom) root.style.setProperty('--app-zoom', view.zoom);
+    if (view.colorScheme) root.style.colorScheme = view.colorScheme;
+    cacheStyles.textContent = view.css;
+    shell.append(passiveView(view.html));
+    scroller = shell.querySelector('[data-reading-scroll]');
+    rows = Array.from(scroller?.querySelectorAll('[data-key]') ?? []);
+    bottomClipped = Boolean(view.bottomClipped);
+    if (scroller) {
+      scroller.scrollTop = view.scrollTop;
+      initialVisualPosition = currentReadingPosition();
+      previousPosition = initialVisualPosition;
     }
-    rows.push(article);
-    fragment.append(article);
   }
-  if (rows.length === 0) fragment.append('这次访问尚无消息。');
-  transcript.replaceChildren(fragment);
-  const { key, fraction, progress, bottom } = page.position;
-  const row = rows.find(item => item.dataset.key === key);
-  const limit = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-  scroller.scrollTop = row
-    ? scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + fraction * row.offsetHeight + 1
-    : (bottom ? limit : progress * limit);
-  initialPosition = page.position;
-  initialVisualPosition = currentReadingPosition();
-  previousPosition = initialVisualPosition;
   if (page.artifactOpen && artifact) openArtifact(false);
 }
 
 function currentReadingPosition() {
-  if (chat.hidden) return previousPosition;
+  if (!scroller || chat.hidden) return previousPosition;
   const top = scroller.getBoundingClientRect().top;
   const row = rows.find(item => item.getBoundingClientRect().bottom > top);
   const rect = row?.getBoundingClientRect();
   const limit = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const offset = rect ? Math.max(0, top - rect.top) : 0;
   return {
     key: row?.dataset.key || '',
-    fraction: rect ? Math.min(1, Math.max(0, (top - rect.top) / Math.max(1, rect.height))) : 0,
+    ...(rect ? { offset } : {}),
+    fraction: rect ? Math.min(1, offset / Math.max(1, rect.height)) : 0,
     progress: limit ? Math.min(1, scroller.scrollTop / limit) : 0,
-    bottom: limit > 0 && limit - scroller.scrollTop < 24,
+    bottom: !bottomClipped && limit > 0 && limit - scroller.scrollTop < 24,
   };
 }
 
@@ -140,36 +198,6 @@ function saveReadingPosition() {
   send('position', { position });
 }
 
-const safeHtmlTags = new Set(['p','div','span','section','article','header','footer','h1','h2','h3','h4','h5','h6',
-  'pre','code','blockquote','br','hr','ul','ol','li','dl','dt','dd','table','thead','tbody','tr','th','td',
-  'strong','b','em','i','s','sup','sub','figure','figcaption','details','summary']);
-const omitHtmlTags = new Set(['script','style','template','noscript','iframe','object','embed','svg','canvas']);
-
-function addStaticHtml(parent, source) {
-  for (const node of source.childNodes) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      parent.append(node.textContent);
-      continue;
-    }
-    if (!(node instanceof Element)) continue;
-    const tag = node.localName;
-    if (omitHtmlTags.has(tag)) continue;
-    if (tag === 'a') {
-      parent.append(link(node.textContent || node.getAttribute('href') || '链接', node.getAttribute('href') || ''));
-      continue;
-    }
-    if (tag === 'img') {
-      const image = safeImage(node.getAttribute('src'), node.getAttribute('alt') || '');
-      if (image) parent.append(image);
-      else if (node.getAttribute('alt')) parent.append(node.getAttribute('alt'));
-      continue;
-    }
-    const wrapper = safeHtmlTags.has(tag) ? document.createElement(tag) : parent;
-    addStaticHtml(wrapper, node);
-    if (wrapper !== parent) parent.append(wrapper);
-  }
-}
-
 function safeImage(value, alt) {
   if (typeof value !== 'string' || !/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/i.test(value)) return null;
   const image = document.createElement('img');
@@ -178,20 +206,66 @@ function safeImage(value, alt) {
   return image;
 }
 
+function artifactScrollElement() {
+  return artifactFrame?.contentDocument?.scrollingElement || artifactScroller;
+}
+
+function showCachedArtifact(serialized) {
+  const next = JSON.parse(serialized);
+  artifact = next;
+  drawArtifact();
+}
+
+function refreshCachedArtifact(serialized) {
+  const next = JSON.parse(serialized);
+  if (artifactPage.hidden || next.path !== artifact?.path) return;
+  const element = artifactScrollElement();
+  next.progress = element.scrollTop / Math.max(1, element.scrollHeight - element.clientHeight);
+  artifact = next;
+  drawArtifact();
+}
+
 function openArtifact(report = true) {
   if (!artifact || !artifactPage.hidden) return;
-  saveReadingPosition();
+  if (report) { send('artifact-open', { path: artifact.path }); return; }
+  drawArtifact();
+}
+
+function drawArtifact() {
+  if (!artifact) return;
+  if (artifactPage.hidden) saveReadingPosition();
   chat.hidden = true;
   artifactPage.hidden = false;
+  artifactFrame = null;
+  artifactScroller.classList.toggle('web-preview', artifact.format === 'html' && Boolean(artifact.content));
   document.getElementById('artifact-title').textContent = normalizedPath(artifact.path).split('/').pop();
   artifactBody.replaceChildren();
   if (!artifact.content) {
     artifactBody.append('这个产物没有可用的本地副本。返回实时会话后可从原链接打开。');
   } else if (artifact.format === 'html') {
-    // Parse inertly and copy only allowed elements. This preview never loads a remote resource.
-    const template = document.createElement('template');
-    template.innerHTML = artifact.content;
-    addStaticHtml(artifactBody, template.content);
+    const frame = document.createElement('iframe');
+    frame.title = artifact.path;
+    frame.setAttribute('sandbox', 'allow-same-origin');
+    const source = new DOMParser().parseFromString(artifact.content, 'text/html');
+    sanitizeView(source, true);
+    const policy = source.createElement('meta');
+    policy.httpEquiv = 'Content-Security-Policy';
+    policy.content = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+    source.head.prepend(policy);
+    frame.addEventListener('load', () => {
+      if (artifactFrame !== frame) return;
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      const root = doc.scrollingElement;
+      if (root) root.scrollTop = (artifact.progress || 0) * Math.max(0, root.scrollHeight - root.clientHeight);
+      doc.addEventListener('click', handlePreviewLink);
+      frame.contentWindow?.addEventListener('scroll', rememberArtifactScroll, { passive: true });
+    });
+    artifactFrame = frame;
+    frame.srcdoc = '<!doctype html>' + source.documentElement.outerHTML;
+    artifactBody.append(frame);
+  } else if (artifact.format === 'markdown') {
+    artifactBody.append(passiveView(artifact.content));
   } else if (artifact.format === 'image') {
     const image = safeImage(artifact.content, artifact.path);
     if (image) artifactBody.append(image);
@@ -203,35 +277,54 @@ function openArtifact(report = true) {
   }
   artifactScroller.scrollTop = (artifact.progress || 0) *
     Math.max(0, artifactScroller.scrollHeight - artifactScroller.clientHeight);
-  if (report) send('artifact-open');
+}
+
+function handlePreviewLink(event) {
+  const link = event.target.closest('a');
+  if (!link) return;
+  event.preventDefault();
+  followCachedLink(link.dataset.readingTarget || '');
 }
 
 function saveArtifactPosition() {
   if (artifactPage.hidden || !artifact) return;
-  artifact.progress = artifactScroller.scrollTop / Math.max(1, artifactScroller.scrollHeight - artifactScroller.clientHeight);
-  send('artifact-position', { progress: artifact.progress });
+  const element = artifactScrollElement();
+  artifact.progress = element.scrollTop / Math.max(1, element.scrollHeight - element.clientHeight);
+  send('artifact-position', { path: artifact.path, progress: artifact.progress });
 }
 
 function closeArtifact() {
   if (artifactPage.hidden) return;
   saveArtifactPosition();
+  artifactFrame = null;
   artifactPage.hidden = true;
   chat.hidden = false;
   send('artifact-close');
 }
 
+function rememberArtifactScroll() {
+  clearTimeout(artifactTimer);
+  artifactTimer = setTimeout(saveArtifactPosition, 90);
+}
+
+artifactBody.addEventListener('click', handlePreviewLink);
 lastArtifact.addEventListener('click', () => openArtifact());
 document.getElementById('back').addEventListener('click', closeArtifact);
-scroller.addEventListener('pointerdown', () => { touching = true; });
+shell.addEventListener('click', event => {
+  const link = event.target.closest('a');
+  if (!link) return;
+  event.preventDefault();
+  followCachedLink(link.dataset.readingTarget || '');
+});
+shell.addEventListener('submit', event => event.preventDefault());
+shell.addEventListener('pointerdown', event => { if (scroller?.contains(event.target)) touching = true; });
 for (const event of ['pointerup', 'pointercancel']) {
   window.addEventListener(event, () => { touching = false; });
 }
-scroller.addEventListener('scroll', () => {
+shell.addEventListener('scroll', event => {
+  if (event.target !== scroller) return;
   lastMotion = performance.now();
   clearTimeout(scrollTimer);
   scrollTimer = setTimeout(saveReadingPosition, 90);
-}, { passive: true });
-artifactScroller.addEventListener('scroll', () => {
-  clearTimeout(artifactTimer);
-  artifactTimer = setTimeout(saveArtifactPosition, 90);
-}, { passive: true });
+}, { capture: true, passive: true });
+artifactScroller.addEventListener('scroll', rememberArtifactScroll, { passive: true });

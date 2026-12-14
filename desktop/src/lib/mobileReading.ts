@@ -1,3 +1,4 @@
+import type { WorkspaceTextEncoding } from '../api/sessions'
 import { api, ApiError } from '../api/client'
 import { useTabStore } from '../stores/tabStore'
 import type { UIMessage } from '../types/chat'
@@ -11,6 +12,11 @@ export const SAVE_READING_POSITION = 'cc-haha:save-reading-position'
 export function mobileReadingBridge() {
   if (!isAndroidAppShell()) return null
   return (window as Window & { ccHahaReading?: { postMessage(value: string): void } }).ccHahaReading ?? null
+}
+
+export function mobileReadingVisualBridge() {
+  if (!isAndroidAppShell()) return null
+  return (window as Window & { ccHahaReadingVisual?: { postMessage(value: string): void } }).ccHahaReadingVisual ?? null
 }
 
 export function requestedMobileSession() {
@@ -148,7 +154,38 @@ export function resolveReadingAnchor(position: ReadingPosition, liveKeys: readon
   return { index: nearby === undefined ? -1 : liveKeys.indexOf(nearby), fraction: 0, offset: 0 }
 }
 
-const ARTIFACT_LIMIT = 200_000
+export const SYNC_READING_PREVIEWS = 'cc-haha:sync-reading-previews'
+export type ReadingPreview = {
+  path: string
+  format: 'markdown' | 'text' | 'html' | 'image'
+  kind?: 'workspace' | 'browser'
+  resource?: string
+  encoding?: WorkspaceTextEncoding
+  hash?: string
+}
+export type ReadingPreviewPayload = ReadingPreview & { content: string }
+const ARTIFACT_LIMIT = 260_000
+
+export async function readingPreviewHash(content: string) {
+  if (!crypto.subtle) return undefined
+  const buffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content))
+  return Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export function browserReadingPreview(url: string, sessionId: string) {
+  const resource = new URL(url).pathname.replace(/^\/device\/cgk_[A-Za-z0-9_-]{16,64}(?=\/)/, '')
+  return isBrowserReadingPreview(resource, sessionId) ? resource : undefined
+}
+
+export function isBrowserReadingPreview(resource: string, sessionId: string) {
+  return resource.startsWith('/local-file/') || resource.startsWith('/preview-fs/' + encodeURIComponent(sessionId) + '/')
+}
+
+export function publishReadingPreview(sessionId: string, artifact: ReadingPreviewPayload, refresh = false) {
+  const bridge = mobileReadingVisualBridge()
+  if (!bridge || !artifact.hash || JSON.stringify(artifact).length > ARTIFACT_LIMIT) return
+  bridge.postMessage(JSON.stringify({ type: refresh ? 'artifact-refresh' : 'artifact', sessionId, artifact }))
+}
 
 export function publishMobileArtifact(
   sessionId: string,
@@ -163,8 +200,8 @@ export function publishMobileArtifact(
   bridge.postMessage(JSON.stringify({ type: artifact ? 'artifact' : 'artifact-closed', sessionId, artifact }))
 }
 
-export function publishMobileArtifactScroll(sessionId: string, progress: number) {
+export function publishMobileArtifactScroll(sessionId: string, progress: number, path?: string) {
   mobileReadingBridge()?.postMessage(JSON.stringify({
-    type: 'artifact-position', sessionId, progress: Math.min(1, Math.max(0, progress)),
+    type: 'artifact-position', sessionId, path, progress: Math.min(1, Math.max(0, progress)),
   }))
 }

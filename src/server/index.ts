@@ -5,6 +5,7 @@
  * 读写与 CLI 完全相同的文件系统，确保 CLI/UI 数据互通。
  */
 
+import { validateHtmlPreview } from './api/previewRevision.js'
 import './providerIntegrations/desktopCapability.js'
 import { handleApiRequest } from './router.js'
 import { handleWebSocket, type WebSocketData } from './ws/handler.js'
@@ -537,7 +538,7 @@ export function startServer(port = PORT, host = HOST) {
               null,
             req.headers,
           )
-          return withCors(response, cors)
+          return withCors(await validateHtmlPreview(url, response), cors)
         }
 
         // Local filesystem — serve an ABSOLUTE local file ($HOME/tmp/registered
@@ -561,7 +562,7 @@ export function startServer(port = PORT, host = HOST) {
           }
 
           const response = await handleLocalFile(url, req.headers)
-          return withCors(response, cors)
+          return withCors(await validateHtmlPreview(url, response), cors)
         }
 
         // REST API

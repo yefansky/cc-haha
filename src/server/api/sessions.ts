@@ -1,3 +1,4 @@
+import { previewHash, requestedPreviewHash } from './previewRevision.js'
 import { handleProjectBrainPlugin } from './projectBrainPlugin.js'
 import { privateJsonResponse } from '../httpCompression'
 /**
@@ -555,11 +556,19 @@ async function handleSessionWorkspaceRoute(
     case 'search':
       return handleWorkspaceSearchRoute(workDir, url)
     case 'file':
-      return await runWorkspaceRequest(() => workspaceService.readFile(
-        sessionId,
-        requireWorkspacePath(url, 'file'),
-        readWorkspaceTextEncoding(url),
-      ))
+      return await runWorkspaceRequest(async () => {
+        const file = await workspaceService.readFile(
+          sessionId,
+          requireWorkspacePath(url, 'file'),
+          readWorkspaceTextEncoding(url),
+        )
+        const hash = requestedPreviewHash(url)
+        if (hash && file.state === 'ok' && !file.truncated && typeof file.content === 'string' &&
+            previewHash(file.content) === hash) {
+          return { state: 'unchanged' as const }
+        }
+        return file
+      })
     case 'diff':
     {
       const sharedEncoding = readWorkspaceTextEncoding(url)
