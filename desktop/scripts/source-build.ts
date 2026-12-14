@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -130,39 +130,63 @@ function acquireBuildLock(lock: string): number {
   try { return openSync(lock, 'wx') } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
   }
-  const busy = () => new Error(`另一轮源码构建尚未结束。请查看 ${lock}；不会同时编译或启动旧版。`)
+  const busy = (reason: string) => Object.assign(new Error(`源码构建锁不可用（${reason}）。请查看 ${lock}；不会同时编译或启动旧版。`), { code: reason })
   // Serialize orphan recovery too; a second recovery must not unlink a new owner.
   const recovery = `${lock}.recovery`
   let recoveryDescriptor: number
-  try { recoveryDescriptor = openSync(recovery, 'wx') } catch { throw busy() }
+  try { recoveryDescriptor = openSync(recovery, 'wx') } catch { throw busy('recovery-lock-unavailable') }
   try {
-    const owner = JSON.parse(readFileSync(lock, 'utf8')) as { pid?: number }
-    if (!Number.isSafeInteger(owner.pid) || owner.pid! <= 0) throw busy()
-    try { process.kill(owner.pid!, 0); throw busy() } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw busy()
+    let owner: { pid?: number }
+    try { owner = JSON.parse(readFileSync(lock, 'utf8')) as { pid?: number } } catch { throw busy('lock-unreadable') }
+    if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid! <= 0) throw busy('invalid-owner')
+    try { process.kill(owner.pid!, 0) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw busy('owner-status-unverified')
+      unlinkSync(lock)
+      return openSync(lock, 'wx')
     }
-    unlinkSync(lock)
-    return openSync(lock, 'wx')
+    throw busy('owner-process-alive')
   } finally { closeSync(recoveryDescriptor); unlinkSync(recovery) }
 }
 
 export async function ensureSourceBuild(repo: string, options: { force?: boolean; run?: typeof runBuild } = {}) {
   const directory = path.dirname(receiptPath(repo)); mkdirSync(directory, { recursive: true })
   const lock = path.join(directory, 'source-build.lock')
-  const descriptor = acquireBuildLock(lock)
-  writeFileSync(descriptor, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }))
+  const logPath = path.join(directory, `source-build-${process.pid}.jsonl`)
+  let logUnavailable = false
+  const log = (stage: string, status: string, reason?: string) => {
+    try { appendFileSync(logPath, JSON.stringify({ time: new Date().toISOString(), pid: process.pid, stage, status, ...(reason ? { reason } : {}) }) + '\n') } catch {
+      if (!logUnavailable) console.error(`[source-build] 无法写入诊断日志: ${logPath}`)
+      logUnavailable = true
+    }
+  }
+  console.log(`[source-build] 诊断日志: ${logPath}`)
+  log('lock', 'start')
+  let descriptor: number
+  try { descriptor = acquireBuildLock(lock); log('lock', 'acquired') } catch (error) {
+    log('lock', 'failed', (error as NodeJS.ErrnoException).code ?? 'busy-or-unverified')
+    throw error
+  }
   try {
+    writeFileSync(descriptor, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }))
     const state = sourceBuildState(repo)
+    log('freshness', state.fresh ? 'fresh' : 'stale', state.reason)
     if (state.fresh && !options.force) { console.log('[source-build] 已是最新构建，跳过编译。'); return state }
     console.log(`[source-build] ${options.force ? '手动完整构建' : state.reason}；构建后台、界面和桌面入口。`)
     const env = { ...process.env, ...sourceBuildEnvironment(repo) }
     mkdirSync(env.TEMP!, { recursive: true })
-    for (const script of ['build:sidecars', 'build', 'build:electron']) await (options.run ?? runBuild)(script, repo, env)
+    for (const script of ['build:sidecars', 'build', 'build:electron']) {
+      log(script, 'start')
+      try { await (options.run ?? runBuild)(script, repo, env); log(script, 'success') } catch (error) {
+        log(script, 'failed', 'command-failed')
+        throw error
+      }
+    }
     const input = sourceFingerprint(repo)
     if (input !== state.input) throw new Error('构建期间源码发生变化，未写入成功记录；请在编辑完成后重新构建。')
     const receipt: Receipt = { version: 1, input, outputs: outputFingerprint(repo), completedAt: new Date().toISOString() }
     const temporary = `${receiptPath(repo)}.${process.pid}.tmp`
     writeFileSync(temporary, JSON.stringify(receipt, null, 2)); renameSync(temporary, receiptPath(repo))
+    log('receipt', 'success')
     console.log('[source-build] 源码版完整构建完成。')
     return sourceBuildState(repo)
   } finally { closeSync(descriptor); unlinkSync(lock) }

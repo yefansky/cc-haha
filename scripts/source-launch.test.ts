@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -46,6 +46,10 @@ else { & (Join-Path $env:FIXTURE_ROOT 'scripts/launch-deepseek-audit.ps1') }
         stdout: 'pipe', stderr: 'pipe',
       })
       const output = new TextDecoder().decode(child.stdout) + new TextDecoder().decode(child.stderr)
+      const logName = readdirSync(path.join(root, '.runtime')).find(name => name.startsWith('source-launch-'))!
+      const events = readFileSync(path.join(root, '.runtime', logName), 'utf8').replace(/^\uFEFF/, '').trim().split('\n').map(line => JSON.parse(line))
+      if (mode === 'failure') expect(events).toContainEqual(expect.objectContaining({ stage: 'source-build', status: 'failed' }))
+      if (mode === 'launch') expect(events).toContainEqual(expect.objectContaining({ stage: 'start-desktop', status: 'requested' }))
       expect({ mode, code: child.exitCode, ghost: output.includes('ghost listener'), vite: output.includes('must not probe Vite') })
         .toEqual({ mode, code: mode === 'failure' ? 1 : 0, ghost: false, vite: false })
       const calls = readFileSync(path.join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))

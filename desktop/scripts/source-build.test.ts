@@ -55,6 +55,9 @@ it('failure does not overwrite a successful receipt and a later retry recovers',
   const f = fixture(); await ensureSourceBuild(f.repo, { run: f.run }); const receipt = path.join(f.repo, '.runtime/source-build.json')
   const before = readFileSync(receipt, 'utf8'); write(f.repo, 'src/entry.ts', 'next')
   await expect(ensureSourceBuild(f.repo, { run: async () => { throw Error('compiler rejected') } })).rejects.toThrow('compiler rejected')
+  const events = readFileSync(path.join(f.repo, `.runtime/source-build-${process.pid}.jsonl`), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  expect(events).toContainEqual(expect.objectContaining({ stage: 'build:sidecars', status: 'failed', reason: 'command-failed' }))
+  expect(JSON.stringify(events)).not.toContain('compiler rejected')
   expect(readFileSync(receipt, 'utf8')).toBe(before); expect(sourceBuildState(f.repo).fresh).toBe(false)
   await ensureSourceBuild(f.repo, { run: f.run }); expect(sourceBuildState(f.repo).fresh).toBe(true)
 })
@@ -71,7 +74,15 @@ it('reuses only runtime processes newer than the successful build', async () => 
 })
 it('refuses concurrent compilation', async () => {
   const f = fixture(); write(f.repo, '.runtime/source-build.lock', '{}')
-  await expect(ensureSourceBuild(f.repo, { run: f.run })).rejects.toThrow('另一轮源码构建'); expect(f.calls).toEqual([])
+  await expect(ensureSourceBuild(f.repo, { run: f.run })).rejects.toThrow('invalid-owner'); expect(f.calls).toEqual([])
+  const events = readFileSync(path.join(f.repo, `.runtime/source-build-${process.pid}.jsonl`), 'utf8')
+  expect(events).toContain('invalid-owner')
+})
+it('distinguishes a live lock owner from an invalid lock', async () => {
+  const f = fixture(); write(f.repo, '.runtime/source-build.lock', JSON.stringify({ pid: process.pid }))
+  await expect(ensureSourceBuild(f.repo, { run: f.run })).rejects.toThrow('owner-process-alive')
+  expect(readFileSync(path.join(f.repo, `.runtime/source-build-${process.pid}.jsonl`), 'utf8')).toContain('owner-process-alive')
+  expect(f.calls).toEqual([])
 })
 it('keeps installer routing and both source entrances explicit', () => {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')

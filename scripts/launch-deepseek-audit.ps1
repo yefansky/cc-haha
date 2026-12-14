@@ -6,6 +6,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$diagnosticDirectory = Join-Path $repoRoot '.runtime'
+$diagnosticLog = Join-Path $diagnosticDirectory "source-launch-$PID.jsonl"
+$startupStage = 'initialization'
+function Write-StartupEvent([string]$Stage, [string]$Status, [string]$Reason = '') {
+  try {
+    New-Item -ItemType Directory -Force -Path $diagnosticDirectory -ErrorAction Stop | Out-Null
+    $event = @{ time = [DateTime]::UtcNow.ToString('o'); pid = $PID; stage = $Stage; status = $Status; reason = $Reason }
+    Add-Content -LiteralPath $diagnosticLog -Value ($event | ConvertTo-Json -Compress) -Encoding UTF8 -ErrorAction Stop
+  } catch { Write-Warning "Cannot write startup diagnostic log: $diagnosticLog" }
+}
+Write-StartupEvent $startupStage 'start'
+Write-Host "Startup diagnostic log: $diagnosticLog"
 if ([string]::IsNullOrWhiteSpace($DataDir)) {
   $DataDir = Join-Path $repoRoot '.cc-haha-audit'
 }
@@ -66,6 +78,8 @@ Write-Host 'Configure DeepSeek in Settings > Providers > Add Provider, then sele
 
 Push-Location (Join-Path $repoRoot 'desktop')
 try {
+  $startupStage = 'running-instance-check'
+  Write-StartupEvent $startupStage 'start'
   Write-Host 'Checking whether the source desktop is already running...' -ForegroundColor Cyan
   $desktopRoot = (Join-Path $repoRoot 'desktop').TrimEnd('\')
   $allProcesses = @(Get-CimInstance Win32_Process)
@@ -75,6 +89,8 @@ try {
     $_.CommandLine.IndexOf($desktopRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
   } | Select-Object -First 1
   if ($runningDesktop) {
+    $startupStage = 'activate-existing-window'
+    Write-StartupEvent $startupStage 'start'
     $runtimeStartedAt = $runningDesktop.CreationDate.ToUniversalTime().ToString('o')
     $sourceStateJson = & $bunExe run $sourceBuildScript --status --running-since $runtimeStartedAt
     if ($LASTEXITCODE -ne 0) { throw 'Source freshness check failed; refusing to reuse the old instance.' }
@@ -130,12 +146,18 @@ try {
       throw 'The running source desktop cannot be activated because its Electron entry is missing.'
     }
     Start-Process -FilePath $electronExe -ArgumentList './electron-dist/main.cjs' -WorkingDirectory $desktopRoot -WindowStyle Hidden
+    Write-StartupEvent $startupStage 'requested'
     return
   }
 
+  $startupStage = 'prepare-dependencies'
+  Write-StartupEvent $startupStage 'start'
   Write-Host 'Preparing locked dependencies and checking the Electron runtime...' -ForegroundColor Cyan
   & (Join-Path $PSScriptRoot 'prepare-source-desktop.ps1') -RepoRoot $repoRoot -BunExe $bunExe
+  Write-StartupEvent $startupStage 'success'
 
+  $startupStage = 'source-build'
+  Write-StartupEvent $startupStage 'start'
   if ($BuildOnly) {
     Write-Host 'Rebuilding the complete source desktop (not an installer)...' -ForegroundColor Cyan
     & $bunExe run source:build
@@ -145,9 +167,16 @@ try {
   Write-Host 'Checking the complete source build; unchanged code skips compilation...' -ForegroundColor Cyan
   & $bunExe run $sourceBuildScript
   if ($LASTEXITCODE -ne 0) { throw 'Source build failed. No old version was launched.' }
+  Write-StartupEvent $startupStage 'success'
   $electronExe = Join-Path $desktopRoot 'node_modules\electron\dist\electron.exe'
   Write-Host 'Starting the source desktop with the compiled interface...' -ForegroundColor Cyan
+  $startupStage = 'start-desktop'
+  Write-StartupEvent $startupStage 'start'
   Start-Process -FilePath $electronExe -ArgumentList './electron-dist/main.cjs' -WorkingDirectory $desktopRoot -WindowStyle Hidden
+  Write-StartupEvent $startupStage 'requested'
+} catch {
+  Write-StartupEvent $startupStage 'failed' 'see-console-and-source-build-log'
+  throw
 } finally {
   Pop-Location
 }
