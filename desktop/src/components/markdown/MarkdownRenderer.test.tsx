@@ -35,6 +35,36 @@ describe('MarkdownRenderer', () => {
     render(<MarkdownRenderer content={'```mermaid\ngraph TB\nA-->B\n```'} variant={variant} />)
     expect(screen.getByTestId('mermaid-renderer')).toHaveAttribute('data-layout', variant === 'document' ? 'document' : 'chat')
   })
+  it('previews an SVG fence as an image and preserves its source', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><title>插图 #1</title></svg>'
+    const { container } = render(<MarkdownRenderer content={['```SVG', svg, '```'].join('\n')} />)
+
+    expect(screen.getByRole('img', { name: 'SVG 预览' })).toHaveAttribute(
+      'src', `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+    )
+    expect(container.querySelector('svg')).toBeNull()
+    const source = screen.getByText('查看 SVG 源码')
+    expect(source.closest('details')).not.toHaveAttribute('open')
+    fireEvent.click(source)
+    expect(source.closest('details')).toHaveAttribute('open')
+    expect(screen.getByTestId('code-viewer')).toHaveTextContent(svg)
+  })
+
+  it('defers SVG preview until streaming ends and falls back to source on image failure', () => {
+    const content = '```svg\n<svg>\n```'
+    const { rerender } = render(<MarkdownRenderer content={content} streaming />)
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+
+    rerender(<MarkdownRenderer content={content} />)
+    fireEvent.error(screen.getByRole('img', { name: 'SVG 预览' }))
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    expect(screen.queryByText('查看 SVG 源码')).not.toBeInTheDocument()
+    expect(screen.getByTestId('code-viewer')).toHaveTextContent('<svg>')
+
+    rerender(<MarkdownRenderer content={'```svg\n<svg xmlns="http://www.w3.org/2000/svg"/>\n```'} />)
+    expect(screen.getByRole('img', { name: 'SVG 预览' })).toBeInTheDocument()
+  })
+
   it('applies document prose classes and custom width classes', () => {
     const { container } = render(
       <MarkdownRenderer

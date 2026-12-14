@@ -1,4 +1,4 @@
-import { memo, useMemo, useCallback, useRef, useEffect, useLayoutEffect } from 'react'
+import { memo, useMemo, useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import DOMPurify from 'dompurify'
 import katex from 'katex'
@@ -19,7 +19,7 @@ import { isSafeMarkdownImageSource } from '@/lib/markdownImages'
 import { CodeViewer } from '../chat/CodeViewer'
 import { MermaidRenderer } from '../chat/MermaidRenderer'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { t } from '../../i18n'
+import { t, useTranslation } from '../../i18n'
 import { enhanceDocumentTables } from './markdownTableSizing'
 
 type Props = {
@@ -113,6 +113,40 @@ function MermaidStreamingPlaceholder() {
         <span className="material-symbols-outlined animate-spin text-[16px]">progress_activity</span>
         {t('chat.generatingDiagram')}
       </div>
+    </div>
+  )
+}
+
+function SvgCodeBlock({ code }: { code: string }) {
+  const t = useTranslation()
+  const [failedSrc, setFailedSrc] = useState<string>()
+  const src = useMemo(() => {
+    // Load as an image so SVG scripts and external resources stay disabled.
+    try {
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(code)}`
+    } catch {
+      return undefined
+    }
+  }, [code])
+
+  const source = <CodeViewer code={code} language="svg" />
+  if (!src || src === failedSrc) return <div className="my-4">{source}</div>
+
+  return (
+    <div className="my-4">
+      <img
+        key={src}
+        src={src}
+        alt={t('chat.svgPreview')}
+        className="mx-auto my-0 h-auto max-h-[75vh] w-auto max-w-full"
+        onError={() => setFailedSrc(src)}
+      />
+      <details className="mt-2">
+        <summary className="w-fit cursor-pointer px-1 py-1 text-xs text-[var(--color-text-secondary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-border-focus)]">
+          {t('chat.svgSource')}
+        </summary>
+        {source}
+      </details>
     </div>
   )
 }
@@ -717,6 +751,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, anchor
           ) : (
             <MermaidRenderer key={part.block.id} code={part.block.code} layout={variant === 'document' ? 'document' : 'chat'} />
           )
+        ) : !streaming && part.block.language === 'svg' ? (
+          <SvgCodeBlock key={part.block.id} code={part.block.code} />
         ) : (
           <div key={part.block.id} className="my-4">
             <CodeViewer

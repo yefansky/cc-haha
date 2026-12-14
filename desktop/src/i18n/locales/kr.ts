@@ -131,6 +131,8 @@ export const kr: Record<TranslationKey, string> = {
   'repoLaunch.worktreeCurrentDesc': '프로젝트 디렉터리에서 직접 작업하며 변경 사항이 즉시 {branch}에 반영됩니다.',
   'permMode.badge.risky': '고위험',
   'permMode.badge.optIn': '옵트인 필요',
+  'chat.svgPreview': 'SVG 미리 보기',
+  'chat.svgSource': 'SVG 소스 보기',
   'chat.generatingDiagram': '다이어그램 생성 중…',
   'chat.copyReply': '답변 복사',
   'chat.copyPrompt': '프롬프트 복사',
