@@ -93,6 +93,14 @@ test('Claude Code prefers Anthropic for multi-client models without changing Cod
   expect(catalog.slice(1).map(value => value.transport?.apiFormat)).toEqual(['openai_responses', 'openai_chat', 'anthropic'])
 })
 
+test('direct GPT 6.3 Astra uses verified Responses route without changing other routes', () => {
+  const entry = { public_model: 'gpt-6.3-astra', enabled: true, available: true, status: 'active', clients: ['claude', 'codex'], capabilities: ['chat'] }
+  expect(parseSeasunModels([entry], SEASUN_DIRECT_GATEWAY)[0]?.transport?.endpoint).toBe(`${SEASUN_DIRECT_GATEWAY}/responses`)
+  expect(parseSeasunModels([entry], SEASUN_GATEWAY)[0]?.transport?.apiFormat).toBe('anthropic')
+  expect(parseSeasunModels([{ ...entry, clients: ['claude'] }], SEASUN_DIRECT_GATEWAY)[0]?.transport?.apiFormat).toBe('anthropic')
+  expect(parseSeasunModels([{ ...entry, available: false }], SEASUN_DIRECT_GATEWAY)).toHaveLength(0)
+})
+
 test('preserves valid provider context metadata and ignores invalid values', () => {
   const entry = { public_model: 'new-model', enabled: true, available: true, status: 'active', clients: ['claude'], capabilities: [] }
   expect(parseSeasunModels([{ ...entry, context_length: 256_000 }])[0]?.contextWindow).toBe(256_000)

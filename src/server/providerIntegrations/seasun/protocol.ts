@@ -50,7 +50,10 @@ export function parseSeasunModels(raw: unknown, baseUrl = SEASUN_GATEWAY): Provi
     const capabilities = Array.isArray(value.capabilities) ? value.capabilities : []
     // This catalog launches Claude Code: prefer its native route when a model
     // also advertises transports for other clients.
-    const apiFormat = clients.includes('claude') ? 'anthropic'
+    // The direct gateway advertises this model to both clients but denies
+    // Messages dispatch for some groups; Responses has been verified there.
+    const verifiedDirectResponses = baseUrl === SEASUN_DIRECT_GATEWAY && value.public_model === 'gpt-6.3-astra' && clients.includes('codex')
+    const apiFormat = verifiedDirectResponses ? 'openai_responses' : clients.includes('claude') ? 'anthropic'
       : capabilities.includes('responses') && clients.includes('codex') ? 'openai_responses'
         : capabilities.includes('chat') && clients.includes('grok') ? 'openai_chat' : undefined
     if (!apiFormat) return []
