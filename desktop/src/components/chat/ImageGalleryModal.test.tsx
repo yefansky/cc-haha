@@ -1,10 +1,14 @@
 import '@testing-library/jest-dom'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render as renderWithTestingLibrary, screen } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ImageGalleryModal } from './ImageGalleryModal'
 import { useOverlayStore } from '../../stores/overlayStore'
 import { useSettingsStore } from '../../stores/settingsStore'
+import { ModalOverlayProvider } from '../../ModalOverlayProvider'
+
+const render = (element: ReactElement) => renderWithTestingLibrary(element, { wrapper: ModalOverlayProvider })
 
 const images = [{ src: 'data:image/png;base64,AAAA', name: 'a.png' }]
 

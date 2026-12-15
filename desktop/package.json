@@ -104,10 +104,10 @@
     "electron:build": "bun run build:sidecars && bun run build && bun run build:electron",
     "electron:package": "bun run clean:electron-output && bun run electron:build && node ./node_modules/electron-builder/out/cli/cli.js --publish never",
     "electron:package:dir": "bun run clean:electron-output && bun run electron:build && node ./node_modules/electron-builder/out/cli/cli.js --dir --publish never",
-    "check:electron": "node ./node_modules/typescript/bin/tsc -p electron/tsconfig.json && bun test ./electron && bun run build:electron",
+    "check:electron": "node ./node_modules/typescript/bin/tsc -p electron/tsconfig.json && bun run test -- --run electron && bun run build:electron",
     "preview": "vite preview",
-    "test": "vitest",
-    "test:ui": "vitest --ui",
+    "test": "node ./node_modules/vitest/vitest.mjs",
+    "test:ui": "node ./node_modules/vitest/vitest.mjs --ui",
     "lint": "node ./node_modules/eslint/bin/eslint.js src electron && node ./node_modules/typescript/bin/tsc --noEmit"
   },
   "dependencies": {

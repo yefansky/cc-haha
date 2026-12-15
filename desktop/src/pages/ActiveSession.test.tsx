@@ -144,7 +144,7 @@ describe('ActiveSession task polling', () => {
         act(() => { useTabStore.getState().setActiveTab(sessionId) })
       }
       expect(send).not.toHaveBeenCalled()
-      expect(history).toHaveBeenCalledWith(sessionId)
+      expect(history).toHaveBeenCalledWith(sessionId, { maxBytes: 2 * 1024 * 1024 })
     } finally {
       view.unmount()
       history.mockRestore()

@@ -15,8 +15,9 @@ describe('desktop index startup diagnostics', () => {
     expect(html).toContain('Desktop startup failed')
   })
 
-  it('diagnoses module resource failures and boot timeouts outside React', () => {
+  it('diagnoses module resource failures and reports slow loading outside React', () => {
     expect(html).toContain('Startup resource failed to load:')
-    expect(html).toContain('Desktop app did not finish bootstrapping within')
+    expect(html).toContain('Application resources have been loading for ')
+    expect(html).toContain("bootDeadlineMs + 'ms.', true")
   })
 })

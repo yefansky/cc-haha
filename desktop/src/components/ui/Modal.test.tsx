@@ -4,11 +4,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Modal } from './Modal'
 import { useOverlayStore } from '../../stores/overlayStore'
+import { ModalOverlayProvider } from '../../ModalOverlayProvider'
 
 describe('Modal', () => {
   it.each(['dialog', 'media', 'fullscreen', 'expanded'] as const)('suppresses native browser surfaces while %s is open', (variant) => {
     const initialCount = useOverlayStore.getState().count
-    const view = (open: boolean) => <Modal open={open} onClose={vi.fn()} variant={variant}><button>Action</button></Modal>
+    const view = (open: boolean) => <ModalOverlayProvider><Modal open={open} onClose={vi.fn()} variant={variant}><button>Action</button></Modal></ModalOverlayProvider>
     const { rerender, unmount } = render(view(true))
     expect(useOverlayStore.getState().count).toBe(initialCount + 1)
     expect(screen.getByRole('dialog').parentElement?.classList.contains('media-modal-stage')).toBe(variant === 'media')

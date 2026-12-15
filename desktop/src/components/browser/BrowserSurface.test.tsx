@@ -1,5 +1,6 @@
 import { StrictMode } from 'react'
 import { Modal } from '@/components/ui/Modal'
+import { ModalOverlayProvider } from '@/ModalOverlayProvider'
 import '@testing-library/jest-dom'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -76,9 +77,11 @@ describe('BrowserSurface', () => {
     useBrowserPanelStore.getState().open('s1', 'https://example.com')
     const view = (first: boolean, second: boolean) => (
       <StrictMode>
+        <ModalOverlayProvider>
         <BrowserSurface sessionId="s1" />
         <Modal open={first} onClose={vi.fn()} title="First">First</Modal>
         <Modal open={second} onClose={vi.fn()} title="Second">Second</Modal>
+        </ModalOverlayProvider>
       </StrictMode>
     )
     const { rerender } = render(view(true, true))

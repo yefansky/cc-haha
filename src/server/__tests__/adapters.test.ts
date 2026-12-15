@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { handleAdaptersApi, cleanupStaleWhatsAppLoginDirectories } from '../api/adapters.js'
+import { handleAdaptersApi, cleanupStaleWhatsAppLoginDirectories, clearManagedWhatsAppAuth } from '../api/adapters.js'
+import { ApiError } from '../middleware/errorHandler.js'
 
 let tmpDir: string
 let originalConfigDir: string | undefined
@@ -54,6 +55,47 @@ async function writeRawConfig(config: Record<string, unknown>) {
 describe('Adapters API', () => {
   beforeEach(setup)
   afterEach(teardown)
+
+  it('removes managed credentials only when the optional protocol cannot load', async () => {
+    const authDir = path.join(tmpDir, 'whatsapp-auth', 'default')
+    await fs.mkdir(authDir, { recursive: true })
+    await fs.writeFile(path.join(authDir, 'creds.json'), 'fixture')
+    await clearManagedWhatsAppAuth(authDir, async () => {
+      throw new ApiError(503, 'unavailable', 'OPTIONAL_ADAPTER_UNAVAILABLE')
+    })
+    await expect(fs.stat(authDir)).rejects.toThrow()
+  })
+
+  it('propagates other load errors and logout errors without deleting credentials', async () => {
+    const authDir = path.join(tmpDir, 'whatsapp-auth', 'default')
+    const credentials = path.join(authDir, 'creds.json')
+    await fs.mkdir(authDir, { recursive: true })
+    await fs.writeFile(credentials, 'fixture')
+    const failure = new Error('unexpected protocol failure')
+    await expect(clearManagedWhatsAppAuth(authDir, async () => { throw failure })).rejects.toBe(failure)
+    const logoutFailure = new ApiError(503, 'logout failed', 'OPTIONAL_ADAPTER_UNAVAILABLE')
+    await expect(clearManagedWhatsAppAuth(authDir, async () => ({
+      logoutWhatsAppAuth: async () => { throw logoutFailure },
+      pollWhatsAppLoginWithQr: async () => ({ connected: false }),
+      startWhatsAppLoginWithQr: async () => ({ sessionKey: 'fixture' }),
+    }))).rejects.toBe(logoutFailure)
+    expect(await fs.readFile(credentials, 'utf8')).toBe('fixture')
+  })
+
+  it('does not follow a managed credential directory symlink during fallback', async () => {
+    const root = path.join(tmpDir, 'whatsapp-auth')
+    const victim = path.join(tmpDir, 'outside')
+    const link = path.join(root, 'default')
+    await fs.mkdir(root, { recursive: true })
+    await fs.mkdir(victim)
+    await fs.writeFile(path.join(victim, 'keep.txt'), 'keep')
+    await fs.symlink(victim, link)
+    await clearManagedWhatsAppAuth(link, async () => {
+      throw new ApiError(503, 'unavailable', 'OPTIONAL_ADAPTER_UNAVAILABLE')
+    })
+    expect(await fs.readFile(path.join(victim, 'keep.txt'), 'utf8')).toBe('keep')
+    expect((await fs.lstat(link)).isSymbolicLink()).toBe(true)
+  })
 
   it('masks WeChat bot tokens in GET responses', async () => {
     await writeRawConfig({

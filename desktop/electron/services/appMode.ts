@@ -128,13 +128,14 @@ export function clearAppManagedPortableEnv(env: NodeJS.ProcessEnv = process.env)
 export function determineStartupPortableDir(
   app: AppModeAppLike,
   env: NodeJS.ProcessEnv = process.env,
+  persistFallback = true,
 ): string | null {
   if (env.CLAUDE_CONFIG_DIR) return null
 
   const config = readAppModeConfig(app.getPath('userData'))
   if (config?.mode !== 'portable') return null
   if (!config.portable_dir || !path.isAbsolute(config.portable_dir)) {
-    fallBackToDefaultMode(app)
+    if (persistFallback) fallBackToDefaultMode(app)
     return null
   }
 
@@ -143,7 +144,7 @@ export function determineStartupPortableDir(
     assertExistingWritableDataDir(customDir)
     return customDir
   } catch {
-    fallBackToDefaultMode(app)
+    if (persistFallback) fallBackToDefaultMode(app)
     return null
   }
 }
@@ -178,6 +179,7 @@ export function applyStartupPortableMode(
 export function getAppMode(
   app: AppModeAppLike,
   env: NodeJS.ProcessEnv = process.env,
+  persistFallback = true,
 ): AppModeConfig {
   if (startupPortableModeFallbackApps.has(app) && !env.CLAUDE_CONFIG_DIR) {
     return {
@@ -191,7 +193,7 @@ export function getAppMode(
   const envConfigDir = env.CLAUDE_CONFIG_DIR
     ? normalizedCustomDir(app, env.CLAUDE_CONFIG_DIR)
     : null
-  const persistedCustomDir = envConfigDir ? null : determineStartupPortableDir(app, env)
+  const persistedCustomDir = envConfigDir ? null : determineStartupPortableDir(app, env, persistFallback)
   const customDir = envConfigDir || persistedCustomDir
   if (customDir) {
     return {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildRootCoverageCommand,
+  collectChangedLines,
   collectServerTestFiles,
   evaluateChangedLineCoverage,
   evaluateThresholds,
@@ -16,6 +17,40 @@ import {
 } from './coverage'
 
 describe('coverage gate helpers', () => {
+  test('includes staged and untracked production changes in local changed-line coverage', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-git-'))
+    const git = (...args: string[]) => {
+      const result = Bun.spawnSync(['git', ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
+      expect(result.exitCode, new TextDecoder().decode(result.stderr)).toBe(0)
+    }
+    try {
+      git('init')
+      mkdirSync(join(root, 'src'), { recursive: true })
+      writeFileSync(join(root, 'src/existing.ts'), 'export const value = 1\n')
+      git('add', '.')
+      git('-c', 'user.name=Coverage Test', '-c', 'user.email=coverage-test@example.invalid', 'commit', '-m', 'fixture')
+      writeFileSync(join(root, 'src/new.ts'), 'export const first = 1\nexport const second = 2\n')
+      expect([...collectChangedLines(root).get('src/new.ts') ?? []]).toEqual([1, 2])
+      writeFileSync(join(root, 'src/existing.ts'), 'export const value = 2\n')
+      git('add', 'src/existing.ts')
+      writeFileSync(join(root, 'src/ignored.test.ts'), 'test source\n')
+      const changed = collectChangedLines(root)
+      expect([...changed.get('src/existing.ts') ?? []]).toEqual([1])
+      expect([...changed.get('src/new.ts') ?? []]).toEqual([1, 2])
+      expect(changed.has('src/ignored.test.ts')).toBe(false)
+      const againstBase = collectChangedLines(root, 'HEAD')
+      expect([...againstBase.get('src/existing.ts') ?? []]).toEqual([1])
+      expect([...againstBase.get('src/new.ts') ?? []]).toEqual([1, 2])
+      expect(() => collectChangedLines(root, 'missing-base')).toThrow('Unable to resolve coverage base')
+      git('add', 'src/new.ts')
+      const stagedOnly = collectChangedLines(root)
+      expect([...stagedOnly.get('src/existing.ts') ?? []]).toEqual([1])
+      expect([...stagedOnly.get('src/new.ts') ?? []]).toEqual([1, 2])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test('collects root coverage with the transcript classifier build feature enabled', () => {
     expect(buildRootCoverageCommand('/tmp/coverage', ['src/example.test.ts'])).toEqual([
       'bun',

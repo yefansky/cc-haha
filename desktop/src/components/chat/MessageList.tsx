@@ -3726,7 +3726,7 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
         >
           {historyLoadingOlder ? (
             <div
-              className="px-4 py-2 text-center text-xs text-[var(--muted-foreground)]"
+              className="px-4 py-2 text-center text-xs text-[var(--color-text-secondary)]"
               data-testid="history-loading-older"
             >
               正在加载更早的消息…

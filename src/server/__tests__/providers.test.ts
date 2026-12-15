@@ -13,6 +13,7 @@ import {
   clearTraceCaptureStateForTests,
   setTraceAppendBeforeWriteHookForTests,
   traceCaptureService,
+  waitForTraceWritesForTests,
 } from '../services/traceCaptureService.js'
 import type { CreateProviderInput } from '../types/provider.js'
 
@@ -32,6 +33,7 @@ async function setup() {
 }
 
 async function teardown() {
+  await waitForTraceWritesForTests()
   clearTraceCaptureStateForTests()
   if (originalConfigDir !== undefined) {
     process.env.CLAUDE_CONFIG_DIR = originalConfigDir

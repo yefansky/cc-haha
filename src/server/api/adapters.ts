@@ -73,6 +73,24 @@ async function removeManagedWhatsAppDir(candidate: string): Promise<void> {
   await fs.rm(candidate, { recursive: true, force: true })
 }
 
+export async function clearManagedWhatsAppAuth(
+  authDir: string,
+  loadProtocol = loadWhatsAppProtocol,
+): Promise<void> {
+  if (!isManagedWhatsAppAuthDir(authDir)) return
+  let protocol: WhatsAppProtocol
+  try {
+    protocol = await loadProtocol()
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== 'OPTIONAL_ADAPTER_UNAVAILABLE') throw error
+    // No protocol is available to close a socket; keep deletion confined to
+    // a managed directory and retain the existing symlink protection.
+    await removeManagedWhatsAppDir(authDir)
+    return
+  }
+  await protocol.logoutWhatsAppAuth(authDir)
+}
+
 async function cleanupExpiredWhatsAppStaging(): Promise<void> {
   const now = Date.now()
   for (const [sessionKey, loginDirs] of whatsappLoginDirs) {
@@ -336,42 +354,6 @@ const DINGTALK_REGISTRATION_BASE_URL =
   process.env.DINGTALK_REGISTRATION_BASE_URL?.trim() || 'https://oapi.dingtalk.com'
 const DINGTALK_REGISTRATION_SOURCE =
   process.env.DINGTALK_REGISTRATION_SOURCE?.trim() || 'DING_DWS_CLAW'
-
-type WhatsAppProtocol = {
-  logoutWhatsAppAuth: (authDir: string) => Promise<void>
-  pollWhatsAppLoginWithQr: (sessionKey: string) => Promise<{
-    connected: boolean
-    accountJid?: string
-    authDir?: string
-    qr?: string
-  }>
-  startWhatsAppLoginWithQr: (options: { authDir: string; force?: boolean }) => Promise<{
-    sessionKey: string
-    qr?: string
-  }>
-}
-
-// WhatsApp has a large optional dependency tree. Keep it out of the default
-// desktop server so users who never enable WhatsApp can still start locally.
-function importOptionalAdapterModule(modulePath: string): Promise<unknown> {
-  return import(modulePath)
-}
-
-async function loadWhatsAppProtocol(): Promise<WhatsAppProtocol> {
-  try {
-    return await importOptionalAdapterModule('../../../adapters/whatsapp/protocol.js') as WhatsAppProtocol
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    if (detail.includes('@whiskeysockets/baileys')) {
-      throw new ApiError(
-        503,
-        'WhatsApp adapter is not installed in this desktop build. It is optional and does not affect normal local use.',
-        'OPTIONAL_ADAPTER_UNAVAILABLE',
-      )
-    }
-    throw error
-  }
-}
 
 async function postDingtalkRegistration<T extends Record<string, unknown>>(
   path: string,
@@ -650,10 +632,7 @@ async function handleWhatsAppAdaptersApi(req: Request, tail: string[]): Promise<
 
   if (req.method === 'POST' && tail[0] === 'unbind') {
     const config = loadConfig()
-    if (isManagedWhatsAppAuthDir(config.whatsapp.authDir)) {
-      const { logoutWhatsAppAuth } = await loadWhatsAppProtocol()
-      await logoutWhatsAppAuth(config.whatsapp.authDir)
-    }
+    await clearManagedWhatsAppAuth(config.whatsapp.authDir)
     await adapterService.updateConfig({
       whatsapp: {
         accountJid: undefined,

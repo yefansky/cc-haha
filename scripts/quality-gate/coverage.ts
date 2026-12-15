@@ -599,18 +599,28 @@ function gitOutput(rootDir: string, args: string[]) {
   return new TextDecoder().decode(proc.stdout)
 }
 
-function collectChangedLines(rootDir: string, baseRef?: string) {
+export function collectChangedLines(rootDir: string, baseRef?: string) {
   const explicitBase = baseRef?.trim()
-  if (explicitBase) {
-    const diff = gitOutput(rootDir, ['diff', '--unified=0', '--no-ext-diff', `${explicitBase}...HEAD`, '--'])
-    return diff ? parseChangedLinesFromDiff(diff) : new Map<string, Set<number>>()
+  const mergeBase = explicitBase ? gitOutput(rootDir, ['merge-base', explicitBase, 'HEAD'])?.trim() : undefined
+  if (explicitBase && !mergeBase) throw new Error(`Unable to resolve coverage base: ${explicitBase}`)
+  const diff = gitOutput(rootDir, ['diff', '--unified=0', '--no-ext-diff', mergeBase || 'HEAD', '--'])
+  if (diff === null) throw new Error('Unable to collect changed lines from Git')
+  const untracked = gitOutput(rootDir, ['ls-files', '--others', '--exclude-standard', '-z'])
+  if (untracked === null) throw new Error('Unable to collect untracked files from Git')
+  const untrackedProduction = untracked.split('\0').filter((file) => (
+    file && CHANGED_LINE_SCOPES.some((scope) => matchesScope(file, scope))
+  ))
+  if (diff?.trim() || untrackedProduction.length) {
+    const changed = diff ? parseChangedLinesFromDiff(diff) : new Map<string, Set<number>>()
+    for (const file of untrackedProduction) {
+      const content = readFileSync(join(rootDir, file), 'utf8')
+      const lines = content.split(/\r?\n/)
+      if (lines.at(-1) === '') lines.pop()
+      if (lines.length) changed.set(file, new Set(lines.map((_, index) => index + 1)))
+    }
+    return changed
   }
-
-  const dirty = gitOutput(rootDir, ['diff', '--name-only', '--'])
-  if (dirty?.trim()) {
-    const diff = gitOutput(rootDir, ['diff', '--unified=0', '--no-ext-diff', 'HEAD', '--'])
-    return diff ? parseChangedLinesFromDiff(diff) : new Map<string, Set<number>>()
-  }
+  if (explicitBase) return new Map<string, Set<number>>()
 
   const branch = gitOutput(rootDir, ['branch', '--show-current'])?.trim()
   const hasOriginMain = gitOutput(rootDir, ['rev-parse', '--verify', 'origin/main'])

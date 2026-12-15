@@ -602,6 +602,7 @@ describe('EmptySession', () => {
       type: 'user_message',
       content: 'draft question',
       attachments: [],
+      messageUuid: expect.any(String),
     })
     expect(mocks.wsConnect).toHaveBeenCalledWith('draft-session')
     expect(useSessionRuntimeStore.getState().selections['draft-session']).toBeUndefined()
@@ -638,6 +639,7 @@ describe('EmptySession', () => {
           type: 'set_runtime_config',
           providerId: 'provider-explicit',
           modelId: 'model-explicit',
+          requestId: expect.any(String),
         },
       ],
       ['draft-session', { type: 'prewarm_session' }],
@@ -693,6 +695,11 @@ describe('EmptySession', () => {
       providerId: 'provider-minimax',
       modelId: 'MiniMax-M3[1m]',
     })
+    const pending = useChatStore.getState().sessions['draft-session']!.pendingRuntimeConfig!
+    expect(mocks.wsSend.mock.calls.some(call => call[1]?.type === 'user_message')).toBe(false)
+    act(() => useChatStore.getState().handleServerMessage('draft-session', {
+      type: 'runtime_config_applied', requestId: pending.requestId, ...pending.selection,
+    }))
     expect(mocks.wsSend.mock.calls.slice(0, 3)).toEqual([
       [
         'draft-session',
@@ -700,6 +707,7 @@ describe('EmptySession', () => {
           type: 'set_runtime_config',
           providerId: 'provider-minimax',
           modelId: 'MiniMax-M3[1m]',
+          requestId: pending.requestId,
         },
       ],
       ['draft-session', { type: 'prewarm_session' }],
@@ -709,6 +717,7 @@ describe('EmptySession', () => {
           type: 'user_message',
           content: 'draft question',
           attachments: [],
+          messageUuid: expect.any(String),
         },
       ],
     ])
@@ -776,6 +785,7 @@ describe('EmptySession', () => {
     expect(mocks.wsSend).toHaveBeenCalledWith('draft-session', {
       type: 'user_message',
       content: 'check these files',
+      messageUuid: expect.any(String),
       attachments: [
         expect.objectContaining({
           type: 'file',
@@ -826,6 +836,7 @@ describe('EmptySession', () => {
     expect(mocks.wsSend).toHaveBeenCalledWith('draft-session', {
       type: 'user_message',
       content: 'use this context',
+      messageUuid: expect.any(String),
       attachments: [
         expect.objectContaining({
           type: 'file',
@@ -883,6 +894,7 @@ describe('EmptySession', () => {
     expect(mocks.wsSend).toHaveBeenCalledWith('draft-session', {
       type: 'user_message',
       content: 'use this context',
+      messageUuid: expect.any(String),
       attachments: [
         expect.objectContaining({
           type: 'file',

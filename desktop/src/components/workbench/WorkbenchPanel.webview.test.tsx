@@ -38,10 +38,14 @@ import { WorkbenchPanel } from './WorkbenchPanel'
 import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 import { useBrowserPanelStore } from '../../stores/browserPanelStore'
 import { useSettingsStore } from '../../stores/settingsStore'
+import { browserHost } from '../../lib/desktopHost/browserHost'
 
 const SESSION_ID = 'webview-session'
+let originalHost: typeof window.desktopHost
 
 beforeEach(() => {
+  originalHost = window.desktopHost
+  window.desktopHost = { ...browserHost, isDesktop: true, capabilities: { ...browserHost.capabilities, previewWebview: true } }
   useWorkspacePanelStore.setState(useWorkspacePanelStore.getInitialState(), true)
   useBrowserPanelStore.setState(useBrowserPanelStore.getInitialState(), true)
   useSettingsStore.setState({ locale: 'en' })
@@ -51,6 +55,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  window.desktopHost = originalHost
   Object.values(bridge).forEach((f) => f.mockReset())
   useWorkspacePanelStore.setState(useWorkspacePanelStore.getInitialState(), true)
   useBrowserPanelStore.setState(useBrowserPanelStore.getInitialState(), true)

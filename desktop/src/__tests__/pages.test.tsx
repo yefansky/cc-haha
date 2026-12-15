@@ -267,12 +267,12 @@ describe('Content-only pages render without errors', () => {
       },
     })
     const { container } = render(<ActiveSession />)
-    // With empty messages, the hero is shown
-    expect(container.innerHTML).toContain('New session')
+    // A cold session shows history loading until its initial fetch completes.
+    expect(screen.getByRole('status')).toHaveTextContent('Loading')
     // ChatInput renders the ProseMirror composer
     const composer = container.querySelector('[data-composer-editor]')
     expect(composer).toBeInTheDocument()
-    expect(composer).toHaveAttribute('data-placeholder', 'Ask anything...')
+    expect(composer).toHaveAttribute('data-placeholder', 'Ask Claude to edit, debug or explain...')
     expect(container.innerHTML).not.toContain('Preview')
     // Cleanup
     resetPageStores()
@@ -770,7 +770,7 @@ describe('Content-only pages render without errors', () => {
     fireEvent.click(indicator)
     // Desktop non-compact: details live in a body portal, not the chat column.
     const popover = await screen.findByTestId('context-usage-popover')
-    expect(popover).toHaveTextContent('120,000')
+    expect(popover).toHaveTextContent('120K')
     expect(vi.mocked(sessionsApi.getInspection)).toHaveBeenCalledWith(SESSION_ID, {
       includeContext: true,
       contextOnly: true,
@@ -1070,7 +1070,7 @@ describe('Content-only pages render without errors', () => {
     fireEvent.click(indicator)
     const popover = await screen.findByTestId('context-usage-popover')
     expect(popover).toHaveTextContent('deepseek-v4-pro')
-    expect(popover).toHaveTextContent('1,000,000')
+    expect(popover).toHaveTextContent('1000K')
     expect(popover).toHaveTextContent('Estimate')
     expect(popover).not.toHaveTextContent('Autocompact buffer')
 

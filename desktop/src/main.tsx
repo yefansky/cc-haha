@@ -8,6 +8,7 @@ import { runDesktopPersistenceMigrations } from './lib/persistenceMigrations'
 import { getDesktopHost } from './lib/desktopHost'
 import { initializeLocale } from './i18n/locale'
 import { initializeIconFont } from './lib/iconFont'
+import { ModalOverlayProvider } from './ModalOverlayProvider'
 
 declare global {
   interface Window {
@@ -60,7 +61,7 @@ export async function bootstrapDesktopApp(
     ReactDOM.createRoot(root).render(
       <React.StrictMode>
         <ErrorBoundary>
-          <App />
+          <ModalOverlayProvider><App /></ModalOverlayProvider>
         </ErrorBoundary>
       </React.StrictMode>,
     )

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { normalizeProjectFolderKey, useProjectFoldersStore } from '@/stores/projectFoldersStore'
+import { api } from '@/api/client'
 
 vi.mock('@/components/composite/DirectoryPicker', () => ({
   DirectoryPicker: ({ onChange }: { onChange: (path: string) => void }) => <button onClick={() => onChange('/fixtures/attached')}>Choose fixture folder</button>,
@@ -277,6 +278,7 @@ describe('Sidebar', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
     cleanup()
     useTabStore.setState({ tabs: [], activeTabId: null })
@@ -288,7 +290,8 @@ describe('Sidebar', () => {
     window.localStorage.removeItem(PROJECT_SORT_STORAGE_KEY)
   })
 
-  it('manages attached folders through the project row context menu using the actual project root', () => {
+  it('manages attached folders through the project row context menu using the actual project root', async () => {
+    vi.spyOn(api, 'post').mockRejectedValue(new Error('offline fixture'))
     const projectPath = '/fixtures/context-project'
     useSessionStore.setState({ sessions: [{
       ...makeSession('folders-session', 'Folders session', projectPath, '2026-09-09T00:00:00.000Z'),
@@ -302,9 +305,9 @@ describe('Sidebar', () => {
     expect(within(dialog).getByText(projectPath)).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Choose fixture folder' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'workspace.addAttachedFolder' }))
-    expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([{ path: '/fixtures/attached', label: 'attached' }])
+    await waitFor(() => expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([{ path: '/fixtures/attached', label: 'attached' }]))
     fireEvent.click(within(dialog).getByRole('button', { name: 'workspace.removeAttachedFolder' }))
-    expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([])
+    await waitFor(() => expect(useProjectFoldersStore.getState().projects[normalizeProjectFolderKey(projectPath)]?.mountedRoots).toEqual([]))
   })
 
   it('shows the gateway home link only on a device page', () => {

@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveAssistantOutputFileHref } from '../../lib/assistantOutputTargets'
 
 const WORK_DIR = 'G:/workspace'
@@ -9,6 +9,10 @@ const ENCODED_ROOT_HREF = '/reports/session/%E8%88%AA%E8%A1%8C%E7%BA%AA%E8%A6%81
 
 const testDoubles = vi.hoisted(() => ({
   openPreviewLink: vi.fn(() => true),
+  resolveFileReference: vi.fn(async (_session: string, request: { reference: string; candidates?: string[] }) => ({
+    state: 'resolved', complete: true, path: request.candidates?.[0] ?? request.reference,
+    scope: { workDir: 'G:/workspace', permissionGeneration: 1 },
+  })),
   buildMenu: vi.fn().mockResolvedValue([]),
   workspaceState: {
     statusBySession: {
@@ -18,6 +22,7 @@ const testDoubles = vi.hoisted(() => ({
 }))
 
 vi.mock('../../lib/openWithMenuItems', () => ({ buildOpenWithMenuItemsForHref: testDoubles.buildMenu }))
+vi.mock('../../api/sessions', () => ({ sessionsApi: { resolveFileReference: testDoubles.resolveFileReference } }))
 
 vi.mock('../../lib/openPreviewLink', () => ({
   openPreviewLink: testDoubles.openPreviewLink,
@@ -43,6 +48,9 @@ vi.mock('./TurnCompletionStamp', () => ({ TurnCompletionStamp: () => null }))
 vi.mock('@/components/composite/OpenWithMenu', () => ({ OpenWithMenu: () => null }))
 
 import { AssistantMessage } from './AssistantMessage'
+import { invalidateAssistantFileNavigation } from '../../lib/useAssistantFileActions'
+
+beforeEach(() => invalidateAssistantFileNavigation())
 
 function resolve(
   href: string,
@@ -107,7 +115,7 @@ describe('root-relative assistant file links use verified evidence conservativel
 })
 
 describe('AssistantMessage root-relative link click boundary', () => {
-  it('passes the evidence-resolved path to the shared preview opener', () => {
+  it('keeps an explicit root path as the authorized target even when evidence suggests another file', async () => {
     render(
       <AssistantMessage
         sessionId="session-orbit"
@@ -116,21 +124,34 @@ describe('AssistantMessage root-relative link click boundary', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('link', { name: '打开航行纪要' }))
+    const link = screen.getByRole('link', { name: '打开航行纪要' })
+    expect(link).not.toHaveAttribute('title', expect.stringContaining('星河项目'))
+    fireEvent.click(link)
 
-    expect(testDoubles.openPreviewLink)
-      .toHaveBeenCalledWith('星河项目/reports/session/航行纪要.md', 'session-orbit')
+    await waitFor(() => expect(testDoubles.openPreviewLink)
+      .toHaveBeenCalledWith('/reports/session/航行纪要.md', 'session-orbit'))
+  })
+
+  it('refuses a different target returned for an explicit root path', async () => {
+    testDoubles.resolveFileReference.mockResolvedValueOnce({
+      state: 'resolved', complete: true, path: VERIFIED_FILE,
+      scope: { workDir: WORK_DIR, permissionGeneration: 1 },
+    })
+    render(<AssistantMessage sessionId="session-orbit" content={`[打开航行纪要](${ENCODED_ROOT_HREF})`} turnReferencedFiles={[VERIFIED_FILE]} />)
+    fireEvent.click(screen.getByRole('link', { name: '打开航行纪要' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+    expect(testDoubles.openPreviewLink).not.toHaveBeenCalled()
   })
 })
 
 
 describe('AssistantMessage file path hover', () => {
-  it.each(['send.py', '`send.py`', '[send.py](send.py)'])('shares the nested source target for %s', (reference) => {
+  it.each(['send.py', '`send.py`', '[send.py](send.py)'])('shares the nested source target for %s', async (reference) => {
     render(<AssistantMessage sessionId="session-orbit" content={`| 文件 |\n| --- |\n| ${reference} |`} turnReferencedFiles={['G:/workspace/项目/scripts/send.py']} />)
     const link = screen.getByRole('link', { name: 'send.py' })
     expect(link).toHaveAttribute('title', 'G:/workspace/项目/scripts/send.py')
     fireEvent.click(link)
-    expect(testDoubles.openPreviewLink).toHaveBeenCalledWith('G:/workspace/项目/scripts/send.py', 'session-orbit')
+    await waitFor(() => expect(testDoubles.openPreviewLink).toHaveBeenCalledWith('G:/workspace/项目/scripts/send.py', 'session-orbit'))
   })
 
   it('refreshes titles when evidence changes without changing Markdown', () => {

@@ -16,6 +16,7 @@ import { useAssistantFileActions } from '../../lib/useAssistantFileActions'
 import type { MessageFileEvidence } from '../../lib/assistantFileEvidence'
 import { parseFilePathRef } from '../../lib/filePathBoundary'
 import { resolveAssistantFileLink } from '../../lib/assistantFileLink'
+import { isAbsoluteLocalPath } from '../../lib/handlePreviewLink'
 import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 import { useTranslation, type TranslationKey } from '../../i18n'
 
@@ -45,6 +46,9 @@ export const AssistantMessage = memo(function AssistantMessage({ content, isStre
   const actions = useAssistantFileActions({ sessionId: sessionId ?? '', workDir: workDir ?? '', rootsRevision, evidence: fileEvidence, changedFiles: turnChangedFiles, referencedFiles: turnReferencedFiles }, (key, vars) => t(key as TranslationKey, vars))
   const resolveFileLink = useCallback((href: string) => {
     const ref = parseFilePathRef(href)
+    // The navigator authorizes explicit paths as written; hover text must not
+    // promise a different file based on advisory evidence.
+    if (ref && isAbsoluteLocalPath(ref.path)) return resolveAssistantFileLink(href, { workDir })
     const candidates = ref && fileEvidence ? fileEvidence.index.lookup(ref.path, fileEvidence.cutoff, /^[a-z]:/i.test(workDir ?? '')).candidates : turnReferencedFiles
     return resolveAssistantFileLink(href, { workDir, changedFiles: turnChangedFiles, referencedFiles: candidates })
   }, [workDir, turnChangedFiles, turnReferencedFiles, fileEvidence])

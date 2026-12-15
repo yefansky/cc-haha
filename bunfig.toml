@@ -1,1 +1,5 @@
 preload = ["./preload.ts"]
+
+[test]
+# Coverage gates score production code, never test source files.
+coverageSkipTestFiles = true

@@ -14,7 +14,7 @@ export function applyDesktopHeadlessConfig(
   const userData = path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Claude Code Haha')
   const selected = getAppMode({
     getPath: name => name === 'home' ? home : name === 'userData' ? userData : path.resolve(appRoot, '../../../../Claude Code Haha.exe'),
-  }, env)
+  }, env, false)
   env.CLAUDE_CONFIG_DIR = selected.activeConfigDir
   return next
 }

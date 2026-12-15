@@ -772,6 +772,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: '启动项目大脑，yefan1 分析这个项目',
       attachments: [],
     })
@@ -806,6 +807,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: '不加前缀',
       attachments: [],
     })
@@ -926,6 +928,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'please adjust the current direction',
       attachments: [],
     })
@@ -1044,6 +1047,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'continue after completion',
       attachments: [],
     })
@@ -1234,6 +1238,7 @@ describe('ChatInput file mentions', () => {
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, { type: 'stop_generation' })
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'continue while the agent runs',
       attachments: [],
     })
@@ -1421,6 +1426,7 @@ describe('ChatInput file mentions', () => {
     expect(mocks.delete).toHaveBeenCalledWith(sessionId)
     expect(mocks.wsSend).toHaveBeenCalledWith('created-direct', {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'run on feature branch',
       attachments: [],
     })
@@ -1482,6 +1488,7 @@ describe('ChatInput file mentions', () => {
     })
     expect(mocks.wsSend).toHaveBeenCalledWith('created-permission', {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'run with preserved permissions',
       attachments: [],
     })
@@ -1550,6 +1557,7 @@ describe('ChatInput file mentions', () => {
     expect(mocks.delete).toHaveBeenCalledWith(sessionId)
     expect(mocks.wsSend).toHaveBeenCalledWith('created-worktree', {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'run in a worktree',
       attachments: [],
     })
@@ -1738,6 +1746,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: '@"/repo/backend/src/conditions.py" 记一下这个文件讲了什么东西。',
       attachments: [],
     })
@@ -1784,6 +1793,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: '请看 @"src/App.tsx" 实现',
       attachments: [{
         type: 'file',
@@ -1832,6 +1842,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: '@"/repo/backend" 讲一下这个目录。',
       attachments: [],
     })
@@ -1871,6 +1882,7 @@ describe('ChatInput file mentions', () => {
     // becomes the @"absolute path" form.
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: '@main.ts 对比 @"/repo/src/main.ts"',
       attachments: [],
     })
@@ -1907,6 +1919,7 @@ describe('ChatInput file mentions', () => {
     fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: '看下 这个目录',
       attachments: [],
     })
@@ -1933,6 +1946,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'analyze these',
       attachments: [
         expect.objectContaining({
@@ -2002,6 +2016,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'analyze dropped file',
       attachments: [
         expect.objectContaining({
@@ -2046,6 +2061,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'review this document',
       attachments: [
         expect.objectContaining({
@@ -2095,6 +2111,7 @@ describe('ChatInput file mentions', () => {
 
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'send now',
       attachments: [],
     })
@@ -2337,6 +2354,7 @@ describe('ChatInput file mentions', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'first\nsecond',
       attachments: [],
     })
@@ -2370,6 +2388,7 @@ describe('ChatInput file mentions', () => {
     fireEvent.keyDown(input, { key: 'Enter', ...modifier })
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: 'first\n\nsecond',
       attachments: [],
     })
@@ -2569,6 +2588,7 @@ describe('ChatInput file mentions', () => {
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
       type: 'user_message',
+      messageUuid: expect.any(String),
       content: prompt,
       attachments: [],
     })

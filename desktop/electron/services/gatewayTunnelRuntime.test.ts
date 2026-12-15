@@ -119,7 +119,7 @@ describe('GatewayTunnelRuntime real child boundary', () => {
   })
 
   it('clears local credentials first and makes only one remote revoke attempt', async () => {
-    const fetchMock = vi.fn(async () => { throw new Error('offline') })
+    const fetchMock = vi.fn(async (_url: string | URL | Request) => { throw new Error('offline') })
     vi.stubGlobal('fetch', fetchMock)
     const runtime = make(online)
 
