@@ -41,7 +41,7 @@ import { isInProcessTeammate } from '../../utils/teammateContext.js';
 import { teleportToRemote } from '../../utils/teleport.js';
 import { getAssistantMessageContentLength } from '../../utils/tokens.js';
 import { createAgentId } from '../../utils/uuid.js';
-import { createAgentWorktree, hasWorktreeChanges, removeAgentWorktree } from '../../utils/worktree.js';
+import { createAgentWorktreeIfSupported, hasWorktreeChanges, removeAgentWorktree } from '../../utils/worktree.js';
 import { BASH_TOOL_NAME } from '../BashTool/toolName.js';
 import { BackgroundHint } from '../BashTool/UI.js';
 import { FILE_READ_TOOL_NAME } from '../FileReadTool/prompt.js';
@@ -146,7 +146,8 @@ type AgentToolInput = z.infer<ReturnType<typeof baseInputSchema>> & {
 export const outputSchema = lazySchema(() => {
   const syncOutputSchema = agentToolResultSchema().extend({
     status: z.literal('completed'),
-    prompt: z.string()
+    prompt: z.string(),
+    worktreeIsolationSkipped: z.string().optional()
   });
   const asyncOutputSchema = z.object({
     status: z.literal('async_launched'),
@@ -154,7 +155,8 @@ export const outputSchema = lazySchema(() => {
     description: z.string().describe('The description of the task'),
     prompt: z.string().describe('The prompt for the agent'),
     outputFile: z.string().describe('Path to the output file for checking agent progress'),
-    canReadOutputFile: z.boolean().optional().describe('Whether the calling agent has Read/Bash tools to check progress')
+    canReadOutputFile: z.boolean().optional().describe('Whether the calling agent has Read/Bash tools to check progress'),
+    worktreeIsolationSkipped: z.string().optional()
   });
   return z.union([syncOutputSchema, asyncOutputSchema]);
 });
@@ -600,9 +602,12 @@ export const AgentTool = buildTool({
       gitRoot?: string;
       hookBased?: boolean;
     } | null = null;
+    let worktreeIsolationSkipped: string | undefined;
     if (effectiveIsolation === 'worktree') {
       const slug = `agent-${earlyAgentId.slice(0, 8)}`;
-      worktreeInfo = await createAgentWorktree(slug);
+      const attempt = await createAgentWorktreeIfSupported(slug);
+      worktreeInfo = attempt.worktree ?? null;
+      worktreeIsolationSkipped = attempt.unavailableReason;
     }
 
     // Fork + worktree: inject a notice telling the child to translate paths
@@ -783,7 +788,8 @@ export const AgentTool = buildTool({
           description: description,
           prompt: prompt,
           outputFile: getTaskOutputPath(agentBackgroundTask.agentId),
-          canReadOutputFile
+          canReadOutputFile,
+          ...(worktreeIsolationSkipped ? { worktreeIsolationSkipped } : {})
         }
       };
     } else {
@@ -1067,7 +1073,8 @@ export const AgentTool = buildTool({
                     description: description,
                     prompt: prompt,
                     outputFile: getTaskOutputPath(backgroundedTaskId),
-                    canReadOutputFile
+                    canReadOutputFile,
+                    ...(worktreeIsolationSkipped ? { worktreeIsolationSkipped } : {})
                   }
                 };
               }
@@ -1276,7 +1283,8 @@ export const AgentTool = buildTool({
             status: 'completed' as const,
             prompt,
             ...agentResult,
-            ...worktreeResult
+            ...worktreeResult,
+            ...(worktreeIsolationSkipped ? { worktreeIsolationSkipped } : {})
           }
         };
       }));
@@ -1349,7 +1357,9 @@ The agent is now running and will receive instructions via mailbox.`
       const prefix = `Async agent launched successfully.\nagentId: ${data.agentId} (internal ID - do not mention to user. Use SendMessage with to: '${data.agentId}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.`;
       const stopGuidance = `Do not stop this agent just because you have enough partial output. Stop it only if the user asks to cancel it, or if it is clearly runaway, harmful, duplicative, or no longer useful.`;
       const instructions = data.canReadOutputFile ? `Do not duplicate this agent's work — avoid working with the same files or topics it is using. Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.\n${stopGuidance}\noutput_file: ${data.outputFile}\nIf asked, you can check progress before completion by using ${FILE_READ_TOOL_NAME} or ${BASH_TOOL_NAME} tail on the output file.` : `Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.\n${stopGuidance}`;
-      const text = `${prefix}\n${instructions}`;
+      const skipped = (data as Record<string, unknown>).worktreeIsolationSkipped;
+      const isolationNote = skipped ? `\nworktree isolation was skipped (${skipped}); the agent runs in the shared workspace directory.` : '';
+      const text = `${prefix}${isolationNote}\n${instructions}`;
       return {
         tool_use_id: toolUseID,
         type: 'tool_result',
@@ -1361,7 +1371,7 @@ The agent is now running and will receive instructions via mailbox.`
     }
     if (data.status === 'completed') {
       const worktreeData = data as Record<string, unknown>;
-      const worktreeInfoText = worktreeData.worktreePath ? `\nworktreePath: ${worktreeData.worktreePath}\nworktreeBranch: ${worktreeData.worktreeBranch}` : '';
+      const worktreeInfoText = worktreeData.worktreePath ? `\nworktreePath: ${worktreeData.worktreePath}\nworktreeBranch: ${worktreeData.worktreeBranch}` : worktreeData.worktreeIsolationSkipped ? `\nworktree isolation was skipped (${worktreeData.worktreeIsolationSkipped}); the agent ran in the shared workspace directory.` : '';
       // If the subagent completes with no content, the tool_result is just the
       // agentId/usage trailer below — a metadata-only block at the prompt tail.
       // Some models read that as "nothing to act on" and end their turn

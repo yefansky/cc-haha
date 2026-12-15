@@ -68,6 +68,16 @@ export async function getPrompt(
   isCoordinator?: boolean,
   allowedAgentTypes?: string[],
 ): Promise<string> {
+  const [{ getCwd }, { findCanonicalGitRoot }, { hasWorktreeCreateHook }] =
+    await Promise.all([
+      import('../../utils/cwd.js'),
+      import('../../utils/git.js'),
+      import('../../utils/hooks.js'),
+    ])
+  const worktreeAvailable = hasWorktreeCreateHook() || !!findCanonicalGitRoot(getCwd())
+  const isolationGuidance = worktreeAvailable
+    ? 'Worktree isolation is available through Git or a configured WorktreeCreate hook; creation can still fail.'
+    : 'Worktree isolation is unavailable in the current directory: no Git repository or WorktreeCreate hook was found. Omit isolation and retain the requested model, provider, CLI, and effort. An agent requesting a worktree will run in the shared directory and report this; if isolation is required, do not launch it there.'
   // Filter agents by allowed types when Agent(x,y) restricts which agents can be spawned
   const effectiveAgents = allowedAgentTypes
     ? agentDefinitions.filter(a => allowedAgentTypes.includes(a.agentType))
@@ -202,6 +212,8 @@ ${effectiveAgents.map(agent => formatAgentLine(agent)).join('\n')}`
   const shared = `Launch a new agent to handle complex, multi-step tasks autonomously.
 
 The ${AGENT_TOOL_NAME} tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.
+
+${isolationGuidance}
 
 ${agentListSection}
 
