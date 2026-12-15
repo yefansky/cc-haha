@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { delegatedReadRules, buildExternalSubagentArgs, buildExternalSubagentEnv, classifySubagentFailure, executeRoutedSubagentProcess, resolveExternalSubagentCommand, runRoutedSubagent } from './subagentRouting.js'
@@ -20,6 +20,14 @@ beforeAll(async () => {
     await fs.appendFile(process.env.CLAUDE_CONFIG_DIR + '/calls', JSON.stringify({ base: process.env.ANTHROPIC_BASE_URL, args }) + '\\n')
     const failure = process.env.ANTHROPIC_BASE_URL === 'http://broken.invalid'
     if (process.env.FAKE_ACTIVITY === '1') console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'one',name:'Read'}]}}))
+    if (process.env.ANTHROPIC_BASE_URL === 'http://expired.invalid') {
+      console.log(JSON.stringify({type:'result',is_error:true,errors:['API Error: 401 Unauthorized']}))
+      process.exit(1)
+    }
+    if (process.env.ANTHROPIC_BASE_URL === 'http://missing.invalid') {
+      console.log(JSON.stringify({type:'result',is_error:true,errors:['model_not_found']}))
+      process.exit(1)
+    }
     if (process.env.FAKE_API_ERROR === '1') console.log(JSON.stringify({type:'assistant',error:'server_error',message:{content:[{type:'text',text:'API Error: Connection error.'}]}}))
     if (process.env.FAKE_EFFORT_PROBE === '1') {
       const { configureEffortParams } = await import(${JSON.stringify(resolve('src/services/api/claude.ts').replaceAll('\\', '/'))})
@@ -83,7 +91,7 @@ test('fallback after initial connection error uses same model and records actual
   } finally { process.env.ANTHROPIC_BASE_URL = 'http://parent.invalid' }
 })
 
-test('explicit provider is locked and never falls back', async () => {
+test('explicit provider is attempted only once when no alternative exists', async () => {
   const path = join(directory, 'cc-haha/providers.json')
   const before = await readFile(path, 'utf8')
   const config = JSON.parse(before)
@@ -303,7 +311,7 @@ test('Windows app installations are discoverable without PATH and npm wrappers n
   expect(resolveExternalSubagentCommand('kscc', { ...env, PATH: join(app, 'npm') })).toEqual([kscc])
 })
 
-test('cc-haha resolves the DeepSeek alias before launching a locked Flash child', async () => {
+test('cc-haha resolves the DeepSeek alias before launching a Flash child', async () => {
   const path = join(directory, 'cc-haha/providers.json')
   const before = await readFile(path, 'utf8')
   const config = JSON.parse(before)
@@ -364,6 +372,15 @@ test('subagents resolve future presets, custom names and built-in identities thr
   const path = join(directory, 'cc-haha/providers.json')
   const before = await readFile(path, 'utf8')
   const config = JSON.parse(before)
+  const { hahaOAuthService } = await import('../../server/services/hahaOAuthService.js')
+  const { hahaOpenAIOAuthService } = await import('../../server/services/hahaOpenAIOAuthService.js')
+  const { hahaGrokOAuthService } = await import('../../server/services/hahaGrokOAuthService.js')
+  const login = { accessToken: 'fake', refreshToken: 'fake', expiresAt: null }
+  const mocks = [
+    spyOn(hahaOAuthService, 'loadTokens').mockResolvedValue(login as never),
+    spyOn(hahaOpenAIOAuthService, 'loadTokens').mockResolvedValue(login as never),
+    spyOn(hahaGrokOAuthService, 'loadTokens').mockResolvedValue(login as never),
+  ]
   const saved = { ...config.providers[0], id: 'future-id', presetId: 'future-cloud', name: '新的云' }
   config.providers.push(saved, { ...saved, id: 'personal', presetId: 'custom', name: 'My Gateway' })
   try {
@@ -381,6 +398,8 @@ test('subagents resolve future presets, custom names and built-in identities thr
         expect(payload.oauth).toBe(expected.split('-')[0] === 'claude' ? 'native' : expected.split('-')[0])
       }
     }
+    mocks[1]!.mockResolvedValue(null)
+    expect(await runRoutedSubagent({ ...options(), provider: 'openai-official' })).toContain('openai-official:AUTH_REQUIRED')
     config.providers.push({ ...saved, id: 'other', name: 'MY GATEWAY' })
     await writeFile(path, JSON.stringify(config))
     for (const provider of ['future-cloud', 'my gateway', 'custom']) {
@@ -388,6 +407,55 @@ test('subagents resolve future presets, custom names and built-in identities thr
     }
     expect(await runRoutedSubagent({ ...options(), provider: 'personal' })).toContain('"routeIdentity":"personal"')
   } finally {
+    for (const mock of mocks) mock.mockRestore()
+    await writeFile(path, before)
+  }
+})
+
+test('same-model failover skips logged-out and mismatched accounts and prefers the active alternative', async () => {
+  const path = join(directory, 'cc-haha/providers.json')
+  const before = await readFile(path, 'utf8')
+  const config = JSON.parse(before)
+  const first = config.providers[0]
+  const calls = async () => (await readFile(join(directory, 'calls'), 'utf8')).trim().split('\n').map(line => JSON.parse(line).base)
+  config.activeId = 'active'
+  config.providers = [
+    { ...first, id: 'offline', baseUrl: 'http://broken.invalid' },
+    { ...first, id: 'logout', apiKey: '', baseUrl: 'http://logout.invalid' },
+    { ...first, id: 'other', modelCatalog: [{ id: 'different', capabilities: [] }], baseUrl: 'http://other.invalid' },
+    { ...first, id: 'expired', baseUrl: 'http://expired.invalid' },
+    { ...first, id: 'missing', baseUrl: 'http://missing.invalid' },
+    first,
+    { ...first, id: 'active', baseUrl: 'http://active.invalid' },
+  ]
+  try {
+    await writeFile(path, JSON.stringify(config))
+    for (const provider of ['logout', 'other', 'expired', 'offline', 'missing', 'tokenhub']) {
+      const start = (await calls()).length
+      const result = await runRoutedSubagent({ ...options(), provider })
+      expect(result).toContain('"provider":"active"')
+      expect(result).toContain('"model":"target"')
+      const tried = (await calls()).slice(start)
+      expect(tried).toEqual(['logout', 'other', 'tokenhub'].includes(provider) ? ['http://active.invalid'] :
+        [provider === 'offline' ? 'http://broken.invalid' : 'http://' + provider + '.invalid', 'http://active.invalid'])
+    }
+    process.env.FAKE_ACTIVITY = '1'
+    await expect(runRoutedSubagent({ ...options(), provider: 'expired' })).rejects.toThrow('未自动重跑')
+    delete process.env.FAKE_ACTIVITY
+    process.env.CC_HAHA_SUBAGENT_PROVIDER_ID = 'logout'
+    try {
+      const start = (await calls()).length
+      expect(await runRoutedSubagent(options())).toContain('"provider":"active"')
+      expect((await calls()).slice(start)).toEqual(['http://active.invalid'])
+    } finally { delete process.env.CC_HAHA_SUBAGENT_PROVIDER_ID }
+    config.activeId = 'offline'
+    await writeFile(path, JSON.stringify(config))
+    const start = (await calls()).length
+    expect(await runRoutedSubagent({ ...options(), provider: 'offline' })).toContain('"provider":"alternative"')
+    expect((await calls()).slice(start)).toEqual(['http://broken.invalid', 'http://expired.invalid', 'http://missing.invalid', 'http://fallback.invalid'])
+    expect(await readFile(path, 'utf8')).toBe(JSON.stringify(config))
+  } finally {
+    delete process.env.FAKE_ACTIVITY
     await writeFile(path, before)
   }
 })

@@ -113,3 +113,13 @@ test('read-only network snapshot preserves legacy index bytes while ordinary GUI
   expect((await loadNetworkSettings()).proxy.mode).toBe('direct')
   expect(await readFile(index, 'utf8')).not.toBe(legacy)
 })
+
+test('availability checks the upstream credential even when a proxy supplies a placeholder', async () => {
+  const { ProviderService } = await import('./providerService.js')
+  const service = new ProviderService()
+  const account = provider('gateway', 'https://example.invalid', 'openai_chat')
+  expect(await service.hasProviderCredentials(account)).toBe(true)
+  expect(await service.hasProviderCredentials({ ...account, apiKey: '' })).toBe(false)
+  expect(await service.hasProviderCredentials({ ...account, apiKey: '  ' })).toBe(false)
+  expect(await service.hasProviderCredentials({ ...account, apiKey: '', authStrategy: 'dual_dummy' })).toBe(true)
+})

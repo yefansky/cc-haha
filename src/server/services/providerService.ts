@@ -62,6 +62,7 @@ import type {
 } from '../types/provider.js'
 import {
   BUILT_IN_PROVIDER_IDS,
+  CLAUDE_OFFICIAL_PROVIDER_ID,
   SavedProviderSchema,
 } from '../types/provider.js'
 import { providerIntegrations } from '../providerIntegrations/index.js'
@@ -313,6 +314,20 @@ export class ProviderService {
   }
 
   // --- CRUD ---
+
+  /** Check this identity without activating it or sending a paid model probe. */
+  async hasProviderCredentials(provider: SavedProvider): Promise<boolean> {
+    const oauth = provider.id === CLAUDE_OFFICIAL_PROVIDER_ID ? hahaOAuthService
+      : provider.runtimeKind === 'openai_oauth' ? hahaOpenAIOAuthService
+      : provider.runtimeKind === 'grok_oauth' ? hahaGrokOAuthService : undefined
+    if (oauth) {
+      const tokens = await oauth.loadTokens().catch(() => null)
+      return Boolean(tokens?.accessToken && (tokens.expiresAt == null || tokens.expiresAt > Date.now() || tokens.refreshToken))
+    }
+    // The proxy's placeholder key is not evidence of an upstream login.
+    const auth = buildProviderAuthEnv(provider, getPresetDefaultEnv(provider.presetId), false)
+    return Object.values(auth).some(value => Boolean(value.trim()))
+  }
 
   async listProviders(options?: { readOnly?: boolean }): Promise<{ providers: SavedProvider[]; activeId: string | null; providerOrder: string[] }> {
     const index = options?.readOnly ? await this.readIndexSnapshot() : await this.readIndex()

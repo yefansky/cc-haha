@@ -9,7 +9,7 @@ import { redactHeadlessText } from '../../utils/headlessRedaction.js'
 import { selectHeadlessProvider } from '../../server/services/headlessProviderAuth.js'
 import { createHeadlessProviderRuntime } from '../../server/services/headlessProviderRuntime.js'
 import { ProviderService } from '../../server/services/providerService.js'
-import type { SavedProvider } from '../../server/types/provider.js'
+import { BUILT_IN_PROVIDER_IDS, type SavedProvider } from '../../server/types/provider.js'
 import { getProviderModelCapability } from '../../utils/model/providerModelCapabilities.js'
 import { getManagedEnvKeys } from '../../server/services/providerRuntimeEnv.js'
 
@@ -58,13 +58,15 @@ function routeHeader(cli: string, options: RoutedSubagentOptions, provider: stri
   return `[route ${JSON.stringify({ method: 'cli', cli, model: options.model, effort: options.effort ?? 'inherit', provider })}]`
 }
 
+const retryableRouteFailures = new Set(['AUTH_REQUIRED', 'MODEL_UNAVAILABLE', 'ROUTE_UNAVAILABLE'])
+
 export function classifySubagentFailure(message: string): string {
   if (/workspace trust required|do you trust the contents|workspace.{0,30}not trusted/i.test(message)) return 'WORKSPACE_UNTRUSTED'
   if (/sandbox.{0,80}(?:not available|not supported)|sandbox requires macos or linux/i.test(message)) return 'CLI_SANDBOX_UNAVAILABLE'
-  if (/unauthenticated|authentication (?:failed|required)|unauthorized|not logged in|login required|please (?:log|sign) in|invalid api key|missing api key|\b401\b/i.test(message)) return 'AUTH_REQUIRED'
-  if (/model.{0,80}(?:not found|not supported|unavailable|not available|invalid)|(?:unknown|unsupported|invalid) model/i.test(message)) return 'MODEL_UNAVAILABLE'
+  if (/authentication_error|invalid_api_key|unauthenticated|authentication (?:failed|required)|unauthorized|not logged in|login required|please (?:log|sign) in|invalid api key|missing api key|token expired|expired token|\b401\b/i.test(message)) return 'AUTH_REQUIRED'
+  if (/model_not_found|model_access_denied|model.{0,80}(?:does not exist|not found|not supported|unavailable|not available|invalid)|(?:unknown|unsupported|invalid) model/i.test(message)) return 'MODEL_UNAVAILABLE'
   if (/unknown (?:option|argument)|unrecognized (?:option|argument)|unexpected argument|invalid (?:option|argument)|required (?:option|argument).{0,40}missing/i.test(message)) return 'CLI_ARGUMENT_ERROR'
-  if (/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|connection (?:error|failed)|fetch failed/i.test(message)) return 'ROUTE_UNAVAILABLE'
+  if (/\b(?:502|503|504)\b|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|connection (?:error|failed)|fetch failed/i.test(message)) return 'ROUTE_UNAVAILABLE'
   return 'SUBAGENT_FAILED'
 }
 
@@ -118,9 +120,13 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
     try {
       const event = JSON.parse(line)
       if (event.error || event.is_error || event.errors) failureDetails = `${failureDetails}${JSON.stringify(event.error ?? event.errors ?? event.result ?? '')}`.slice(-16_000)
-      if (event.type === 'assistant' && !event.error && !event.isApiErrorMessage && !event.message?.isApiErrorMessage && Array.isArray(event.message?.content)) {
+      if (event.type === 'assistant' && (event.error || event.isApiErrorMessage || event.message?.isApiErrorMessage)) {
+        failureDetails = (failureDetails + JSON.stringify(event.message?.content ?? '')).slice(-16_000)
+      }
+      if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+        const apiError = event.error || event.isApiErrorMessage || event.message?.isApiErrorMessage
         activitySeen ||= event.message.content.some((block: { type?: string; text?: string }) =>
-          block.type === 'tool_use' || block.type === 'text' && !!block.text)
+          block.type === 'tool_use' || !apiError && block.type === 'text' && !!block.text)
       }
       if (event.type === 'result') {
         resultSeen = true
@@ -144,7 +150,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
     if (stopCode) throw routeError(stopCode, '子代理进程已终止')
     if (code || failed || !resultSeen) {
       const category = classifySubagentFailure(failureDetails)
-      const errorCode = activitySeen && ['MODEL_UNAVAILABLE', 'ROUTE_UNAVAILABLE'].includes(category) ? 'SUBAGENT_FAILED' : category
+      const errorCode = activitySeen && retryableRouteFailures.has(category) ? 'SUBAGENT_FAILED' : category
       throw routeError(errorCode, `子代理未成功完成（${category}）；未回显可能包含凭据的原始诊断`)
     }
     return redactHeadlessText(text, options.secrets)
@@ -202,7 +208,8 @@ export function buildExternalSubagentArgs(cli: string, model: string, effort?: E
 }
 
 function supports(provider: SavedProvider, model: string): boolean {
-  return !!provider.modelCatalog?.some(entry => entry.id === model) || Object.values(provider.models).includes(model)
+  if (provider.modelCatalog?.length) return provider.modelCatalog.some(entry => entry.id === model)
+  return Object.values(provider.models).includes(model) || Object.hasOwn(provider.modelContextWindows ?? {}, model)
 }
 
 export function buildExternalSubagentEnv(cli: string, inherited: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -236,17 +243,40 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
     return `${routeHeader(cli, options, `${cli}-config`)}\n[tools=read-only; native_thinking_mode=not-mapped; external_depth=effort-only]\n${result}`
   }
 
-  const locked = options.provider ? await selectHeadlessProvider(options.provider, 'subagent') : undefined
+  const service = new ProviderService()
+  let preferred: SavedProvider | undefined
+  let missingLogin = false
+  if (options.provider) {
+    try {
+      preferred = await selectHeadlessProvider(options.provider, 'subagent')
+    } catch (error) {
+      // A signed-out integration may no longer have a saved account. Unknown
+      // or ambiguous references still require correction by the caller.
+      if ((error as { code?: string }).code !== 'LOGIN_REQUIRED') throw error
+      missingLogin = true
+    }
+  }
   // Trace identity is optional. The inherited process environment is the true
   // parent route even when desktop's mutable active provider has since changed.
   const parentId = process.env.CC_HAHA_SUBAGENT_PROVIDER_ID ?? process.env.CC_HAHA_TRACE_PROVIDER_ID
-  const candidates: Array<SavedProvider | undefined> = [locked]
+  // Validate a known inherited account against the current index, but retain
+  // the parent's process-scoped environment when it is still usable.
+  const inherited = !options.provider && parentId
+    ? await selectHeadlessProvider(parentId, 'subagent').catch(() => undefined)
+    : undefined
+  const candidates: Array<SavedProvider | undefined> = [preferred]
   const attempts: string[] = []
   for (const provider of candidates) {
     options.signal.throwIfAborted()
     let runtime: Awaited<ReturnType<typeof createHeadlessProviderRuntime>> | undefined
-    const id = provider?.id ?? parentId ?? 'inherited'
+    const id = provider?.id ?? (missingLogin ? options.provider! : parentId ?? 'inherited')
     try {
+      if (!provider && missingLogin) throw routeError('AUTH_REQUIRED', '服务商未登录')
+      const account = provider ?? inherited
+      if (account?.modelCatalog?.length && !supports(account, options.model)) {
+        throw routeError('MODEL_UNAVAILABLE', '模型不在服务商目录中')
+      }
+      if (account && !await service.hasProviderCredentials(account)) throw routeError('AUTH_REQUIRED', '服务商未登录')
       if (provider) runtime = await createHeadlessProviderRuntime(provider, options.model, options.cwd, process.env, 'subagent')
       const env = runtime?.env ?? { ...process.env }
       if (provider) env.CC_HAHA_SUBAGENT_PROVIDER_ID = provider.id
@@ -292,14 +322,24 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
       const code = (error as { code?: string }).code ?? 'SUBAGENT_FAILED'
       if (options.signal.aborted || ['INTERRUPTED', 'TIMEOUT', 'OUTPUT_LIMIT'].includes(code)) throw routeError(code, '子代理已停止，未继续调配')
       attempts.push(`${id}:${code}`)
-      if (!['ROUTE_UNAVAILABLE', 'MODEL_UNAVAILABLE'].includes(code)) throw routeError(code, `${routeHeader('cc-haha', options, id)} attempts=${attempts.join(',')}；未自动重跑以避免重复操作`)
-      if (!locked && candidates.length === 1) {
+      if (!retryableRouteFailures.has(code)) throw routeError(code, `${routeHeader('cc-haha', options, id)} attempts=${attempts.join(',')}；未自动重跑以避免重复操作`)
+      if (candidates.length === 1) {
         try {
-          const index = await new ProviderService().listProviders({ readOnly: true })
-          candidates.push(...index.providers.filter(provider => provider.id !== parentId && supports(provider, options.model)).slice(0, 2))
-        } catch { /* The inherited route is independent of saved provider discovery. */ }
+          const index = await service.listProviders({ readOnly: true })
+          const available = [...index.providers]
+          for (const builtin of BUILT_IN_PROVIDER_IDS) {
+            if (builtin !== id) available.push(await selectHeadlessProvider(builtin, 'subagent'))
+          }
+          // activeId is the desktop default, not a global enable switch.
+          const order = new Set([index.activeId, ...index.providerOrder, ...available.map(p => p.id)])
+          for (const candidateId of order) {
+            if (!candidateId || candidateId === id) continue
+            const candidate = available.find(p => p.id === candidateId)
+            if (candidate && supports(candidate, options.model)) candidates.push(candidate)
+          }
+        } catch { /* Preserve the original failure if discovery is unavailable. */ }
       }
     } finally { runtime?.dispose() }
   }
-  throw routeError('SUBAGENT_ROUTING_FAILED', `所有允许的路由均未完成；${attempts.join(',')}。可由主代理根据错误重新调配，指定服务商时不会自动换服务商`)
+  throw routeError('SUBAGENT_ROUTING_FAILED', `所有允许的路由均未完成；${attempts.join(',')}。没有其他可用的同名模型服务商`)
 }
