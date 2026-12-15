@@ -15,7 +15,7 @@ import { useTranslation } from '../i18n'
 import { mapHistoryMessagesToUiMessages, useChatStore } from '../stores/chatStore'
 import { SUBAGENT_TAB_PREFIX, useTabStore } from '../stores/tabStore'
 import type { AgentTaskNotification, UIMessage } from '../types/chat'
-import { SubagentProgressStatus } from '../components/chat/SubagentProgressStatus'
+import { SubagentPreview, SubagentProgressStatus } from '../components/chat/SubagentProgressStatus'
 
 type TranslationFn = ReturnType<typeof useTranslation>
 const LIVE_RUN_REFRESH_MS = 2000
@@ -133,6 +133,7 @@ export function SubagentRunPage({
       </header>
 
       <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <SubagentPreview sessionId={sourceSessionId} toolUseId={toolUseId} />
         {loading && !data ? (
           <div role="status" className="text-sm text-[var(--color-text-tertiary)]">{t('subagentRun.loading')}</div>
         ) : null}

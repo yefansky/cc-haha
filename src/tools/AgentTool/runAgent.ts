@@ -805,6 +805,7 @@ export async function* runAgent({
       const { runRoutedSubagent } = await import('./subagentRouting.js')
       const { assignmentReadRules, assignmentWriteRules } = await import('./assignmentReadRules.js')
       const content = await runRoutedSubagent({
+        onPreview: streamProgress?.routedText,
         model: resolvedAgentModel,
         parentModel: toolUseContext.options.mainLoopModel,
         effort: agentGetAppState().effortValue,

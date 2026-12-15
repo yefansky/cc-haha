@@ -43,6 +43,7 @@ export type RoutedSubagentOptions = {
   prompt: string
   cwd: string
   signal: AbortSignal
+  onPreview?: (snapshot: string, length: number) => void
   parentModel: string
   allowedTools?: string[]
   maxTurns?: number
@@ -77,6 +78,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
   env: NodeJS.ProcessEnv
   prompt: string
   signal: AbortSignal
+  onPreview?: (snapshot: string, length: number) => void
   secrets?: string[]
   protocol: 'native' | 'codex' | 'cursor'
   timeoutMs?: number
@@ -88,10 +90,35 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
   })
   let stopCode: string | undefined
   let bytes = 0
+  let streamBytes = 0
   let text = ''
   let resultSeen = false
   let failed = false
   let activitySeen = false
+  let preview = ''
+  let length = 0
+  let streamed = false
+  const append = (chunk: unknown) => {
+    if (typeof chunk !== 'string' || !chunk) return
+    activitySeen = true
+    length += chunk.length
+    if (!options.onPreview) return
+    preview = (preview + chunk).slice(-8192)
+    // A credential can span several deltas. Withhold unfinished prefixes.
+    let visible = preview
+    for (const key of options.secrets ?? []) {
+      if (key.length < 4) continue
+      for (const secret of [key, encodeURIComponent(key)]) {
+        for (let n = Math.min(secret.length - 1, preview.length); n > 0; n--) {
+          if (preview.endsWith(secret.slice(0, n))) {
+            visible = visible.slice(0, preview.length - n)
+            break
+          }
+        }
+      }
+    }
+    options.onPreview(redactHeadlessText(visible, options.secrets), length)
+  }
   let failureDetails = ''
   const stop = (code: string) => {
     if (stopCode) return
@@ -119,12 +146,32 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
     if (stopCode) return
     try {
       const event = JSON.parse(line)
+      // Partial packets duplicate the final response and include per-delta
+      // envelopes. Bound them separately without relaxing the result limit.
+      if (event.type === 'stream_event') {
+        const size = Buffer.byteLength(line)
+        streamBytes += size
+        bytes -= size
+        if (streamBytes > 32_000_000) return stop('OUTPUT_LIMIT')
+      }
+      if (event.type === 'stream_event' && !event.parent_tool_use_id) {
+        const block = event.event
+        if (block?.type === 'message_start') streamed = false
+        if (block?.type === 'content_block_start' && block.content_block?.type === 'tool_use') activitySeen = true
+        if (block?.type === 'content_block_delta' && block.delta?.type === 'text_delta') {
+          streamed = true
+          append(block.delta.text)
+        }
+      }
       if (event.error || event.is_error || event.errors) failureDetails = `${failureDetails}${JSON.stringify(event.error ?? event.errors ?? event.result ?? '')}`.slice(-16_000)
       if (event.type === 'assistant' && (event.error || event.isApiErrorMessage || event.message?.isApiErrorMessage)) {
         failureDetails = (failureDetails + JSON.stringify(event.message?.content ?? '')).slice(-16_000)
       }
       if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
         const apiError = event.error || event.isApiErrorMessage || event.message?.isApiErrorMessage
+        if (!apiError && !streamed && !event.parent_tool_use_id) {
+          for (const block of event.message.content) if (block.type === 'text') append(block.text)
+        }
         activitySeen ||= event.message.content.some((block: { type?: string; text?: string }) =>
           block.type === 'tool_use' || !apiError && block.type === 'text' && !!block.text)
       }
@@ -134,7 +181,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
         text = typeof event.result === 'string' ? event.result : ''
       }
       if (options.protocol === 'codex') {
-        if (event.type === 'item.completed' && event.item?.type === 'agent_message') text += `${event.item.text ?? ''}\n`
+        if (event.type === 'item.completed' && event.item?.type === 'agent_message') { append(event.item.text); text += `${event.item.text ?? ''}\n` }
         if (event.type === 'turn.completed') resultSeen = true
         if (event.type === 'turn.failed' || event.type === 'error') failed = true
       }
@@ -286,7 +333,7 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
       // the parent's pool with the verified read-only built-in tools.
       const readOnlyTools = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch'])
       const toolNames = (options.allowedTools ?? []).filter(name => !options.permissions?.planMode || readOnlyTools.has(name))
-      const args = ['--print', '--model', options.model, '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--permission-mode', 'dontAsk', '--tools', toolNames.join(',')]
+      const args = ['--print', '--model', options.model, '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--no-session-persistence', '--permission-mode', 'dontAsk', '--tools', toolNames.join(',')]
       const settings: { permissions?: { deny: string[]; ask: string[]; allow?: string[] }; alwaysThinkingEnabled?: boolean } = {}
       if (options.permissions) settings.permissions = { deny: options.permissions.deny, ask: options.permissions.ask }
       if (settings.permissions && options.permissions?.readRules?.length && !options.permissions.planMode && toolNames.includes('Read')) {

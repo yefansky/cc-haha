@@ -473,3 +473,29 @@ test('routed child keeps dontAsk and receives only its designated edit and read 
     expect(permissions.allow).toEqual(planMode ? undefined : allowedTools.length === 2 ? [...readRules, ...writeRules] : readRules)
   }
 })
+
+test('streams visible text once and redacts credentials split over deltas', async () => {
+  const previews: string[] = []
+  const script = [
+    ...['draft ', 'secret-', 'test-value', ' done'].map(text => ({
+      type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+    })),
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'duplicate' }] } },
+    { type: 'result', result: 'final' },
+  ].map(event => 'console.log(' + JSON.stringify(JSON.stringify(event)) + ')').join(';')
+  const result = await executeRoutedSubagentProcess([process.execPath, '-e', script], {
+    ...options(), env: { ...process.env }, protocol: 'native', secrets: ['secret-test-value'],
+    onPreview: text => previews.push(text),
+  })
+  expect(result).toBe('final')
+  expect(previews[0]).toBe('draft ')
+  expect(previews.join('')).not.toContain('secret-')
+  expect(previews.at(-1)).toBe('draft [已打码] done')
+})
+
+test('partial event envelopes do not consume the final output budget', async () => {
+  const script = "const line=JSON.stringify({type:'stream_event',event:{type:'ping'},padding:'x'.repeat(4096)});for(let i=0;i<1100;i++)console.log(line);console.log(JSON.stringify({type:'result',result:'done'}))"
+  expect(await executeRoutedSubagentProcess([process.execPath, '-e', script], {
+    ...options(), env: { ...process.env }, protocol: 'native',
+  })).toBe('done')
+})

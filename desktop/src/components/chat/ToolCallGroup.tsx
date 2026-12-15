@@ -11,6 +11,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Modal } from '@/components/ui/Modal'
 import { useTranslation } from '../../i18n'
 import type { TranslationKey } from '../../i18n'
+import { SubagentPreview } from './SubagentProgressStatus'
 import { SETTINGS_TAB_ID, useTabStore } from '../../stores/tabStore'
 import { useUIStore } from '../../stores/uiStore'
 import type { AgentTaskNotification, BackgroundAgentTask, UIMessage } from '../../types/chat'
@@ -727,6 +728,9 @@ function AgentCallCard({
         />
       </div>
 
+      {sessionId && (status === 'running' || status === 'starting') && (
+        <SubagentPreview sessionId={sessionId} toolUseId={toolCall.toolUseId} />
+      )}
       <AgentRouteDetails input={input} resultContent={taskResult || result?.content} />
 
       {expanded && (

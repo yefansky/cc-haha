@@ -6,6 +6,7 @@ export type SubagentProgress = {
   description: string
   startedAt: number
   updatedAt: number
+  preview?: string
   outputTokensEstimate: number
   phase: 'waiting' | 'thinking' | 'responding' | 'tool' | 'finished'
 }
@@ -17,7 +18,8 @@ export function parseSubagentProgress(data: unknown): SubagentProgress | null {
     typeof p.description !== 'string' || !['waiting', 'thinking', 'responding', 'tool', 'finished'].includes(p.phase) ||
     ![p.startedAt, p.updatedAt, p.outputTokensEstimate].every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0) ||
     p.updatedAt < p.startedAt) return null
-  return p
+  if (p.preview !== undefined && typeof p.preview !== 'string') return null
+  return p.preview ? { ...p, preview: p.preview.slice(-4096) } : p
 }
 
 export function updateSubagentProgress(current: Record<string, SubagentProgress>, next: SubagentProgress) {

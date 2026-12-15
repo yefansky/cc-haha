@@ -8521,6 +8521,27 @@ describe('chatStore history mapping', () => {
     expect(updateTabStatusMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, 'running')
   })
 
+  it.each(['complete', 'cancel'])('keeps one divider across a user interruption and %s', outcome => {
+    const send = useChatStore.getState().handleServerMessage
+    const session = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: { ...session(), messages: [], chatState: 'thinking' } } })
+    send(TEST_SESSION_ID, { type: 'status', state: 'compacting' })
+    const first = session().messages[0]!
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: { ...session(), messages: [first,
+      { id: 'during', type: 'user_text', content: 'one more thing', timestamp: 2 }] } } })
+    send(TEST_SESSION_ID, { type: 'status', state: 'compacting' })
+    expect(session().messages).toHaveLength(2)
+    if (outcome === 'complete') {
+      send(TEST_SESSION_ID, { type: 'system_notification', subtype: 'compact_boundary' })
+      send(TEST_SESSION_ID, { type: 'system_notification', subtype: 'compact_summary', message: 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSaved summary' })
+      expect(session().messages[0]).toMatchObject({ summary: 'Saved summary' })
+    }
+    send(TEST_SESSION_ID, { type: 'status', state: 'thinking' })
+    expect(session().messages.at(-1)?.id).toBe('during')
+    expect(session().messages.filter(m => m.type === 'compact_summary').map(m => m.phase))
+      .toEqual(outcome === 'complete' ? ['complete'] : [])
+  })
+
   it('removes the transient compacting card when compaction is canceled', () => {
     useChatStore.setState({
       sessions: {

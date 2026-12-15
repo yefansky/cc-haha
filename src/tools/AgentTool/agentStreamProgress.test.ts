@@ -20,6 +20,17 @@ describe('subagent stream activity', () => {
     expect(updates.at(-1)).toMatchObject({ phase: 'finished', outputTokensEstimate: 102 })
   })
 
+  it('streams bounded visible text and clears it on finish', () => {
+    const updates: AgentStreamProgress[] = []
+    const tracker = createAgentStreamProgress({ toolUseId: 'a', agentId: 'child', description: 'Draft' }, p => updates.push(p))
+    tracker.observe({ type: 'stream_event', event: {
+      type: 'content_block_delta', delta: { type: 'text_delta', text: 'x'.repeat(5000) + 'end' },
+    } } as Message)
+    expect(updates.at(-1)?.preview).toBe('x'.repeat(4093) + 'end')
+    tracker.finish()
+    expect(updates.at(-1)?.preview).toBeUndefined()
+  })
+
   it('isolates concurrent agents and includes tool input without counting complete blocks twice', () => {
     const left: AgentStreamProgress[] = []
     const right: AgentStreamProgress[] = []

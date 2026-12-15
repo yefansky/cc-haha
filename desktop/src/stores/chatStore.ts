@@ -1304,9 +1304,18 @@ function appendOrUpdateTailCompactSummary(
   update: Partial<Omit<CompactSummaryMessage, 'id' | 'type' | 'timestamp'>>,
   timestamp: number,
 ): UIMessage[] {
-  const existingIndex = messages.length - 1
+  // User messages can arrive between two status events for one compaction.
+  const active = messages.findLastIndex(m => m.type === 'compact_summary' && m.phase === 'compacting')
+  let existingIndex = active >= 0 ? active : messages.length - 1
+  // The summary packet may follow a queued user message.
+  if (active < 0 && update.summary) {
+    let cursor = existingIndex
+    while (cursor >= 0 && messages[cursor]?.type === 'user_text') cursor--
+    const boundary = messages[cursor]
+    if (boundary?.type === 'compact_summary' && !boundary.summary) existingIndex = cursor
+  }
   const existingMessage = messages[existingIndex]
-  if (existingMessage?.type === 'compact_summary') {
+  if (existingMessage?.type === 'compact_summary' && (active >= 0 || update.phase !== 'compacting')) {
     const existing = existingMessage
     const next: CompactSummaryMessage = {
       ...existing,
@@ -1333,12 +1342,9 @@ function appendOrUpdateTailCompactSummary(
   ]
 }
 
-function dropTailCompactingCompactSummary(messages: UIMessage[]): UIMessage[] {
-  const tail = messages[messages.length - 1]
-  if (tail?.type === 'compact_summary' && tail.phase === 'compacting') {
-    return messages.slice(0, -1)
-  }
-  return messages
+function dropPendingCompactSummaries(messages: UIMessage[]): UIMessage[] {
+  const keep = (m: UIMessage) => m.type !== 'compact_summary' || m.phase !== 'compacting'
+  return messages.every(keep) ? messages : messages.filter(keep)
 }
 
 function upsertBackgroundTaskMessage(
@@ -3706,7 +3712,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
               Date.now(),
             )
           } else {
-            nextMessages = dropTailCompactingCompactSummary(nextMessages)
+            nextMessages = dropPendingCompactSummaries(nextMessages)
           }
           return {
             chatState: preserveStreamingTurn ? 'streaming' : msg.state,
@@ -4679,7 +4685,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           if (pendingText.trim()) {
             newMessages = appendAssistantTextMessage(newMessages, pendingText, Date.now())
           }
-          newMessages = dropTailCompactingCompactSummary(newMessages)
+          newMessages = dropPendingCompactSummaries(newMessages)
           newMessages = [
             ...newMessages,
             {
