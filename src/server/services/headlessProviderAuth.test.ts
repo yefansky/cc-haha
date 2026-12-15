@@ -314,3 +314,24 @@ test('DeepSeek discovery advertises a route alias without enabling enterprise lo
   expect((await listHeadlessProviders()).providers[0]).toMatchObject({ id: saved.id, alias: 'deepseek', capabilities: { login: 'manual' } })
   await expect(loginHeadlessProvider('deepseek', {})).rejects.toMatchObject({ code: 'LOGIN_UNSUPPORTED' })
 })
+
+test('new presets share context windows and mixed transport selection across entry points', async () => {
+  const { activeProviderNeedsProxy, buildProviderManagedEnv, providerNeedsProxy } = await import('./providerRuntimeEnv.js')
+  const service = new ProviderService()
+  const saved = await service.addProvider({ presetId: 'future-cloud', name: 'Future', apiKey: 'fake-key',
+    baseUrl: 'https://example.invalid', apiFormat: 'anthropic', models: { main: 'alpha', haiku: '', sonnet: '', opus: '' },
+    modelContextWindows: { beta: 64000 },
+    modelCatalog: [{ id: 'alpha', capabilities: [], contextWindow: 96000,
+      transport: { apiFormat: 'openai_chat', endpoint: 'https://example.invalid/chat' } },
+      { id: 'beta', capabilities: [], contextWindow: 96000 }] })
+  const indexPath = path.join(directory, 'cc-haha', 'providers.json')
+  const index = JSON.parse(await fs.readFile(indexPath, 'utf8'))
+  await fs.writeFile(indexPath, JSON.stringify({ ...index, activeId: saved.id }))
+  expect((await listHeadlessProviders()).providers[0]?.alias).toBe('future-cloud')
+  expect((await listHeadlessModels('FUTURE-cloud', { noNetwork: true })).models.map(m => m.context_window_tokens)).toEqual([96000, 64000])
+  expect(activeProviderNeedsProxy(directory)).toBe(true)
+  expect(buildProviderManagedEnv(saved, { serverPort: 4321 }).ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:4321/proxy')
+  expect(await service.getProviderForProxy()).toEqual(await service.getProviderForProxy(saved.id))
+  expect(providerNeedsProxy({ ...saved, modelCatalog: [] })).toBe(false)
+  expect(providerNeedsProxy({ ...saved, runtimeKind: 'grok_oauth' })).toBe(false)
+})

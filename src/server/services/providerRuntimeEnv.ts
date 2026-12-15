@@ -464,6 +464,13 @@ export function getManagedEnvKeys(): string[] {
   return [...keys]
 }
 
+// OAuth runtimes own their transport. A per-model override on an otherwise
+// native provider still needs the protocol proxy.
+export function providerNeedsProxy(provider: SavedProvider): boolean {
+  return (!provider.runtimeKind || provider.runtimeKind === 'anthropic_compatible') &&
+    ((provider.apiFormat ?? 'anthropic') !== 'anthropic' || !!provider.modelCatalog?.some(entry => entry.transport))
+}
+
 export function buildProviderManagedEnv(
   provider: SavedProvider,
   options?: { proxyPath?: string; serverPort?: number },
@@ -476,7 +483,7 @@ export function buildProviderManagedEnv(
   }
 
   const apiFormat: ApiFormat = provider.apiFormat ?? 'anthropic'
-  const needsProxy = apiFormat !== 'anthropic' || !!provider.modelCatalog?.some(entry => entry.transport)
+  const needsProxy = providerNeedsProxy(provider)
   const proxyPath = options?.proxyPath ?? '/proxy'
   const serverPort = options?.serverPort ?? 3456
   const baseUrl = needsProxy
@@ -568,7 +575,7 @@ export function activeProviderNeedsProxy(configDir: string): boolean {
     const provider = index.providers.find((entry) => entry.id === index.activeId)
     if (!provider) return false
 
-    return (provider.apiFormat ?? 'anthropic') !== 'anthropic'
+    return providerNeedsProxy(provider)
   } catch {
     return false
   }

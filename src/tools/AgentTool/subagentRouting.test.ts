@@ -32,7 +32,7 @@ beforeAll(async () => {
       console.log(JSON.stringify({type:'result',result:JSON.stringify({reasoning_effort:body.reasoning_effort}),is_error:false}))
       process.exit(0)
     }
-    console.log(JSON.stringify(failure ? {type:'result',is_error:true,errors:['Connection error ECONNREFUSED']} : {type:'result',result:JSON.stringify({model:args[args.indexOf('--model')+1],effort:process.env.CLAUDE_CODE_EFFORT_LEVEL,subagentModel:process.env.CLAUDE_CODE_SUBAGENT_MODEL,routeIdentity:process.env.CC_HAHA_SUBAGENT_PROVIDER_ID,thinkingBudget:process.env.MAX_THINKING_TOKENS,base:process.env.ANTHROPIC_BASE_URL,key:process.env.ANTHROPIC_API_KEY,args}),is_error:false}))
+    console.log(JSON.stringify(failure ? {type:'result',is_error:true,errors:['Connection error ECONNREFUSED']} : {type:'result',result:JSON.stringify({model:args[args.indexOf('--model')+1],effort:process.env.CLAUDE_CODE_EFFORT_LEVEL,subagentModel:process.env.CLAUDE_CODE_SUBAGENT_MODEL,routeIdentity:process.env.CC_HAHA_SUBAGENT_PROVIDER_ID,oauth:process.env.CC_HAHA_OPENAI_OAUTH_PROVIDER?'openai':process.env.CC_HAHA_GROK_OAUTH_PROVIDER?'grok':'native',thinkingBudget:process.env.MAX_THINKING_TOKENS,base:process.env.ANTHROPIC_BASE_URL,key:process.env.ANTHROPIC_API_KEY,args}),is_error:false}))
   `)
   process.env.CLAUDE_CONFIG_DIR = directory
   process.env.CLAUDE_CLI_PATH = join(directory, 'fake.ts')
@@ -358,4 +358,36 @@ test('routed child can only read the named parent file outside the workspace', a
   }
   expect(allow).toEqual(rules)
   expect(allow[0]).not.toContain('*')
+})
+
+test('subagents resolve future presets, custom names and built-in identities through one route', async () => {
+  const path = join(directory, 'cc-haha/providers.json')
+  const before = await readFile(path, 'utf8')
+  const config = JSON.parse(before)
+  const saved = { ...config.providers[0], id: 'future-id', presetId: 'future-cloud', name: '新的云' }
+  config.providers.push(saved, { ...saved, id: 'personal', presetId: 'custom', name: 'My Gateway' })
+  try {
+    await writeFile(path, JSON.stringify(config))
+    for (const [provider, expected] of [
+      ['Future-Cloud', 'future-id'], ['新的云', 'future-id'], ['my gateway', 'personal'],
+      ['openai-official', 'openai-official'], ['grok-official', 'grok-official'], ['claude-official', 'claude-official'],
+    ] as const) {
+      const result = await runRoutedSubagent({ ...options(), provider, cli: 'cc-haha' })
+      expect(result).toContain('"routeIdentity":"' + expected + '"')
+      if (expected.endsWith('-official')) {
+        expect(result).not.toContain('parent.invalid')
+        expect(result).not.toContain('fallback.invalid')
+        const payload = JSON.parse(result.split('\n').slice(1).join('\n'))
+        expect(payload.oauth).toBe(expected.split('-')[0] === 'claude' ? 'native' : expected.split('-')[0])
+      }
+    }
+    config.providers.push({ ...saved, id: 'other', name: 'MY GATEWAY' })
+    await writeFile(path, JSON.stringify(config))
+    for (const provider of ['future-cloud', 'my gateway', 'custom']) {
+      await expect(runRoutedSubagent({ ...options(), provider })).rejects.toMatchObject({ code: 'AMBIGUOUS_PROVIDER' })
+    }
+    expect(await runRoutedSubagent({ ...options(), provider: 'personal' })).toContain('"routeIdentity":"personal"')
+  } finally {
+    await writeFile(path, before)
+  }
 })

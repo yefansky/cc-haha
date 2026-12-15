@@ -202,8 +202,7 @@ export function buildExternalSubagentArgs(cli: string, model: string, effort?: E
 }
 
 function supports(provider: SavedProvider, model: string): boolean {
-  return (!provider.runtimeKind || provider.runtimeKind === 'anthropic_compatible') &&
-    (!!provider.modelCatalog?.some(entry => entry.id === model) || Object.values(provider.models).includes(model))
+  return !!provider.modelCatalog?.some(entry => entry.id === model) || Object.values(provider.models).includes(model)
 }
 
 export function buildExternalSubagentEnv(cli: string, inherited: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -237,7 +236,7 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
     return `${routeHeader(cli, options, `${cli}-config`)}\n[tools=read-only; native_thinking_mode=not-mapped; external_depth=effort-only]\n${result}`
   }
 
-  const locked = options.provider ? await selectHeadlessProvider(options.provider) : undefined
+  const locked = options.provider ? await selectHeadlessProvider(options.provider, 'subagent') : undefined
   // Trace identity is optional. The inherited process environment is the true
   // parent route even when desktop's mutable active provider has since changed.
   const parentId = process.env.CC_HAHA_SUBAGENT_PROVIDER_ID ?? process.env.CC_HAHA_TRACE_PROVIDER_ID
@@ -248,7 +247,7 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
     let runtime: Awaited<ReturnType<typeof createHeadlessProviderRuntime>> | undefined
     const id = provider?.id ?? parentId ?? 'inherited'
     try {
-      if (provider) runtime = await createHeadlessProviderRuntime(provider, options.model, options.cwd)
+      if (provider) runtime = await createHeadlessProviderRuntime(provider, options.model, options.cwd, process.env, 'subagent')
       const env = runtime?.env ?? { ...process.env }
       if (provider) env.CC_HAHA_SUBAGENT_PROVIDER_ID = provider.id
       delete env.CLAUDE_CODE_SUBAGENT_MODEL

@@ -731,27 +731,10 @@ export class ProviderService {
     modelCatalog?: SavedProvider['modelCatalog']
     presetId?: string
   } | null> {
-    if (providerId) {
-      if (isOpenAIOfficialProviderId(providerId) || isGrokOfficialProviderId(providerId)) {
-        return null
-      }
-      const provider = await this.getProvider(providerId)
-      return {
-        id: provider.id,
-        name: provider.name,
-        baseUrl: provider.baseUrl,
-        apiKey: provider.apiKey,
-        apiFormat: provider.apiFormat ?? 'anthropic',
-        ...(provider.modelCatalog?.some(entry => entry.transport) ? { modelCatalog: provider.modelCatalog, presetId: provider.presetId } : {}),
-      }
-    }
-
-    const index = await this.readIndex()
-    if (!index.activeId) return null
-    if (isOpenAIOfficialProviderId(index.activeId) || isGrokOfficialProviderId(index.activeId)) {
-      return null
-    }
-    const provider = await this.getProvider(index.activeId).catch(() => null)
+    const id = providerId || (await this.readIndex()).activeId
+    if (!id || isOpenAIOfficialProviderId(id) || isGrokOfficialProviderId(id)) return null
+    // A missing explicit route is an error. A stale default can be unconfigured.
+    const provider = providerId ? await this.getProvider(id) : await this.getProvider(id).catch(() => null)
     if (!provider) return null
     return {
       id: provider.id,

@@ -1,4 +1,5 @@
-import { buildProviderManagedEnv, getManagedEnvKeys } from './providerRuntimeEnv.js'
+import { CLAUDE_OFFICIAL_PROVIDER_ID } from '../types/provider.js'
+import { buildProviderManagedEnv, getManagedEnvKeys, providerNeedsProxy } from './providerRuntimeEnv.js'
 import { buildNetworkEnvironment, loadNetworkSettings } from './networkSettings.js'
 import { providerIntegrations } from '../providerIntegrations/index.js'
 import { providerRuntimeSnapshots } from '../proxy/runtimeSnapshots.js'
@@ -12,8 +13,9 @@ export async function createHeadlessProviderRuntime(
   model: string,
   cwd: string,
   inherited: NodeJS.ProcessEnv = process.env,
+  purpose: 'cli' | 'subagent' = 'cli',
 ) {
-  if (provider.runtimeKind && provider.runtimeKind !== 'anthropic_compatible') {
+  if (purpose === 'cli' && provider.runtimeKind && provider.runtimeKind !== 'anthropic_compatible') {
     throw Object.assign(new Error('This provider runtime is not supported by the independent CLI'), { code: 'RUNTIME_UNSUPPORTED' })
   }
   const snapshot = structuredClone(provider)
@@ -28,9 +30,9 @@ export async function createHeadlessProviderRuntime(
   const settings = await loadNetworkSettings({ readOnly: true })
   let server: ReturnType<typeof Bun.serve> | undefined
   let scope: string | undefined
-  const needsProxy = (snapshot.apiFormat ?? 'anthropic') !== 'anthropic' || !!snapshot.modelCatalog?.some(entry => entry.transport)
+  const nativeClaude = purpose === 'subagent' && snapshot.id === CLAUDE_OFFICIAL_PROVIDER_ID
   try {
-    if (needsProxy) {
+    if (!nativeClaude && providerNeedsProxy(snapshot)) {
       const { handleProxyRequest } = await import('../proxy/handler.js')
       scope = providerRuntimeSnapshots.create(snapshot)
       const route = `/proxy/scopes/${scope}/v1/messages`
@@ -43,10 +45,12 @@ export async function createHeadlessProviderRuntime(
         },
       })
     }
-    Object.assign(env, buildProviderManagedEnv(snapshot, {
+    Object.assign(env, nativeClaude ? {} : buildProviderManagedEnv(snapshot, {
       serverPort: server?.port,
       ...(scope ? { proxyPath: `/proxy/scopes/${scope}` } : {}),
     }), providerIntegrations.buildRuntimeEnv(snapshot, cwd), buildNetworkEnvironment(settings, env), {
+      ...(nativeClaude || snapshot.runtimeKind && snapshot.runtimeKind !== 'anthropic_compatible'
+        ? { ANTHROPIC_MODEL: model } : {}),
       CALLER_DIR: cwd, PWD: cwd,
       CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
       CC_HAHA_HEADLESS_HOST: '1',

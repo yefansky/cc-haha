@@ -1,8 +1,9 @@
+import { CLAUDE_OFFICIAL_PROVIDER_ID, isBuiltInProviderId, SavedProviderSchema } from '../types/provider.js'
 import type { ApiFormat, ProviderModelCatalogEntry, SavedProvider } from '../types/provider.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import { ProviderService } from './providerService.js'
 import { KsccOAuthService } from './ksccOAuthService.js'
-import { refreshSeasunModelCatalog } from '../providerIntegrations/seasun/credentials.js'
+import { getProviderModelContextWindows } from './providerRuntimeEnv.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { providerIntegrations } from '../providerIntegrations/index.js'
 import { redactHeadlessValue } from '../../utils/headlessRedaction.js'
@@ -13,14 +14,12 @@ export class HeadlessProviderError extends Error {
   constructor(public readonly code: string, message: string) { super(message); this.name = 'HeadlessProviderError' }
 }
 
-const providerAliases = [
-  { alias: 'kscc', preset: 'kscc' },
-  { alias: 'tokenhub', preset: 'seasun' },
-  { alias: 'deepseek', preset: 'deepseek' },
-] as const
-const aliasPreset = (reference: string) => providerAliases.find(entry => entry.alias === reference.toLowerCase())?.preset
-const providerAlias = (preset: string) => providerAliases.find(entry => entry.preset === preset)?.alias
-const hasEnterpriseLogin = (preset: string) => preset === 'kscc' || preset === 'seasun'
+// Presets are self-describing. Only a historical spelling needs translation.
+const providerAlias = (preset: string) => preset === 'seasun' ? 'tokenhub' : preset
+const hasEnterpriseLogin = (preset: string) => {
+  const integration = providerIntegrations.forPreset(preset)
+  return Boolean(integration?.auth && integration.fetchModelCatalog)
+}
 const metadataSecrets = (providers: SavedProvider[]) => providers.flatMap(provider => [provider.apiKey, provider.imageGeneration?.apiKey]).filter((value): value is string => !!value)
 
 /** Shared query-output guard. Credentials remain private to this local read. */
@@ -32,7 +31,7 @@ export async function redactHeadlessProviderMetadata<T>(value: T): Promise<T> {
 }
 
 export type HeadlessProviderSummary = {
-  id: string; provider_id: string; name: string; preset: string; alias?: typeof providerAliases[number]['alias']
+  id: string; provider_id: string; name: string; preset: string; alias?: string
   configured: true; active: boolean; status: 'configured'; credential_status: 'present' | 'unknown'
   capabilities: { run: boolean; run_status: 'supported' | 'unsupported'; run_reason: string; models: 'remote' | 'local'; pricing: 'unknown'; usage: 'local_tokens_and_account_quota' | 'local_tokens'; login: 'enterprise' | 'manual' }
 }
@@ -62,16 +61,30 @@ function safeError(error: unknown): HeadlessProviderError {
 }
 
 /** Internal credential-bearing object. Never serialize this return value to CLI output. */
-export async function selectHeadlessProvider(name: HeadlessProviderName): Promise<SavedProvider> {
+export async function selectHeadlessProvider(name: HeadlessProviderName, scope: 'cli' | 'subagent' = 'cli'): Promise<SavedProvider> {
   try {
-    const { providers } = await new ProviderService().listProviders({ readOnly: true })
+    const service = new ProviderService()
+    if (scope === 'subagent' && isBuiltInProviderId(name)) {
+      // The desktop represents Claude's own login by the absence of managed provider settings.
+      if (name === CLAUDE_OFFICIAL_PROVIDER_ID) return SavedProviderSchema.parse({
+        id: name, name, presetId: name, apiKey: '', baseUrl: '',
+        models: { main: '', haiku: '', sonnet: '', opus: '' },
+      })
+      return await service.getProvider(name)
+    }
+    const { providers } = await service.listProviders({ readOnly: true })
     const exact = providers.find(provider => provider.id === name)
     if (exact) return exact
-    const presetId = aliasPreset(name)
-    if (!presetId) throw new HeadlessProviderError('INVALID_PROVIDER', '服务商不存在，请使用 providers 列出的准确标识')
-    const matches = providers.filter(value => value.presetId === presetId)
+    const reference = name.trim().toLowerCase()
+    const matches = providers.filter(provider =>
+      provider.presetId.toLowerCase() === reference ||
+      providerAlias(provider.presetId).toLowerCase() === reference ||
+      (scope === 'subagent' && provider.name.trim().toLowerCase() === reference))
     if (matches.length > 1) throw new HeadlessProviderError('AMBIGUOUS_PROVIDER', '该别名对应多个配置，请使用 providers 列出的准确标识')
-    if (!matches.length) throw new HeadlessProviderError('LOGIN_REQUIRED', '本机尚未保存该服务商身份，请先登录 cc-haha')
+    if (!matches.length) {
+      if (hasEnterpriseLogin(reference === 'tokenhub' ? 'seasun' : reference)) throw new HeadlessProviderError('LOGIN_REQUIRED', '本机尚未保存该服务商身份，请先登录 cc-haha')
+      throw new HeadlessProviderError('INVALID_PROVIDER', '服务商不存在，请使用 providers 列出的准确标识')
+    }
     return matches[0]!
   } catch (error) { throw safeError(error) }
 }
@@ -98,8 +111,9 @@ export async function listHeadlessModels(name: HeadlessProviderName, options?: {
   const provider = await selectHeadlessProvider(name)
   const checked_at = new Date().toISOString()
   try {
+    const windows = getProviderModelContextWindows(provider)
     const project = (entry: ProviderModelCatalogEntry, source: string, freshness: 'live' | 'configured', catalogAccess: HeadlessModel['catalog_access'], quotaLimited: boolean | null = null): HeadlessModel => {
-      const context = provider.modelContextWindows?.[entry.id]
+      const context = windows[entry.id]
       return { id: entry.id, listed: true, catalog_access: catalogAccess, quota_limited: quotaLimited, source, checked_at,
         protocol: entry.transport?.apiFormat ?? provider.apiFormat ?? null,
         protocol_source: entry.transport ? freshness === 'live' ? 'catalog' : 'configured' : provider.apiFormat ? 'configured' : 'unknown', capabilities: [...entry.capabilities],
@@ -126,8 +140,8 @@ export async function listHeadlessModels(name: HeadlessProviderName, options?: {
     }
     const integration = providerIntegrations.forPreset(provider.presetId)
     if (integration?.fetchModelCatalog && !options?.noNetwork) {
-      const entries = provider.presetId === 'seasun' ? await refreshSeasunModelCatalog(provider, options) : await integration.fetchModelCatalog(provider)
-      return result(entries.map(entry => project(entry, `${providerAlias(provider.presetId) ?? 'provider'}_model_catalog`, 'live', 'available')))
+      const entries = await integration.fetchModelCatalog(provider, { signal: options?.signal })
+      return result(entries.map(entry => project(entry, `${providerAlias(provider.presetId)}_model_catalog`, 'live', 'available')))
     }
     const catalog = provider.modelCatalog?.length ? provider.modelCatalog : [...new Set(Object.values(provider.models).filter(Boolean))].map(id => ({ id, capabilities: [] }))
     return result(catalog.map(entry => project(entry, provider.modelCatalog?.length ? 'configured_catalog' : 'model_mapping', 'configured', 'unknown')))

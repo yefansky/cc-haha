@@ -2,7 +2,7 @@
 export const HEADLESS_SCHEMA_VERSION = 2
 export type HeadlessCommandName = 'run' | 'help' | 'capabilities' | 'providers' | 'models' | 'pricing' | 'usage' | 'login'
 type Parameter = { name: string; type: string; required: boolean; description: string }
-const provider: Parameter = { name: '--provider', type: 'string', required: true, description: '本机已保存 Provider 的精确 ID，或 kscc/tokenhub/deepseek 兼容别名；多个配置同属一别名时请改用 ID。' }
+const provider: Parameter = { name: '--provider', type: 'string', required: true, description: '本机已保存 Provider 的精确 ID，或 唯一预设标识（兼容 tokenhub 别名）；多个配置同属一别名时请改用 ID。' }
 const json: Parameter = { name: '--json', type: 'boolean', required: false, description: '输出单个 JSON 对象；也可用 --output-format json。' }
 const all: Parameter = { name: '--all', type: 'boolean', required: false, description: '查询所有本机保存的 Provider；逐项错误不丢失其他结果。不能用于 run/login。ID 本身可以叫 all。' }
 const noNetwork: Parameter = { name: '--no-network', type: 'boolean', required: false, description: '只读本机目录、定价状态或用量，不查询/刷新远端授权。' }
@@ -63,31 +63,31 @@ export const HEADLESS_COMMANDS: Array<{
     output_schema: objectSchema({ schema_version: { const: 2 }, providers: { type: 'array', items: { type: 'object', required: ['id', 'name', 'capabilities'] } }, checked_at: string }),
   },
   {
-    name: 'models', description: '获取模型目录、协议/能力与权限证据；不会收费逐模型探测。', usage: 'cc-haha models (--provider <ID|kscc|tokenhub|deepseek> | --all) [--json] [--no-network]', parameters: [provider, all, json, noNetwork, timeout],
+    name: 'models', description: '获取模型目录、协议/能力与权限证据；不会收费逐模型探测。', usage: 'cc-haha models (--provider <ID|preset|alias> | --all) [--json] [--no-network]', parameters: [provider, all, json, noNetwork, timeout],
     examples: ['cc-haha models --provider kscc --json', 'cc-haha models --provider saved-provider-id --no-network --json', 'cc-haha models --all --json'],
     notes: ['未超限、目录列出、服务商声明可用和真实调用许可是不同证据。缺能力/上下文/定价时保留 unknown/null，不根据名称猜测。'],
     output_schema: objectSchema({ schema_version: { const: 2 }, provider: string, provider_id: string, status: { const: 'ok' }, models: { type: 'array', items: modelSchema }, checked_at: string }),
   },
   {
-    name: 'pricing', description: '查询服务商定价证据，当前缺少核实价格时明确返回 unknown/null。', usage: 'cc-haha pricing (--provider <ID|kscc|tokenhub|deepseek> | --all) [--json] [--no-network]', parameters: [provider, all, json, noNetwork, timeout],
+    name: 'pricing', description: '查询服务商定价证据，当前缺少核实价格时明确返回 unknown/null。', usage: 'cc-haha pricing (--provider <ID|preset|alias> | --all) [--json] [--no-network]', parameters: [provider, all, json, noNetwork, timeout],
     examples: ['cc-haha pricing --provider tokenhub --json', 'cc-haha pricing --all --json'],
     notes: ['单价与剩余额度不同。不会套 Claude 单价，不猜远端价格端点；当前未知价格不是免费。模型价格能力详见该次输出来源。'],
     output_schema: objectSchema({ schema_version: { const: 2 }, provider: string, provider_id: string, status: string, currency: { type: ['string', 'null'] }, unit: string, rates: { type: 'object' }, source: { type: 'object' } }),
   },
   {
-    name: 'usage', description: '查询账户级余额支持状态、此机按 Provider/模型的滚动消耗及可计算的耗尽预测。', usage: 'cc-haha usage (--provider <ID|kscc|tokenhub|deepseek> | --all) [--json] [--no-network]', parameters: [provider, all, json, noNetwork, timeout],
+    name: 'usage', description: '查询账户级余额支持状态、此机按 Provider/模型的滚动消耗及可计算的耗尽预测。', usage: 'cc-haha usage (--provider <ID|preset|alias> | --all) [--json] [--no-network]', parameters: [provider, all, json, noNetwork, timeout],
     examples: ['cc-haha usage --provider kscc --json', 'cc-haha usage --all --json --no-network'],
     notes: ['本机窗口为 1h/24h/7d，仅计此 CLI，不包含旧 GUI、其他客户端或其他机器。账户余额不能按机器相加。', 'provider_preset 是已选配置的实际预设或 null；汇总先校验角色，不能因自定义 ID 恰叫 kscc 就把它当企业 KSCC。', '无账户归属的旧记录单列 legacy_usage，不猜归属；没有余额/同单位速度/有效样本就不编造 ETA。'],
     output_schema: objectSchema({ schema_version: { const: 2 }, provider: string, provider_id: { type: ['string', 'null'] }, provider_preset: { type: ['string', 'null'], description: 'Actual selected preset, not inferred from ID/alias text; null when no saved provider is selected.' }, local_usage: { type: 'object' }, legacy_usage: { type: ['object', 'null'] }, server_quota: { type: 'object' }, forecast: { type: 'array' } }),
   },
   {
-    name: 'login', description: '复用已保存身份，或按支持状态提示本人登录。', usage: 'cc-haha login --provider <ID|kscc|tokenhub|deepseek> [--json]', parameters: [provider, json, timeout],
+    name: 'login', description: '复用已保存身份，或按支持状态提示本人登录。', usage: 'cc-haha login --provider <ID|preset|alias> [--json]', parameters: [provider, json, timeout],
     examples: ['cc-haha login --provider kscc', 'cc-haha login --provider tokenhub --json'],
     notes: ['不自动打开窗口。KSCC 可打印本人授权地址；Token Hub 首次 KOA 登录须在桌面端本人完成。', '其他自定义 Provider 不假装登录成功，返回 LOGIN_UNSUPPORTED。不会修改图形界面默认服务商。'],
     output_schema: objectSchema({ schema_version: { const: 2 }, provider: string, provider_id: string, logged_in: { const: true } }),
   },
   {
-    name: 'run', description: '使用既有原生编程代理读取/编辑文件、执行命令并输出单次结果。', usage: 'cc-haha -p "提示词" --provider <ID|kscc|tokenhub|deepseek> --model <模型> [--cwd <目录>] [--output-format text|json]',
+    name: 'run', description: '使用既有原生编程代理读取/编辑文件、执行命令并输出单次结果。', usage: 'cc-haha -p "提示词" --provider <ID|preset|alias> --model <模型> [--cwd <目录>] [--output-format text|json]',
     parameters: [provider, { name: '-p, --print', type: 'string|stdin', required: true, description: '提示词可作参数或 UTF-8 标准输入，完成后退出。' }, { name: '--model', type: 'string', required: true, description: '显式模型 ID；先从 models 查询。' }, { name: '--cwd', type: 'directory', required: false, description: '默认调用者目录；不是操作系统沙箱。' }, { name: '--output-format', type: 'text|json', required: false, description: '默认 text；json 为单个 schema v2 结果。' }, { name: '--allowed-tools', type: 'string[]', required: false, description: '仅为可信任务授予需要的工具；沿原生路径和许可规则。' }, { name: '--permission-mode', type: 'string', required: false, description: '默认 dontAsk，待审批操作直接拒绝；不默认绕过权限。' }, { name: '--max-turns', type: 'integer', required: false, description: '沿用原生代理轮数上限。' }, timeout],
     examples: ['cc-haha -p "回复 OK" --provider kscc --model glm-5.1 --output-format json', 'cc-haha -p "读取 README，总结测试方法" --provider saved-provider-id --model model-id --cwd "G:\\work\\project" --output-format json', 'cc-haha -p "修复测试并验证" --provider tokenhub --model model-id --allowed-tools Read Edit Write Bash --max-turns 8 --timeout-ms 120000 --output-format json'],
     notes: ['每次有独立 run_id、Provider、模型和目录；可以用现有 Bash/PowerShell 并行调用不同模型，写任务需隔离目录/工作树。', '默认不保存会话、提示词历史、工具参数和工具结果，只保存最小用量台账。', 'tool_usage 为尝试次数；执行成功还要看 permission_denials 和实际产物。', 'schema v2 迁移：保留旧成本字段，但 total_cost_usd 与 modelUsage.*.costUSD 在真实价格未知时为 null；旧消费者须检查 schema_version 与 cost.status，不能假定为数值。', '客户端原估价独立放 cost.client_estimate 并标 billed=false；未知 token 消费也不能当实际零消费。'],
@@ -101,7 +101,7 @@ export function getHeadlessCapabilities() {
     runtime: 'existing_native_print',
     supported_provider_runtime_kinds: ['anthropic_compatible'],
     unsupported_provider_runtime_kinds: ['openai_oauth', 'grok_oauth'],
-    provider_reference: { values: 'saved_provider_id_or_alias', aliases: ['kscc', 'tokenhub', 'deepseek'], exact_id_first: true, ambiguous_alias_error: 'AMBIGUOUS_PROVIDER', aggregate: '--all for models/pricing/usage; provider id all is not reserved' },
+    provider_reference: { values: 'saved_provider_id_or_alias', aliases: ['tokenhub'], preset_ids_as_aliases: true, exact_id_first: true, ambiguous_alias_error: 'AMBIGUOUS_PROVIDER', aggregate: '--all for models/pricing/usage; provider id all is not reserved' },
     authentication: { secrets_in_output: false, interactive_windows: false, tokenhub_first_login: 'desktop_by_account_owner' },
     defaults: { permission_mode: 'dontAsk', session_persistence: false, timeout_ms: 600000 },
     common_output_parameters: { names: ['--json', '--output-format'], formats: ['text', 'json'], description: '--json selects JSON; --output-format text|json is accepted by non-help commands. capabilities always emits JSON.' },
