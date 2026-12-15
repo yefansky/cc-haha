@@ -2,6 +2,11 @@ package com.cchaha.mobile;
 
 import android.app.AlertDialog;
 import android.net.Uri;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.text.TextUtils;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.WebResourceRequest;
@@ -88,14 +93,43 @@ final class CachedReading {
     void showHistory() {
         List<ReadingCache.Entry> items = enabled && !locked ? cache.entries() : Collections.emptyList();
         if (items.isEmpty()) {
-            new AlertDialog.Builder(activity).setTitle("历史记录")
-                .setMessage(locked ? "登录后可查看本机的会话历史。" : "在手机 App 打开会话后，会在这里保留最近 50 条。")
+            new AlertDialog.Builder(activity).setTitle("会话缓存")
+                .setMessage(locked ? "登录后可查看本机的会话缓存。" : "在手机 App 打开会话后，会在这里保留最近 50 条。")
                 .setPositiveButton("知道了", null).show();
             return;
         }
-        historyLabels = new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1);
+        historyLabels = new ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(dp(18), dp(13), dp(18), dp(13));
+                row.setMinimumHeight(dp(76));
+                android.util.TypedValue selectable = new android.util.TypedValue();
+                activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, selectable, true);
+                row.setBackgroundResource(selectable.resourceId);
+                ReadingCache.Entry entry = historyRows.get(position);
+                TextView title = new TextView(activity);
+                title.setText(entry.title);
+                title.setTextSize(16);
+                title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                title.setTextColor(Color.rgb(45, 43, 40));
+                title.setMaxLines(2);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                row.addView(title);
+                TextView machine = new TextView(activity);
+                machine.setText(cache.machine(entry.device));
+                machine.setTextSize(13);
+                machine.setTextColor(Color.rgb(105, 101, 95));
+                machine.setMaxLines(1);
+                machine.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams meta = new LinearLayout.LayoutParams(-1, -2);
+                meta.topMargin = dp(5);
+                row.addView(machine, meta);
+                return row;
+            }
+        };
         showHistoryRows(items);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("历史记录").setAdapter(historyLabels, (view, index) -> {
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("会话缓存").setAdapter(historyLabels, (view, index) -> {
             if (!open(historyRows.get(index))) toast("这条缓存暂时无法读取，请从原工作机进入。");
         }).setNegativeButton("关闭", null).create();
         dialog.setOnDismissListener(view -> {
@@ -104,7 +138,15 @@ final class CachedReading {
             historyRequest++;
         });
         dialog.show();
+        android.widget.ListView list = dialog.getListView();
+        list.setDivider(new android.graphics.drawable.ColorDrawable(Color.rgb(235, 231, 225)));
+        list.setDividerHeight(dp(1));
+        list.setPadding(dp(6), 0, dp(6), 0);
         refreshHistoryTitles();
+    }
+
+    private int dp(int value) {
+        return Math.round(value * activity.getResources().getDisplayMetrics().density);
     }
 
     private void showHistoryRows(List<ReadingCache.Entry> items) {

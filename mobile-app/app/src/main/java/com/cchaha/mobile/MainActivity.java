@@ -103,8 +103,8 @@ public final class MainActivity extends Activity {
         home.setOnClickListener(v -> openManagement());
         bar.addView(home, new LinearLayout.LayoutParams(dp(78), dp(48)));
         Button history = new Button(this, null, android.R.attr.borderlessButtonStyle);
-        history.setText("历史");
-        history.setContentDescription("历史记录");
+        history.setText("缓存");
+        history.setContentDescription("会话缓存");
         history.setOnClickListener(v -> reading.showHistory());
         bar.addView(history, new LinearLayout.LayoutParams(dp(68), dp(48)));
         Button more = new Button(this, null, android.R.attr.borderlessButtonStyle); more.setText("⋮"); more.setContentDescription("更多操作");
