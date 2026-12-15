@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatTokenCount } from './formatTokenCount'
+import { formatContextWindowLabel, formatTokenCount } from './formatTokenCount'
 
 describe('formatTokenCount', () => {
   it('formats missing or invalid values as --', () => {
@@ -26,5 +26,20 @@ describe('formatTokenCount', () => {
 
   it('formats millions with an m suffix', () => {
     expect(formatTokenCount(2_400_000)).toBe('2.4m')
+  })
+})
+
+describe('formatContextWindowLabel', () => {
+  it('formats numeric and catalog-style context windows', () => {
+    expect(formatContextWindowLabel(1_000_000)).toBe('1M')
+    expect(formatContextWindowLabel('200000')).toBe('200K')
+    expect(formatContextWindowLabel('1m')).toBe('1M')
+    expect(formatContextWindowLabel('200k')).toBe('200K')
+  })
+
+  it('hides missing or invalid windows', () => {
+    expect(formatContextWindowLabel('')).toBeUndefined()
+    expect(formatContextWindowLabel('unknown')).toBeUndefined()
+    expect(formatContextWindowLabel(null)).toBeUndefined()
   })
 })

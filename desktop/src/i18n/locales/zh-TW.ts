@@ -1863,8 +1863,8 @@ export const zh: Record<TranslationKey, string> = {
   'settings.general.defaultPermissionLabel': '新會話權限模式',
   'settings.general.defaultPermissionHint': '每個會話內部仍然可以透過聊天區的權限選擇器單獨修改。',
   'settings.general.defaultPermissionScope': '每個新會話的工作區',
-  'settings.general.effortTitle': '推理強度',
-  'settings.general.effortDescription': '控制模型使用的計算量。',
+  'settings.general.effortTitle': '預設思考深度',
+  'settings.general.effortDescription': '所有模型在新會話中預設使用的思考深度；單一會話也可以在選擇模型時單獨調整。',
   'settings.general.effort.low': '低',
   'settings.general.effort.medium': '中',
   'settings.general.effort.high': '高',
@@ -2622,6 +2622,7 @@ export const zh: Record<TranslationKey, string> = {
   'model.clearSearch': '清除模型搜尋',
   'model.noMatches': '沒有匹配的模型',
   'model.effort': '推理強度',
+  'model.contextWindow': '上下文視窗',
 
   // ─── Directory Picker ──────────────────────────────────────
   'dirPicker.selectProject': '選擇專案...',

@@ -9,6 +9,15 @@ export const MODEL_REASONING_EFFORTS = [
 export type ModelReasoningEffort = (typeof MODEL_REASONING_EFFORTS)[number]
 export type ModelReasoningApiFormat = 'anthropic' | 'openai_chat' | 'openai_responses'
 
+export const DEFAULT_MODEL_REASONING_EFFORT: ModelReasoningEffort = 'medium'
+export const GENERIC_MODEL_REASONING_CAPABILITIES = [
+  'thinking',
+  'effort',
+  'adaptive_thinking',
+  'xhigh_effort',
+  'max_effort',
+] as const
+
 export const MODEL_REASONING_CAPABILITY_TIERS = [
   {
     slot: 'fable',
@@ -64,7 +73,7 @@ const GENERIC_REASONING_PROFILE: ModelReasoningProfile = {
   family: 'generic',
   apiFormats: COMPATIBLE_REASONING_API_FORMATS,
   supportedReasoningEfforts: MODEL_REASONING_EFFORTS,
-  claudeCodeCapabilities: 'thinking,effort,adaptive_thinking,xhigh_effort,max_effort',
+  claudeCodeCapabilities: GENERIC_MODEL_REASONING_CAPABILITIES.join(','),
 }
 
 // These entries preserve thinking-mode compatibility only. Effort levels are
@@ -209,6 +218,37 @@ export function resolveModelReasoningProfile(
         claudeCodeCapabilities: entry.claudeCodeCapabilities,
       }
     : GENERIC_REASONING_PROFILE
+}
+
+/**
+ * Pick the effort that should be used for a model.
+ *
+ * An explicit per-session choice wins when the model supports it. Otherwise
+ * the user's global default wins over the model's built-in default so every
+ * model follows the same default depth; when the requested default sits above
+ * the model's range, fall back to the nearest lower supported level.
+ */
+export function pickEffectiveReasoningEffort(input: {
+  requested?: ModelReasoningEffort
+  supported?: readonly ModelReasoningEffort[]
+  globalDefault?: ModelReasoningEffort
+  modelDefault?: ModelReasoningEffort
+}): ModelReasoningEffort | undefined {
+  const { supported } = input
+  if (supported !== undefined && supported.length === 0) return undefined
+  const supports = (level: ModelReasoningEffort | undefined): level is ModelReasoningEffort =>
+    level !== undefined && (supported === undefined || supported.includes(level))
+
+  if (supports(input.requested)) return input.requested
+  if (supports(input.globalDefault)) return input.globalDefault
+  if (supports(input.modelDefault)) return input.modelDefault
+  if (supported === undefined) return input.requested ?? input.globalDefault ?? input.modelDefault
+
+  const desired = input.globalDefault ?? input.requested ?? input.modelDefault
+  if (desired === undefined) return supported[0]
+  const desiredIndex = MODEL_REASONING_EFFORTS.indexOf(desired)
+  const atOrBelow = supported.filter(level => MODEL_REASONING_EFFORTS.indexOf(level) <= desiredIndex)
+  return atOrBelow.at(-1) ?? supported[0]
 }
 
 export function normalizeModelReasoningEffort(

@@ -1864,8 +1864,8 @@ export const jp: Record<TranslationKey, string> = {
   'settings.general.defaultPermissionLabel': '新しいセッションの権限モード',
   'settings.general.defaultPermissionHint': '各セッション内では、チャットの権限セレクターから個別に変更できます。',
   'settings.general.defaultPermissionScope': '各新規セッションのワークスペース',
-  'settings.general.effortTitle': '労力レベル',
-  'settings.general.effortDescription': 'モデルが使用する計算量を制御します。',
+  'settings.general.effortTitle': '既定の思考深度',
+  'settings.general.effortDescription': '新しいセッションですべてのモデルが既定で使う思考深度です。個別のセッションではモデル選択から変更できます。',
   'settings.general.effort.low': '低',
   'settings.general.effort.medium': '中',
   'settings.general.effort.high': '高',
@@ -2623,6 +2623,7 @@ export const jp: Record<TranslationKey, string> = {
   'model.clearSearch': 'モデル検索をクリア',
   'model.noMatches': '一致するモデルはありません',
   'model.effort': '労力',
+  'model.contextWindow': 'コンテキストウィンドウ',
 
   // ─── Directory Picker ──────────────────────────────────────
   'dirPicker.selectProject': 'プロジェクトを選択...',

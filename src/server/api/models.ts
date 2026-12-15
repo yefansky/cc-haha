@@ -40,6 +40,8 @@ import { CLAUDE_OFFICIAL_PROVIDER_ID } from '../types/provider.js'
 import { has1mContext, is1mContextDisabled, MODEL_CONTEXT_WINDOW_DEFAULT } from '../../utils/context.js'
 import { getBuiltInModelContextWindow, getModelContextWindowFromEnvValue } from '../../utils/model/modelContextWindows.js'
 import {
+  DEFAULT_MODEL_REASONING_EFFORT,
+  MODEL_REASONING_EFFORTS,
   getModelReasoningCapabilityOverride,
   resolveModelReasoningProfile,
   type ModelReasoningApiFormat,
@@ -78,10 +80,10 @@ const DEFAULT_MODELS = [
   },
 ] as const
 
-const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
+const EFFORT_LEVELS = MODEL_REASONING_EFFORTS
 
 const DEFAULT_MODEL = 'claude-opus-4-8'
-const DEFAULT_EFFORT = 'max'
+const DEFAULT_EFFORT = DEFAULT_MODEL_REASONING_EFFORT
 
 const settingsService = new SettingsService()
 const providerService = new ProviderService()

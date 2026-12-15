@@ -1864,8 +1864,8 @@ export const kr: Record<TranslationKey, string> = {
   'settings.general.defaultPermissionLabel': '새 세션 권한 모드',
   'settings.general.defaultPermissionHint': '각 세션 안에서는 채팅 권한 선택기에서 개별적으로 변경할 수 있습니다.',
   'settings.general.defaultPermissionScope': '각 새 세션의 작업 공간',
-  'settings.general.effortTitle': '노력 수준',
-  'settings.general.effortDescription': '모델이 사용하는 계산량을 제어합니다.',
+  'settings.general.effortTitle': '기본 사고 깊이',
+  'settings.general.effortDescription': '새 세션에서 모든 모델이 기본으로 사용하는 사고 깊이입니다. 개별 세션에서는 모델 선택기에서 변경할 수 있습니다.',
   'settings.general.effort.low': '낮음',
   'settings.general.effort.medium': '보통',
   'settings.general.effort.high': '높음',
@@ -2623,6 +2623,7 @@ export const kr: Record<TranslationKey, string> = {
   'model.clearSearch': '모델 검색 지우기',
   'model.noMatches': '일치하는 모델이 없습니다',
   'model.effort': '노력',
+  'model.contextWindow': '컨텍스트 창',
 
   // ─── Directory Picker ──────────────────────────────────────
   'dirPicker.selectProject': '프로젝트 선택...',

@@ -109,6 +109,24 @@ test('direct GPT and Codex prefixes use Responses only for advertised Codex clie
   expect(parseSeasunModels([{ ...entry, available: false }], SEASUN_DIRECT_GATEWAY)).toHaveLength(0)
 })
 
+test('Seasun catalog models keep the shared effort capabilities', () => {
+  const [entry] = parseSeasunModels([{
+    public_model: 'deepseek-v4.1-flash-1017',
+    enabled: true,
+    available: true,
+    status: 'active',
+    clients: ['claude'],
+    capabilities: ['chat'],
+  }])
+  expect(entry?.capabilities).toEqual([
+    'thinking',
+    'effort',
+    'adaptive_thinking',
+    'xhigh_effort',
+    'max_effort',
+  ])
+})
+
 test('preserves valid provider context metadata and ignores invalid values', () => {
   const entry = { public_model: 'new-model', enabled: true, available: true, status: 'active', clients: ['claude'], capabilities: [] }
   expect(parseSeasunModels([{ ...entry, context_length: 256_000 }])[0]?.contextWindow).toBe(256_000)

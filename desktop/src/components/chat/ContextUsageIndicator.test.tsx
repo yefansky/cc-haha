@@ -199,6 +199,7 @@ describe('ContextUsageIndicator request behavior', () => {
     fireEvent.click(screen.getByTestId('context-usage-indicator'))
     expect(await screen.findByTestId('context-usage-popover')).toHaveTextContent('-- / 1048.6K Tokens')
     expect(screen.getByTestId('context-usage-indicator')).toHaveTextContent('--')
+    expect(screen.getByTestId('context-window-label')).toHaveTextContent('1M')
     expect(sessionsApiMock.getInspection).not.toHaveBeenCalled()
   })
 

@@ -1863,8 +1863,8 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'settings.general.defaultPermissionLabel': 'New session permission mode',
   'settings.general.defaultPermissionHint': 'Individual sessions can still be changed from the chat permission selector.',
   'settings.general.defaultPermissionScope': 'Each new session workspace',
-  'settings.general.effortTitle': 'Effort Level',
-  'settings.general.effortDescription': 'Controls how much computation the model uses.',
+  'settings.general.effortTitle': 'Default Thinking Depth',
+  'settings.general.effortDescription': 'Default reasoning effort used by all models in new sessions. Individual sessions can still override it from the model selector.',
   'settings.general.effort.low': 'Low',
   'settings.general.effort.medium': 'Medium',
   'settings.general.effort.high': 'High',
@@ -2622,6 +2622,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'model.clearSearch': 'Clear model search',
   'model.noMatches': 'No matching models',
   'model.effort': 'Effort',
+  'model.contextWindow': 'Context window',
 
   // ─── Directory Picker ──────────────────────────────────────
   'dirPicker.selectProject': 'Select a project...',

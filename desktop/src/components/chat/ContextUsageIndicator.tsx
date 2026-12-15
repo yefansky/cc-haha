@@ -1,4 +1,5 @@
 import { buildContextBreakdown } from '../../lib/contextBreakdown'
+import { formatContextWindowLabel } from '../../lib/formatTokenCount'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { sessionsApi, type SessionContextSnapshot, type SessionContextStatus } from '../../api/sessions'
@@ -394,6 +395,9 @@ export function ContextUsageIndicator({
       : 'var(--color-surface-container-high)',
   }
   const displayPercent = displayContext ? formatPercent(percentage) : '--'
+  const fallbackWindowLabel = !displayContext && fallbackWindow !== undefined
+    ? formatContextWindowLabel(fallbackWindow)
+    : undefined
   const displayInspectionModel = !context || contextDataSessionIdRef.current === sessionId
     ? inspectionModel
     : null
@@ -543,6 +547,14 @@ export function ContextUsageIndicator({
         <span className="font-mono text-[11px] font-semibold tabular-nums">
           {displayPercent}
         </span>
+        {fallbackWindowLabel && (
+          <span
+            data-testid="context-window-label"
+            className="font-mono text-[10px] font-medium tabular-nums text-[var(--color-text-tertiary)]"
+          >
+            / {fallbackWindowLabel}
+          </span>
+        )}
       </button>
 
       {!preferSheet && detailsOpen && popoverPosition && createPortal(

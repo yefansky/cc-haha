@@ -56,9 +56,13 @@ import { GROK_DEFAULT_MAIN_MODEL } from '../../services/grokAuth/models.js'
 import { getGrokModelCatalog } from '../../services/grokAuth/modelCatalog.js'
 import { hahaGrokOAuthService } from '../services/hahaGrokOAuthService.js'
 import {
+  DEFAULT_MODEL_REASONING_EFFORT,
   getModelReasoningCapabilityOverride,
   isModelReasoningEffort,
   normalizeModelReasoningEffort,
+  pickEffectiveReasoningEffort,
+  resolveModelReasoningProfile,
+  type ModelReasoningEffort,
 } from '../../shared/modelReasoning.js'
 import { diagnosticsService } from '../services/diagnosticsService.js'
 import {
@@ -2385,7 +2389,7 @@ async function handleSetRuntimeConfig(
       }
     }
     const effortResolution = requestedEffort === undefined
-      ? { valid: true, effort: undefined }
+      ? await resolveDefaultRuntimeEffort(message.providerId, modelId, await getUserDefaultEffort())
       : await resolveRuntimeEffort(message.providerId, modelId, requestedEffort)
     if (!effortResolution.valid) {
       sendRuntimeConfigFailure(ws, requested, 'RUNTIME_CONFIG_INVALID')
@@ -5140,11 +5144,6 @@ type RuntimeSettings = {
   providerId?: string | null
 }
 
-async function getDefaultOpenAIReasoningEffort(modelId: string): Promise<string> {
-  const catalog = await getOpenAICodexModelCatalog()
-  return getOpenAIModelCatalogEntry(modelId, catalog)?.defaultReasoningEffort ?? 'medium'
-}
-
 async function getGrokReasoningEfforts(modelId: string): Promise<{
   modelId: string
   defaultEffort?: string
@@ -5199,7 +5198,7 @@ async function resolveRuntimeEffort(
   const catalogModel = provider.modelCatalog?.find(
     (entry) => entry.id.toLowerCase() === modelId.toLowerCase(),
   )
-  if (catalogModel) {
+  if (catalogModel && catalogModel.capabilities.length > 0) {
     if (!catalogModel.capabilities.includes('effort')) return { valid: false }
     if (effort === 'xhigh' && !catalogModel.capabilities.includes('xhigh_effort')) {
       return { valid: false }
@@ -5209,7 +5208,7 @@ async function resolveRuntimeEffort(
     }
   }
   const capabilitiesOverride = catalogModel
-    ? catalogModel.capabilities.join(',')
+    ? (catalogModel.capabilities.length > 0 ? catalogModel.capabilities.join(',') : undefined)
     : getModelReasoningCapabilityOverride(
         modelId,
         provider.models,
@@ -5225,6 +5224,79 @@ async function resolveRuntimeEffort(
     valid: true,
     ...(normalizedEffort ? { effort: normalizedEffort } : {}),
   }
+}
+
+function normalizeDefaultEffort(value: unknown): ModelReasoningEffort {
+  if (typeof value !== 'string') return DEFAULT_MODEL_REASONING_EFFORT
+  const trimmed = value.trim()
+  return isModelReasoningEffort(trimmed) ? trimmed : DEFAULT_MODEL_REASONING_EFFORT
+}
+
+async function getUserDefaultEffort(): Promise<ModelReasoningEffort> {
+  const settings = await settingsService.getUserSettings()
+  return normalizeDefaultEffort(settings.effort)
+}
+
+async function resolveDefaultRuntimeEffort(
+  providerId: string | null | undefined,
+  modelId: string,
+  desired: ModelReasoningEffort,
+): Promise<{ valid: true; effort?: string }> {
+  if (isGrokOfficialProviderId(providerId)) {
+    const { supportedEfforts, defaultEffort } = await getGrokReasoningEfforts(modelId)
+    const supported = supportedEfforts.filter(isModelReasoningEffort)
+    const modelDefault = defaultEffort && isModelReasoningEffort(defaultEffort) ? defaultEffort : undefined
+    const effort = pickEffectiveReasoningEffort({
+      supported,
+      globalDefault: desired,
+      modelDefault,
+    })
+    return effort ? { valid: true, effort } : { valid: true }
+  }
+  if (providerId === null || providerId === undefined) {
+    return { valid: true, effort: desired }
+  }
+  if (isOpenAIOfficialProviderId(providerId)) {
+    const catalog = await getOpenAICodexModelCatalog()
+    const model = getOpenAIModelCatalogEntry(modelId, catalog)
+    const supported = model?.supportedReasoningEfforts.filter(isModelReasoningEffort)
+    const rawModelDefault = model?.defaultReasoningEffort
+    const modelDefault = rawModelDefault && isModelReasoningEffort(rawModelDefault)
+      ? rawModelDefault
+      : undefined
+    const effort = pickEffectiveReasoningEffort({
+      supported,
+      globalDefault: desired,
+      modelDefault,
+    })
+    return effort ? { valid: true, effort } : { valid: true }
+  }
+
+  const provider = await providerService.getProvider(providerId).catch(() => null)
+  if (!provider) return { valid: true }
+  const catalogModel = provider.modelCatalog?.find(
+    (entry) => entry.id.toLowerCase() === modelId.toLowerCase(),
+  )
+  if (catalogModel && catalogModel.capabilities.length > 0 && !catalogModel.capabilities.includes('effort')) {
+    return { valid: true }
+  }
+  const capabilitiesOverride = catalogModel
+    ? (catalogModel.capabilities.length > 0 ? catalogModel.capabilities.join(',') : undefined)
+    : getModelReasoningCapabilityOverride(
+        modelId,
+        provider.models,
+        getPresetDefaultEnv(provider.presetId),
+      )
+  const profile = resolveModelReasoningProfile(
+    modelId,
+    provider.apiFormat ?? 'anthropic',
+    capabilitiesOverride,
+  )
+  const effort = pickEffectiveReasoningEffort({
+    supported: profile?.supportedReasoningEfforts,
+    globalDefault: desired,
+  })
+  return effort ? { valid: true, effort } : { valid: true }
 }
 
 function isKnownRuntimeProviderId(
@@ -5310,13 +5382,36 @@ async function getRuntimeSettings(sessionId?: string): Promise<RuntimeSettings> 
     )
     let effort = runtimeOverride.effort
     if (isOpenAIOfficialProviderId(runtimeOverride.providerId)) {
-      effort = effort ?? await getDefaultOpenAIReasoningEffort(runtimeOverride.modelId)
+      effort = effort ?? (await resolveDefaultRuntimeEffort(
+        runtimeOverride.providerId,
+        runtimeOverride.modelId,
+        await getUserDefaultEffort(),
+      )).effort
     } else if (isGrokOfficialProviderId(runtimeOverride.providerId)) {
       const grokEffort = await getGrokReasoningEfforts(runtimeOverride.modelId)
       runtimeOverride.modelId = grokEffort.modelId
-      effort = effort && grokEffort.supportedEfforts.includes(effort)
-        ? effort
-        : grokEffort.defaultEffort
+      if (effort) {
+        effort = grokEffort.supportedEfforts.includes(effort)
+          ? effort
+          : grokEffort.defaultEffort
+      } else {
+        const supported = grokEffort.supportedEfforts.filter(isModelReasoningEffort)
+        const rawModelDefault = grokEffort.defaultEffort
+        const modelDefault = rawModelDefault && isModelReasoningEffort(rawModelDefault)
+          ? rawModelDefault
+          : undefined
+        effort = pickEffectiveReasoningEffort({
+          supported,
+          globalDefault: await getUserDefaultEffort(),
+          modelDefault,
+        }) ?? grokEffort.defaultEffort
+      }
+    } else if (!effort) {
+      effort = (await resolveDefaultRuntimeEffort(
+        runtimeOverride.providerId,
+        runtimeOverride.modelId,
+        await getUserDefaultEffort(),
+      )).effort
     }
 
     return {
@@ -5360,10 +5455,7 @@ async function getDefaultRuntimeSettings(): Promise<RuntimeSettings> {
     typeof modelSettings.modelContext === 'string' && modelSettings.modelContext.trim()
       ? modelSettings.modelContext
       : undefined
-  let effort =
-    typeof userSettings.effort === 'string' && userSettings.effort.trim()
-      ? userSettings.effort
-      : undefined
+  const configuredDefaultEffort = normalizeDefaultEffort(userSettings.effort)
   const thinking = resolveDesktopThinkingMode(userSettings, resolvedActiveId)
 
   let model: string | undefined
@@ -5380,10 +5472,8 @@ async function getDefaultRuntimeSettings(): Promise<RuntimeSettings> {
     }
     if (isOpenAIOfficialProviderId(resolvedActiveId)) {
       model = model || OPENAI_DEFAULT_MAIN_MODEL
-      effort = await getDefaultOpenAIReasoningEffort(model)
     } else if (isGrokOfficialProviderId(resolvedActiveId)) {
       model = model || GROK_DEFAULT_MAIN_MODEL
-      effort = (await getGrokReasoningEfforts(model)).defaultEffort
     }
   } else {
     // No provider — pass model normally
@@ -5393,6 +5483,9 @@ async function getDefaultRuntimeSettings(): Promise<RuntimeSettings> {
         : undefined
     model = baseModel ? (modelContext ? `${baseModel}:${modelContext}` : baseModel) : undefined
   }
+  const effort = model
+    ? (await resolveDefaultRuntimeEffort(resolvedActiveId, model, configuredDefaultEffort)).effort
+    : configuredDefaultEffort
 
   return {
     permissionMode: await settingsService.getPermissionMode().catch(() => undefined),

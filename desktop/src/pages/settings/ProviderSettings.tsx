@@ -6,7 +6,7 @@ import { GripVertical } from 'lucide-react'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useProviderStore } from '../../stores/providerStore'
 import { useUIStore } from '../../stores/uiStore'
-import { useTranslation } from '../../i18n'
+import { useTranslation, type TranslationKey } from '../../i18n'
 import { Modal } from '@/components/ui/Modal'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Input } from '@/components/ui/Input'
@@ -18,6 +18,7 @@ import { SettingsPageHeader, SettingsPill } from '@/components/settings/Settings
 import { Dropdown } from '@/components/ui/Dropdown'
 import { Tooltip } from '@/components/ui/Tooltip'
 import type { SavedProvider, UpdateProviderInput, ProviderTestResult, ModelMapping, Model1mSupport, ApiFormat, ProviderAuthStrategy, ProviderModelInfo, ProviderModelsErrorCode } from '../../types/provider'
+import type { EffortLevel } from '../../types/settings'
 import { buildFetchedModelCatalog, groupProviderModels, providerModelsErrorKey } from '../../lib/providerModels'
 import { apply1mSupportToContextInput, apply1mSupportToContextInputs, getAutoCompactWindowErrorKey, getModelContextWindowErrorKey, MODEL_SLOTS, parseAutoCompactWindowInput, parseModelContextWindowsInput, type ModelContextInputs, type ModelSlot } from '../../lib/providerModelContext'
 import type { ProviderPreset } from '../../types/providerPreset'
@@ -139,6 +140,8 @@ export function ProviderSettings() {
     testProvider,
   } = useProviderStore()
   const fetchSettings = useSettingsStore((s) => s.fetchAll)
+  const effortLevel = useSettingsStore((s) => s.effortLevel)
+  const setEffort = useSettingsStore((s) => s.setEffort)
   const t = useTranslation()
   const [editingProvider, setEditingProvider] = useState<SavedProvider | null>(null)
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -223,6 +226,14 @@ export function ProviderSettings() {
     void reorderProviders(arrayMove(ids, oldIndex, newIndex))
   }
 
+  const EFFORT_OPTIONS: Array<{ value: EffortLevel; labelKey: TranslationKey }> = [
+    { value: 'low', labelKey: 'settings.general.effort.low' },
+    { value: 'medium', labelKey: 'settings.general.effort.medium' },
+    { value: 'high', labelKey: 'settings.general.effort.high' },
+    { value: 'xhigh', labelKey: 'settings.general.effort.xhigh' },
+    { value: 'max', labelKey: 'settings.general.effort.max' },
+  ]
+
   const isClaudeOfficialActive = hasLoadedProviders && activeId === null
   const isOpenAIOfficialActive = hasLoadedProviders && activeId === OPENAI_OFFICIAL_PROVIDER_ID
   const isGrokOfficialActive = hasLoadedProviders && activeId === GROK_OFFICIAL_PROVIDER_ID
@@ -252,6 +263,22 @@ export function ProviderSettings() {
           </>
         )}
       />
+
+      <div className="mb-4 rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-4 py-3">
+        <div className="mb-1 text-sm font-semibold text-[var(--color-text-primary)]">{t('settings.general.effortTitle')}</div>
+        <p className="mb-3 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.general.effortDescription')}</p>
+        <div className="flex flex-wrap gap-2" role="group" aria-label={t('settings.general.effortTitle')}>
+          {EFFORT_OPTIONS.map(({ value, labelKey }) => (
+            <SettingsPill
+              key={value}
+              selected={effortLevel === value}
+              onClick={() => void setEffort(value)}
+            >
+              {t(labelKey)}
+            </SettingsPill>
+          ))}
+        </div>
+      </div>
 
       <ProviderBusinessSections />
 

@@ -286,6 +286,10 @@ describe('providerRuntimeEnv', () => {
               id: 'dynamic-b',
               capabilities: ['thinking'],
             },
+            {
+              id: 'dynamic-c',
+              capabilities: [],
+            },
           ],
         },
       ],
@@ -296,6 +300,7 @@ describe('providerRuntimeEnv', () => {
     expect(JSON.parse(env![PROVIDER_MODEL_CAPABILITIES_ENV_KEY])).toEqual({
       'dynamic-a': 'thinking,effort,xhigh_effort,max_effort',
       'dynamic-b': 'thinking',
+      'dynamic-c': 'thinking,effort,adaptive_thinking,xhigh_effort,max_effort',
     })
   })
 

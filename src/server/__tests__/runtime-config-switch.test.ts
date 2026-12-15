@@ -109,6 +109,46 @@ it('acknowledges the actual startup model during an active turn without waiting 
   expect(starts[1]).toMatchObject({ providerId: 'b', model: 'shared' })
 })
 
+it('applies the saved default effort to TokenHub catalog models whose capabilities are empty', async () => {
+  const hub = {
+    id: 'hub',
+    name: 'hub',
+    presetId: 'seasun',
+    apiKey: 'fake-hub',
+    baseUrl: 'https://aihub.seasungame.com/aidirect',
+    apiFormat: 'anthropic',
+    models: { main: 'hub-main', haiku: 'hub-main', sonnet: 'hub-main', opus: 'hub-main' },
+    modelCatalog: [{ id: 'hub-main', capabilities: [] }],
+  }
+  providers.push(hub as any)
+  try {
+    select('hub', 'hub-main', 'hub-default')
+    await settle(() => applied('hub-default'))
+    expect(socket.sent.find((m: any) => m.type === 'runtime_config_applied' && m.requestId === 'hub-default')).toMatchObject({
+      providerId: 'hub',
+      modelId: 'hub-main',
+      effortLevel: 'medium',
+    })
+
+    running = true
+    handleWebSocket.message(socket, JSON.stringify({
+      type: 'set_runtime_config',
+      providerId: 'hub',
+      modelId: 'hub-main',
+      effortLevel: 'xhigh',
+      requestId: 'hub-xhigh',
+    }))
+    await settle(() => applied('hub-xhigh'))
+    expect(starts.at(-1)).toMatchObject({
+      providerId: 'hub',
+      model: 'hub-main',
+      effort: 'xhigh',
+    })
+  } finally {
+    providers.splice(providers.indexOf(hub as any), 1)
+  }
+})
+
 it('switches same-name models as explicit pairs and acknowledges repeated selections and legacy clients', async () => {
   select('a', 'shared', 'a1'); await settle(() => applied('a1'))
   running = true

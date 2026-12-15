@@ -494,6 +494,91 @@ describe('ModelSelector', () => {
     expect(setModel).not.toHaveBeenCalled()
   })
 
+  it('uses the shared default depth and shows the context window for DeepSeek provider models', async () => {
+    useSettingsStore.setState({
+      locale: 'en',
+      availableModels: MODELS,
+      currentModel: { id: 'deepseek-flash', name: 'deepseek-flash', description: '', context: '' },
+      activeProviderName: 'DeepSeek',
+      effortLevel: 'medium',
+    })
+    useProviderStore.setState({
+      providers: [{
+        id: 'deepseek-provider',
+        presetId: 'deepseek',
+        name: 'DeepSeek',
+        apiKey: '***',
+        baseUrl: 'https://api.deepseek.com/anthropic',
+        apiFormat: 'anthropic',
+        models: {
+          main: 'deepseek-flash',
+          haiku: 'deepseek-flash',
+          sonnet: 'deepseek-flash',
+          opus: 'deepseek-flash',
+        },
+        modelContextWindows: { 'deepseek-flash': 1_000_000 },
+      }],
+      activeId: 'deepseek-provider',
+      hasLoadedProviders: true,
+      isLoading: false,
+    })
+
+    render(<ModelSelector runtimeKey="session-deepseek" />)
+
+    expect(screen.getByRole('button', { name: 'Effort: Medium' })).toBeInTheDocument()
+    await clickByRole(/deepseek-flash/i)
+    const dropdown = await screen.findByTestId('model-selector-dropdown')
+    expect(within(dropdown).getByText('1M')).toBeInTheDocument()
+    fireEvent.click(within(dropdown).getByRole('button', { name: /deepseek-flash/i }))
+    expect(useSessionRuntimeStore.getState().selections['session-deepseek']).toEqual({
+      providerId: 'deepseek-provider',
+      modelId: 'deepseek-flash',
+      effortLevel: 'medium',
+    })
+  })
+
+  it('shows effort controls for TokenHub catalog models with empty capabilities', async () => {
+    useSettingsStore.setState({
+      locale: 'en',
+      availableModels: MODELS,
+      currentModel: { id: 'deepseek-v4.1-flash-1017', name: 'deepseek-v4.1-flash-1017', description: '', context: '' },
+      activeProviderName: 'Seasun Token Hub',
+      effortLevel: 'medium',
+    })
+    useProviderStore.setState({
+      providers: [{
+        id: 'seasun-provider',
+        presetId: 'seasun',
+        name: 'Seasun Token Hub',
+        apiKey: '***',
+        baseUrl: 'https://aihub.seasungame.com/aidirect',
+        apiFormat: 'anthropic',
+        models: {
+          main: 'deepseek-v4.1-flash-1017',
+          haiku: 'deepseek-v4.1-flash-1017',
+          sonnet: 'deepseek-v4.1-flash-1017',
+          opus: 'deepseek-v4.1-flash-1017',
+        },
+        modelCatalog: [{ id: 'deepseek-v4.1-flash-1017', capabilities: [] }],
+      }],
+      activeId: 'seasun-provider',
+      hasLoadedProviders: true,
+      isLoading: false,
+    })
+
+    render(<ModelSelector runtimeKey="session-tokenhub" />)
+
+    expect(screen.getByRole('button', { name: 'Effort: Medium' })).toBeInTheDocument()
+    await clickByRole('Effort: Medium')
+    expect(screen.getAllByTestId('reasoning-effort-stop')).toHaveLength(5)
+    fireEvent.keyDown(screen.getByRole('slider', { name: 'Effort' }), { key: 'ArrowRight' })
+    expect(useSessionRuntimeStore.getState().selections['session-tokenhub']).toEqual({
+      providerId: 'seasun-provider',
+      modelId: 'deepseek-v4.1-flash-1017',
+      effortLevel: 'high',
+    })
+  })
+
   it('renders discovered provider models with their declared effort levels', async () => {
     useSettingsStore.setState({
       locale: 'en',

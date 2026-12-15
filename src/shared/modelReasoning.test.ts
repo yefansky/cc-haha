@@ -4,6 +4,7 @@ import {
   getClaudeCodeModelCapabilities,
   getModelReasoningCapabilityOverride,
   normalizeModelReasoningEffort,
+  pickEffectiveReasoningEffort,
   resolveModelReasoningProfile,
 } from './modelReasoning.js'
 
@@ -89,5 +90,27 @@ describe('model reasoning capability pass-through', () => {
       'anthropic',
       capabilities,
     )).toBeUndefined()
+  })
+
+  test('prefers an explicit choice, then the shared global default, then clamps to model support', () => {
+    expect(pickEffectiveReasoningEffort({
+      requested: 'low',
+      supported: ['low', 'medium', 'high'],
+      globalDefault: 'high',
+      modelDefault: 'medium',
+    })).toBe('low')
+    expect(pickEffectiveReasoningEffort({
+      supported: ['low', 'medium', 'high'],
+      globalDefault: 'medium',
+      modelDefault: 'low',
+    })).toBe('medium')
+    expect(pickEffectiveReasoningEffort({
+      supported: ['low', 'medium', 'high'],
+      globalDefault: 'max',
+    })).toBe('high')
+    expect(pickEffectiveReasoningEffort({
+      supported: [],
+      globalDefault: 'medium',
+    })).toBeUndefined()
   })
 })

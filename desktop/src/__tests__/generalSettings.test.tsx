@@ -1695,6 +1695,10 @@ describe('Settings > Providers tab', () => {
     useUIStore.setState({ activeSettingsTab: 'providers', pendingSettingsTab: null, toasts: [] })
     useSettingsStore.setState({
       locale: 'en',
+      effortLevel: 'medium',
+      setEffort: vi.fn().mockImplementation(async (effortLevel: 'low' | 'medium' | 'high' | 'xhigh' | 'max') => {
+        useSettingsStore.setState({ effortLevel })
+      }),
       fetchAll: vi.fn().mockResolvedValue(undefined),
     })
     providerStoreState.providers = [
@@ -1717,6 +1721,17 @@ describe('Settings > Providers tab', () => {
     providerStoreState.providerOrder = ['provider-1', 'claude-official', 'openai-official', 'grok-official']
     providerStoreState.activeId = null
     providerStoreState.hasLoadedProviders = true
+  })
+
+  it('lets the user choose the default thinking depth for all providers and models', () => {
+    render(<Settings />)
+
+    const group = screen.getByRole('group', { name: 'Default Thinking Depth' })
+    expect(within(group).getByRole('button', { name: 'Medium' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(group).getByRole('button', { name: 'Low' }))
+
+    expect(useSettingsStore.getState().setEffort).toHaveBeenCalledWith('low')
+    expect(useSettingsStore.getState().effortLevel).toBe('low')
   })
 
   it('outlines the default provider in terracotta rather than the focus color', () => {

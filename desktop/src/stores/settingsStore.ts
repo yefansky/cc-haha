@@ -185,7 +185,7 @@ applyDocumentLocale(initialLocale)
 export const useSettingsStore = create<SettingsStore>((set, get) => ({
   permissionMode: 'default',
   currentModel: null,
-  effortLevel: 'max',
+  effortLevel: 'medium',
   thinkingEnabled: true,
   autoMemoryEnabled: false,
   autoDreamEnabled: false,

@@ -1,4 +1,5 @@
 import type { ProviderModelCatalogEntry } from '../../types/provider.js'
+import { GENERIC_MODEL_REASONING_CAPABILITIES } from '../../../shared/modelReasoning.js'
 import { ApiError } from '../../middleware/errorHandler.js'
 
 export type SeasunManagerCredentials = { accessToken: string; refreshToken?: string }
@@ -61,7 +62,7 @@ export function parseSeasunModels(raw: unknown, baseUrl = SEASUN_GATEWAY): Provi
     // provider's explicit value can override the official fallback.
     const contextWindow = typeof value.context_length === 'number' && Number.isSafeInteger(value.context_length) && value.context_length >= 16_000 && value.context_length <= 10_000_000
       ? value.context_length : undefined
-    return [{ id: value.public_model, capabilities: [], ...(contextWindow !== undefined ? { contextWindow } : {}), transport: {
+    return [{ id: value.public_model, capabilities: [...GENERIC_MODEL_REASONING_CAPABILITIES], ...(contextWindow !== undefined ? { contextWindow } : {}), transport: {
       apiFormat, endpoint: seasunModelEndpoint(baseUrl, apiFormat),
       ...(apiFormat !== 'anthropic' ? { features: { preserveReasoning: true, strictStream: true } } : {}),
     } } satisfies ProviderModelCatalogEntry]

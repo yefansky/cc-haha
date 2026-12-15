@@ -288,13 +288,20 @@ function buildImageGenerationManagedEnv(
 }
 
 function buildProviderModelCapabilitiesEnv(
-  modelCatalog: SavedProvider['modelCatalog'],
+  provider: Pick<SavedProvider, 'modelCatalog' | 'apiFormat'>,
 ): Record<string, string> {
+  const modelCatalog = provider.modelCatalog
   if (!modelCatalog?.length) return {}
   const capabilityMap = Object.fromEntries(
-    modelCatalog
-      .filter((model) => model.capabilities.length > 0)
-      .map((model) => [model.id, model.capabilities.join(',')]),
+    modelCatalog.map((model) => [
+      model.id,
+      model.capabilities.length > 0
+        ? model.capabilities.join(',')
+        : getClaudeCodeModelCapabilities(
+            model.id,
+            model.transport?.apiFormat ?? provider.apiFormat ?? 'anthropic',
+          ),
+    ]),
   )
   return Object.keys(capabilityMap).length > 0
     ? { [PROVIDER_MODEL_CAPABILITIES_ENV_KEY]: JSON.stringify(capabilityMap) }
@@ -496,7 +503,7 @@ export function buildProviderManagedEnv(
   return {
     ...providerCapabilityEnv,
     ...omitAuthEnv(presetDefaultEnv),
-    ...buildProviderModelCapabilitiesEnv(provider.modelCatalog),
+    ...buildProviderModelCapabilitiesEnv(provider),
     ...(provider.autoCompactWindow !== undefined && {
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(provider.autoCompactWindow),
     }),

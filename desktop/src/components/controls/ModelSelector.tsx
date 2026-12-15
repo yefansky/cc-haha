@@ -37,8 +37,10 @@ import {
   getModelReasoningCapabilityOverride,
   isModelReasoningEffort,
   normalizeModelReasoningEffort,
+  pickEffectiveReasoningEffort,
   resolveModelReasoningProfile,
 } from '../../../../src/shared/modelReasoning'
+import { formatContextWindowLabel } from '../../lib/formatTokenCount'
 
 type ProviderChoice = {
   providerId: string | null
@@ -78,6 +80,9 @@ const DROPDOWN_MIN_HEIGHT = 180
 const PROVIDER_PRESET_DEFAULT_ENVS = new Map(
   BUNDLED_PROVIDER_PRESETS.map(preset => [preset.id, preset.defaultEnv ?? {}]),
 )
+const PROVIDER_PRESET_MODEL_CONTEXT_WINDOWS = new Map(
+  BUNDLED_PROVIDER_PRESETS.map(preset => [preset.id, preset.modelContextWindows ?? {}]),
+)
 
 function getProviderModelCapabilityOverride(
   provider: SavedProvider,
@@ -88,6 +93,20 @@ function getProviderModelCapabilityOverride(
     provider.models,
     PROVIDER_PRESET_DEFAULT_ENVS.get(provider.presetId) ?? {},
   )
+}
+
+function getProviderModelContext(
+  provider: SavedProvider,
+  modelId: string,
+  catalogContext?: number,
+): string {
+  const candidates = [modelId, modelId.replace(/\[1m\]$/i, '').replace(/:1m$/i, '')]
+  const presetWindows = PROVIDER_PRESET_MODEL_CONTEXT_WINDOWS.get(provider.presetId) ?? {}
+  for (const candidate of candidates) {
+    const configured = provider.modelContextWindows?.[candidate] ?? presetWindows[candidate]
+    if (configured) return String(configured)
+  }
+  return catalogContext ? String(catalogContext) : ''
 }
 
 function officialChoices(
@@ -122,25 +141,26 @@ function buildProviderModels(
 ): ModelInfo[] {
   if (provider.modelCatalog?.length) {
     return provider.modelCatalog.map((model) => {
-      const supportsEffort = model.capabilities.includes('effort')
-      const supportedReasoningEfforts: ReasoningEffortLevel[] = supportsEffort
-        ? [
-            'low',
-            'medium',
-            'high',
-            ...(model.capabilities.includes('xhigh_effort') ? ['xhigh' as const] : []),
-            ...(model.capabilities.includes('max_effort') ? ['max' as const] : []),
-          ]
-        : []
+      const capabilitiesOverride = model.capabilities.length > 0
+        ? model.capabilities.join(',')
+        : undefined
+      const reasoningProfile = resolveModelReasoningProfile(
+        model.id,
+        model.transport?.apiFormat ?? provider.apiFormat,
+        capabilitiesOverride,
+      )
+      const supportedReasoningEfforts: ReasoningEffortLevel[] = [
+        ...(reasoningProfile?.supportedReasoningEfforts ?? []),
+      ]
       return {
         id: model.id,
         name: model.name ?? model.id,
         description: model.description ?? '',
-        context: provider.modelContextWindows?.[model.id]
-          ? String(provider.modelContextWindows[model.id])
-          : '',
+        context: getProviderModelContext(provider, model.id, model.contextWindow),
         supportedReasoningEfforts,
-        ...(supportsEffort ? { defaultReasoningEffort: 'high' as const } : {}),
+        ...(reasoningProfile?.defaultReasoningEffort
+          ? { defaultReasoningEffort: reasoningProfile.defaultReasoningEffort }
+          : {}),
       }
     })
   }
@@ -175,7 +195,7 @@ function buildProviderModels(
       id: entry.id,
       name: entry.id,
       description: entry.labels.join(' · '),
-      context: '',
+      context: getProviderModelContext(provider, entry.id),
       supportedReasoningEfforts: [...(reasoningProfile?.supportedReasoningEfforts ?? [])],
       ...(reasoningProfile?.defaultReasoningEffort
         ? { defaultReasoningEffort: reasoningProfile.defaultReasoningEffort }
@@ -494,9 +514,14 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const selectedRuntimeEffort = selectedRuntimeModel
     ? supportedRuntimeEfforts?.length === 0
       ? undefined
-      : activeRuntimeSelection?.effortLevel
-        ?? selectedRuntimeModel.defaultReasoningEffort
-        ?? effortLevel
+      : supportedRuntimeEfforts === undefined
+        ? activeRuntimeSelection?.effortLevel ?? effortLevel ?? selectedRuntimeModel.defaultReasoningEffort
+        : pickEffectiveReasoningEffort({
+            requested: activeRuntimeSelection?.effortLevel,
+            supported: supportedRuntimeEfforts,
+            globalDefault: effortLevel,
+            modelDefault: selectedRuntimeModel.defaultReasoningEffort,
+          })
     : undefined
   const runtimeEffortOptions = supportedRuntimeEfforts === undefined
     ? EFFORT_OPTIONS.filter((option) => option.value !== 'xhigh')
@@ -687,14 +712,12 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                             : undefined
                           const nextEffort = supportedEfforts === undefined
                             ? explicitEffort ?? effortLevel
-                            : supportedEfforts.length
-                              ? supportedProviderEffort
-                                ?? (explicitEffort && supportedEfforts.includes(explicitEffort)
-                                ? explicitEffort
-                                : supportedEfforts.includes(effortLevel)
-                                  ? effortLevel
-                                  : model.defaultReasoningEffort ?? supportedEfforts[0])
-                              : undefined
+                            : pickEffectiveReasoningEffort({
+                                requested: supportedProviderEffort ?? explicitEffort,
+                                supported: supportedEfforts,
+                                globalDefault: effortLevel,
+                                modelDefault: model.defaultReasoningEffort,
+                              })
                           handleRuntimeSelect({
                             providerId: choice.providerId,
                             modelId: model.id,
@@ -724,6 +747,14 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                             )}
                           </div>
 
+                          {formatContextWindowLabel(model.context) && (
+                            <span
+                              title={t('model.contextWindow')}
+                              className="flex-shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-border)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--color-text-tertiary)]"
+                            >
+                              {formatContextWindowLabel(model.context)}
+                            </span>
+                          )}
                           {isSelected && (
                             <span className="material-symbols-outlined flex-shrink-0 text-[16px] text-[var(--color-brand)]">check</span>
                           )}
@@ -769,6 +800,14 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                       )}
                     </div>
 
+                    {formatContextWindowLabel(model.context) && (
+                      <span
+                        title={t('model.contextWindow')}
+                        className="flex-shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-border)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--color-text-tertiary)]"
+                      >
+                        {formatContextWindowLabel(model.context)}
+                      </span>
+                    )}
                     {isSelected && (
                       <span className="material-symbols-outlined flex-shrink-0 text-[16px] text-[var(--color-brand)]">check</span>
                     )}
