@@ -3704,6 +3704,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         if (msg.state !== 'idle') ensureElapsedTimer()
         if (msg.state === 'idle') {
           clearElapsedTimer()
+          const stopped = get().sessions[sessionId]
+          // A mobile client may have missed terminal events while suspended.
+          // Idle alone cannot prove that a background agent has stopped.
+          if (stopped?.stopAllSubagentsRequested && hasRunningSubagentTasks(stopped.backgroundAgentTasks)) {
+            void get().reloadHistory(sessionId, {
+              messages: stopped.messages,
+              backgroundAgentTasks: stopped.backgroundAgentTasks,
+            })
+          }
         }
         // Sync tab status
         useTabStore.getState().updateTabStatus(
@@ -4879,6 +4888,12 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         }
         if ((msg.subtype === 'task_started' || msg.subtype === 'task_progress') && msg.data && typeof msg.data === 'object') {
           const taskEvent = normalizeBackgroundAgentTaskEvent(msg.data, msg.subtype)
+          if (taskEvent && msg.subtype === 'task_progress' && get().sessions[sessionId]?.stopAllSubagentsRequested) {
+            const previous = get().sessions[sessionId]?.backgroundAgentTasks?.[taskEvent.taskId]
+            if (previous && previous.status !== 'running' &&
+                (previous.taskType === 'local_agent' || previous.taskType === 'remote_agent') &&
+                (!taskEvent.toolUseId || previous.toolUseId === taskEvent.toolUseId)) break
+          }
           if (taskEvent) {
             const now = Date.now()
             let shouldUpdateIdleTabStatus = false

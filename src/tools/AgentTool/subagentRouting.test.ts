@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { buildExternalSubagentArgs, buildExternalSubagentEnv, classifySubagentFailure, executeRoutedSubagentProcess, resolveExternalSubagentCommand, runRoutedSubagent } from './subagentRouting.js'
+import { delegatedReadRules, buildExternalSubagentArgs, buildExternalSubagentEnv, classifySubagentFailure, executeRoutedSubagentProcess, resolveExternalSubagentCommand, runRoutedSubagent } from './subagentRouting.js'
 
 let directory: string
 const saved = { ...process.env }
@@ -325,4 +325,37 @@ test('cc-haha resolves the DeepSeek alias before launching a locked Flash child'
   } finally {
     await writeFile(path, before)
   }
+})
+
+test('routed child can only read the named parent file outside the workspace', async () => {
+  const { getEmptyToolPermissionContext } = await import('../../Tool.js')
+  const { checkReadPermissionForTool } = await import('../../utils/permissions/filesystem.js')
+  const { tmpdir } = await import('node:os')
+  const temp = await mkdtemp(join(tmpdir(), 'outside-read-'))
+  const file = join(temp, '说明书.md')
+  await writeFile(file, 'fixture')
+  const rules = delegatedReadRules([file, join(directory, 'calls')], '只读 ' + file.replaceAll('\\', '/'), 'bypassPermissions')
+  expect(rules).toHaveLength(1)
+  expect(delegatedReadRules([file], file, 'plan')).toEqual([])
+  const result = await runRoutedSubagent({ ...options(), permissions: { deny: [], ask: [], planMode: false, readRules: rules } })
+  const args = JSON.parse(result.split('\n').slice(1).join('\n')).args
+  const allow = JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow
+  const check = (path: string, deny: string[] = []) => checkReadPermissionForTool(
+    { name: 'Read', getPath: () => path } as never, {},
+    { ...getEmptyToolPermissionContext(), mode: 'dontAsk', alwaysAllowRules: { flagSettings: allow },
+      alwaysDenyRules: { flagSettings: deny } },
+  ).behavior
+  const globals = globalThis as typeof globalThis & { MACRO?: { VERSION: string } }
+  const previous = globals.MACRO
+  try {
+    globals.MACRO ??= { VERSION: 'test' }
+    expect(check(join(temp, 'other.md'))).toBe('ask')
+    expect(check(file)).toBe('allow')
+    expect(check(file, rules)).toBe('deny')
+  } finally {
+    if (!previous) delete globals.MACRO
+    await rm(temp, { recursive: true })
+  }
+  expect(allow).toEqual(rules)
+  expect(allow[0]).not.toContain('*')
 })

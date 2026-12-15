@@ -12359,6 +12359,30 @@ describe('chatStore activity state survival across reload paths', () => {
     ).toMatchObject({ status: 'running' })
   })
 
+  it('reconciles missed agent completion on stop acknowledgement and ignores late progress', async () => {
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      messages: [], taskNotifications: [{
+        taskId: 'agent-task-1', toolUseId: 'tool-use-1', status: 'completed',
+        timestamp: '2026-12-15T14:16:54.186Z',
+      }],
+    } as never)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'idle', backgroundAgentTasks: {
+        'agent-task-1': { ...runningTask, taskType: 'local_agent', toolUseId: 'tool-use-1' },
+      },
+    }) } })
+    const store = useChatStore.getState()
+    store.stopGeneration(TEST_SESSION_ID)
+    store.handleServerMessage(TEST_SESSION_ID, { type: 'status', state: 'idle' })
+    const task = () => useChatStore.getState().sessions[TEST_SESSION_ID]?.backgroundAgentTasks?.['agent-task-1']
+    await vi.waitFor(() => expect(task()?.status).toBe('completed'))
+    store.handleServerMessage(TEST_SESSION_ID, {
+      type: 'system_notification', subtype: 'task_progress',
+      data: { task_id: 'agent-task-1', task_type: 'local_agent', tool_use_id: 'tool-use-1' },
+    })
+    expect(task()?.status).toBe('completed')
+  })
+
   it('reloadHistory still lets transcript terminal state reconcile a stopped task', async () => {
     vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
       messages: [],

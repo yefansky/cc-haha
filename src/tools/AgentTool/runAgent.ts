@@ -46,6 +46,7 @@ import { createAttachmentMessage } from '../../utils/attachments.js'
 import { AbortError } from '../../utils/errors.js'
 import { getDisplayPath } from '../../utils/file.js'
 import {
+  cacheKeys,
   cloneFileStateCache,
   createFileStateCacheWithSizeLimit,
   READ_FILE_STATE_CACHE_SIZE,
@@ -802,7 +803,7 @@ export async function* runAgent({
     const routed = forceIsolatedRuntime || provider !== undefined || cli !== undefined ||
       (model !== undefined && resolvedAgentModel !== toolUseContext.options.mainLoopModel)
     const messages = routed ? (async function* () {
-      const { runRoutedSubagent } = await import('./subagentRouting.js')
+      const { runRoutedSubagent, delegatedReadRules } = await import('./subagentRouting.js')
       const content = await runRoutedSubagent({
         model: resolvedAgentModel,
         parentModel: toolUseContext.options.mainLoopModel,
@@ -824,6 +825,11 @@ export async function* runAgent({
           deny: Object.values(agentGetAppState().toolPermissionContext.alwaysDenyRules).flat(),
           ask: Object.values(agentGetAppState().toolPermissionContext.alwaysAskRules).flat(),
           planMode: agentGetAppState().toolPermissionContext.mode === 'plan',
+          readRules: delegatedReadRules(
+            cacheKeys(toolUseContext.readFileState),
+            promptMessages.map(m => m.type === 'user' && typeof m.message.content === 'string' ? m.message.content : '').join('\n'),
+            agentGetAppState().toolPermissionContext.mode,
+          ),
         },
       })
       yield createAssistantMessage({ content })

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { realpathSync, existsSync, readdirSync, statSync } from 'node:fs'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { buildNativeHeadlessCommand } from '../../entrypoints/ccHaha.js'
 import type { EffortValue } from '../../utils/effort.js'
@@ -13,6 +13,28 @@ import type { SavedProvider } from '../../server/types/provider.js'
 import { getProviderModelCapability } from '../../utils/model/providerModelCapabilities.js'
 import { getManagedEnvKeys } from '../../server/services/providerRuntimeEnv.js'
 
+// The non-interactive child cannot prompt. Pass only literal files already
+// read by the unrestricted parent and named in this assignment, never a directory.
+export function delegatedReadRules(paths: string[], assignment: string, mode: string): string[] {
+  if (mode !== 'bypassPermissions') return []
+  const text = assignment.replaceAll('\\', '/')
+  const rules: string[] = []
+  for (const path of paths) {
+    const normalized = path.replaceAll('\\', '/')
+    if (!isAbsolute(path) || normalized.startsWith('//') || /[*?[\]()\r\n]/.test(normalized)) continue
+    const start = text.indexOf(normalized)
+    if (start < 0) continue
+    const next = text[start + normalized.length]
+    if (next && !/[\s，。；、：！？”’」】,;:!"'）)\x60]/.test(next)) continue
+    try {
+      if (realpathSync.native(path) !== path || !statSync(path).isFile()) continue
+    } catch { continue }
+    rules.push('Read(/' + normalized.replace(/^([A-Za-z]):\//, '/$1/') + ')')
+    if (rules.length === 16) break
+  }
+  return rules
+}
+
 export type RoutedSubagentOptions = {
   model: string
   effort?: EffortValue
@@ -24,7 +46,7 @@ export type RoutedSubagentOptions = {
   parentModel: string
   allowedTools?: string[]
   maxTurns?: number
-  permissions?: { deny: string[]; ask: string[]; planMode: boolean }
+  permissions?: { deny: string[]; ask: string[]; planMode: boolean; readRules?: string[] }
   thinkingConfig?: ThinkingConfig
 }
 
@@ -236,8 +258,11 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
       const readOnlyTools = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch'])
       const toolNames = (options.allowedTools ?? []).filter(name => !options.permissions?.planMode || readOnlyTools.has(name))
       const args = ['--print', '--model', options.model, '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--permission-mode', 'dontAsk', '--tools', toolNames.join(',')]
-      const settings: { permissions?: { deny: string[]; ask: string[] }; alwaysThinkingEnabled?: boolean } = {}
+      const settings: { permissions?: { deny: string[]; ask: string[]; allow?: string[] }; alwaysThinkingEnabled?: boolean } = {}
       if (options.permissions) settings.permissions = { deny: options.permissions.deny, ask: options.permissions.ask }
+      if (settings.permissions && options.permissions?.readRules?.length && !options.permissions.planMode && toolNames.includes('Read')) {
+        settings.permissions.allow = options.permissions.readRules
+      }
       if (options.thinkingConfig) {
         settings.alwaysThinkingEnabled = options.thinkingConfig.type !== 'disabled'
         if (options.thinkingConfig.type === 'adaptive') delete env.MAX_THINKING_TOKENS
