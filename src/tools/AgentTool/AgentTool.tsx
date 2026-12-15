@@ -87,7 +87,7 @@ const baseInputSchema = lazySchema(() => z.object({
   subagent_type: z.string().optional().describe('The type of specialized agent to use for this task'),
   model: z.string().trim().min(1).optional().describe('Exact model ID or supported alias for this agent. If omitted, inherits the parent model. Discover available IDs rather than guessing.'),
   effort: z.union([z.enum([...EFFORT_LEVELS, 'middle']), z.number().int()]).optional().describe('Reasoning effort for this agent. middle means medium. If omitted, inherits the parent effort.'),
-  provider: z.string().trim().min(1).optional().describe('Saved provider ID or unique alias. Explicit selection locks this provider: report failure rather than switching. If omitted, prefer the parent provider and allow fallback.'),
+  provider: z.string().trim().min(1).optional().describe('Saved provider ID or unique alias (deepseek, kscc, tokenhub). Omit for default routing. Never guess a provider from a model ID. Explicit selection locks this provider: report failure rather than switching. If omitted, prefer the parent provider and allow fallback.'),
   cli: z.enum(['cc-haha', 'kscc', 'cursor', 'grok', 'codex']).optional().describe('Optional CLI backend. Omit to use the native agent mechanism. External CLI availability and model/effort support are checked; failures are returned for replanning.'),
   run_in_background: z.boolean().optional().describe('Set to true to run this agent in the background. You will be notified when it completes.')
 }));

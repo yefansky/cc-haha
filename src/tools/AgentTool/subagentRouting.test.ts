@@ -302,3 +302,27 @@ test('Windows app installations are discoverable without PATH and npm wrappers n
   await writeFile(join(app, 'npm', 'kscc'), '#!/bin/sh\n')
   expect(resolveExternalSubagentCommand('kscc', { ...env, PATH: join(app, 'npm') })).toEqual([kscc])
 })
+
+test('cc-haha resolves the DeepSeek alias before launching a locked Flash child', async () => {
+  const path = join(directory, 'cc-haha/providers.json')
+  const before = await readFile(path, 'utf8')
+  const config = JSON.parse(before)
+  const provider = { ...config.providers[0], id: 'saved-id', presetId: 'deepseek', models: { ...config.providers[0].models, main: 'deepseek-flash' } }
+  config.providers.push(provider)
+  const request = { ...options(), cli: 'cc-haha', model: 'deepseek-flash', effort: 'medium' as const, provider: 'deepseek' }
+  try {
+    await writeFile(path, JSON.stringify(config))
+    for (const alias of ['deepseek', 'DeepSeek']) {
+      const result = await runRoutedSubagent({ ...request, provider: alias })
+      expect(result).toContain('"provider":"saved-id"')
+      expect(result).toContain('"--model","deepseek-flash"')
+      expect(result).toContain('"effort":"medium"')
+    }
+    config.providers.push({ ...provider, id: 'second' })
+    await writeFile(path, JSON.stringify(config))
+    await expect(runRoutedSubagent(request)).rejects.toMatchObject({ code: 'AMBIGUOUS_PROVIDER' })
+    await expect(runRoutedSubagent({ ...request, provider: 'default' })).rejects.toMatchObject({ code: 'INVALID_PROVIDER' })
+  } finally {
+    await writeFile(path, before)
+  }
+})

@@ -307,3 +307,10 @@ test('stale crashed-process locks recover; a live lock has a bounded wait and ma
   expect(Date.now() - started).toBeLessThan(15_000)
   expect(calls).toBe(1)
 }, 20_000)
+
+test('DeepSeek discovery advertises a route alias without enabling enterprise login', async () => {
+  const saved = await new ProviderService().addProvider({ presetId: 'deepseek', name: 'DeepSeek', apiKey: 'fake-key',
+    baseUrl: 'https://example.invalid', apiFormat: 'openai_chat', models: { main: 'deepseek-flash', haiku: '', sonnet: '', opus: '' } })
+  expect((await listHeadlessProviders()).providers[0]).toMatchObject({ id: saved.id, alias: 'deepseek', capabilities: { login: 'manual' } })
+  await expect(loginHeadlessProvider('deepseek', {})).rejects.toMatchObject({ code: 'LOGIN_UNSUPPORTED' })
+})

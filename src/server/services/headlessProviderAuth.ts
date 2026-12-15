@@ -13,8 +13,14 @@ export class HeadlessProviderError extends Error {
   constructor(public readonly code: string, message: string) { super(message); this.name = 'HeadlessProviderError' }
 }
 
-const aliasPreset = (reference: string) => reference === 'kscc' ? 'kscc' : reference === 'tokenhub' ? 'seasun' : undefined
-const providerAlias = (preset: string) => preset === 'kscc' ? 'kscc' : preset === 'seasun' ? 'tokenhub' : undefined
+const providerAliases = [
+  { alias: 'kscc', preset: 'kscc' },
+  { alias: 'tokenhub', preset: 'seasun' },
+  { alias: 'deepseek', preset: 'deepseek' },
+] as const
+const aliasPreset = (reference: string) => providerAliases.find(entry => entry.alias === reference.toLowerCase())?.preset
+const providerAlias = (preset: string) => providerAliases.find(entry => entry.preset === preset)?.alias
+const hasEnterpriseLogin = (preset: string) => preset === 'kscc' || preset === 'seasun'
 const metadataSecrets = (providers: SavedProvider[]) => providers.flatMap(provider => [provider.apiKey, provider.imageGeneration?.apiKey]).filter((value): value is string => !!value)
 
 /** Shared query-output guard. Credentials remain private to this local read. */
@@ -26,7 +32,7 @@ export async function redactHeadlessProviderMetadata<T>(value: T): Promise<T> {
 }
 
 export type HeadlessProviderSummary = {
-  id: string; provider_id: string; name: string; preset: string; alias?: 'kscc' | 'tokenhub'
+  id: string; provider_id: string; name: string; preset: string; alias?: typeof providerAliases[number]['alias']
   configured: true; active: boolean; status: 'configured'; credential_status: 'present' | 'unknown'
   capabilities: { run: boolean; run_status: 'supported' | 'unsupported'; run_reason: string; models: 'remote' | 'local'; pricing: 'unknown'; usage: 'local_tokens_and_account_quota' | 'local_tokens'; login: 'enterprise' | 'manual' }
 }
@@ -43,7 +49,7 @@ export async function listHeadlessProviders(): Promise<{ schema_version: 2; prov
         run_status: !provider.runtimeKind || provider.runtimeKind === 'anthropic_compatible' ? 'supported' : 'unsupported',
         run_reason: !provider.runtimeKind || provider.runtimeKind === 'anthropic_compatible' ? '沿现有API兼容运行时；当前账号和模型可用性仍需分别核验' : '独立命令行尚未支持此专用OAuth运行时；配置仍可查询，不自动启动其他授权流程',
         models: providerIntegrations.forPreset(provider.presetId)?.fetchModelCatalog ? 'remote' : 'local', pricing: 'unknown',
-        usage: provider.presetId === 'seasun' ? 'local_tokens_and_account_quota' : 'local_tokens', login: providerAlias(provider.presetId) ? 'enterprise' : 'manual' },
+        usage: provider.presetId === 'seasun' ? 'local_tokens_and_account_quota' : 'local_tokens', login: hasEnterpriseLogin(provider.presetId) ? 'enterprise' : 'manual' },
     })) }, metadataSecrets(index.providers))
   } catch (error) { throw safeError(error) }
 }
@@ -138,7 +144,7 @@ export async function loginHeadlessProvider(name: HeadlessProviderName, options:
   try { selected = await selectHeadlessProvider(name) } catch (error) {
     if (!(error instanceof HeadlessProviderError) || error.code !== 'LOGIN_REQUIRED' || name !== 'kscc') throw error
   }
-  if (selected && !providerAlias(selected.presetId)) throw new HeadlessProviderError('LOGIN_UNSUPPORTED', '此服务商需在原有配置界面或客户端手动授权；命令行不创建新的登录流程')
+  if (selected && !hasEnterpriseLogin(selected.presetId)) throw new HeadlessProviderError('LOGIN_UNSUPPORTED', '此服务商需在原有配置界面或客户端手动授权；命令行不创建新的登录流程')
   const completed = async () => redactHeadlessProviderMetadata({ schema_version: 2 as const, provider: name, provider_id: (await selectHeadlessProvider(name)).id, logged_in: true as const })
   try {
     options.signal?.throwIfAborted()
