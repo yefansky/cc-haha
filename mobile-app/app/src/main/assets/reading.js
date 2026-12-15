@@ -174,6 +174,12 @@ function showReading(serialized) {
     if (view.colorScheme) root.style.colorScheme = view.colorScheme;
     cacheStyles.textContent = view.css;
     shell.append(passiveView(view.html));
+    // The cached page is passive: an open mobile drawer cannot be closed here.
+    // Normalize older snapshots as well as newly captured ones without touching live UI state.
+    shell.querySelectorAll('[data-testid="sidebar-backdrop"], .sidebar-shell--mobile').forEach(node => node.remove());
+    const contentArea = shell.querySelector('#content-area');
+    if (contentArea) contentArea.dataset.sidebarState = 'closed';
+    shell.querySelector('[data-testid="mobile-sidebar-toggle"]')?.remove();
     const heading = shell.querySelector('[data-reading-session-title]');
     if (heading) heading.textContent = page.title;
     scroller = shell.querySelector('[data-reading-scroll]');
