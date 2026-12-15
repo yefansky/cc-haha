@@ -298,6 +298,34 @@ describe('replace-user-turn transcript transaction', () => {
     expect(await replacementArtifacts(rawDuplicateFixture.transcriptDir)).toEqual([])
   })
 
+  it('prunes only detached task notifications on edit, rewind and historical reads', async () => {
+    const fixture = await createFixture()
+    const entries = fixture.raw.trim().split('\n').map(line => JSON.parse(line))
+    for (const entry of entries) {
+      if (entry.type !== 'assistant') continue
+      entry.message.content = [{ type: 'tool_use', name: 'Agent', id: entry.uuid, input: {} }]
+    }
+    for (const id of [fixture.firstAssistantId, fixture.targetAssistantId, 'orphan']) {
+      entries.push({ type: 'cc-haha-task-notification', isMeta: true, taskNotification: {
+        taskId: 'task-' + id, toolUseId: id, status: 'completed', summary: 'done',
+        timestamp: '2026-12-15T14:17:00.000Z',
+      } })
+    }
+    const raw = entries.map(entry => JSON.stringify(entry)).join('\n') + '\n'
+    await fs.writeFile(fixture.transcriptPath, raw)
+    const ids = async () => (await service.getSessionTaskNotifications(fixture.sessionId)).map(t => t.toolUseId)
+    expect(await ids()).toEqual([fixture.firstAssistantId, fixture.targetAssistantId])
+    const prepared = await service.prepareReplaceUserTurnTranscript(prepareInput(fixture))
+    await prepared.trim()
+    expect(await ids()).toEqual([fixture.firstAssistantId])
+    expect(await fs.readFile(fixture.transcriptPath, 'utf8')).not.toContain('task-' + fixture.targetAssistantId)
+    await prepared.rollback()
+    expect(await fs.readFile(fixture.transcriptPath, 'utf8')).toBe(raw)
+    await service.trimSessionMessagesFrom(fixture.sessionId, fixture.targetUserId)
+    expect(await ids()).toEqual([fixture.firstAssistantId])
+    expect(await fs.readFile(fixture.transcriptPath, 'utf8')).not.toContain('task-' + fixture.targetAssistantId)
+  })
+
   it('atomically trims the UUID-selected tail while preserving prefix bytes and metadata', async () => {
     const fixture = await createFixture()
     const prepared = await service.prepareReplaceUserTurnTranscript(prepareInput(fixture))

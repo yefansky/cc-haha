@@ -1794,6 +1794,27 @@ function reconcileReplacedTranscriptInteractions(
   }
 }
 
+function retainTasksBeforeEdit(session: PerSessionState, index: number): Partial<PerSessionState> {
+  const removed = new Set<string>()
+  const removedTasks = new Set<string>()
+  const retainedTools = new Set(session.messages.slice(0, index).flatMap(message =>
+    message.type === 'tool_use' ? [message.toolUseId] : []))
+  for (const message of session.messages.slice(index)) {
+    if (message.type === 'tool_use') removed.add(message.toolUseId)
+    if (message.type === 'background_task' &&
+        !(message.task.toolUseId && retainedTools.has(message.task.toolUseId))) {
+      removedTasks.add(message.task.taskId)
+    }
+  }
+  const tasks = Object.entries(session.backgroundAgentTasks ?? {}).filter(([id, task]) =>
+    task.status === 'running' || (!removedTasks.has(id) && !(task.toolUseId && removed.has(task.toolUseId))))
+  return {
+    backgroundAgentTasks: Object.fromEntries(tasks),
+    agentTaskNotifications: Object.fromEntries(Object.entries(session.agentTaskNotifications).filter(
+      ([toolId, task]) => !removed.has(toolId) && !removedTasks.has(task.taskId))),
+  }
+}
+
 function reconcileCompletedTranscriptHistory(
   get: () => ChatStore,
   sessionId: string,
@@ -2457,7 +2478,10 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           [sessionId]: {
             ...session,
             ...(replaceFromIndex >= 0
-              ? reconcileReplacedTranscriptInteractions(session, retainedMessages)
+              ? {
+                  ...reconcileReplacedTranscriptInteractions(session, retainedMessages),
+                  ...retainTasksBeforeEdit(session, replaceFromIndex),
+                }
               : {}),
             messages: newMessages,
             chatState: 'thinking',
@@ -3197,12 +3221,18 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         const session = state.sessions[sessionId]
         if (!session) return state
         if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+        // An explicit rewind replaces the persisted timeline. Guarded reloads
+        // also serve reconnects, where unpersisted live events must survive.
+        const currentTasks = session.backgroundAgentTasks ?? {}
         const backgroundAgentTasks = mergeBackgroundAgentTaskRecords(
-          session.backgroundAgentTasks ?? {},
+          guard ? currentTasks : Object.fromEntries(Object.entries(currentTasks).filter(([, task]) =>
+            task.status === 'running' || Boolean(restoredBackgroundTasks[task.taskId]))),
           restoredBackgroundTasks,
         )
-        // Prefer not to wipe already-loaded older pages on a latest-page refresh.
-        const retainedHistory = retainOlderLoadedHistory(session.messages, uiMessages)
+        const retainedHistory = !guard && !hasMoreBefore ? uiMessages : retainOlderLoadedHistory(
+          guard ? session.messages : session.messages.filter(message => message.type !== 'background_task'),
+          uiMessages,
+        )
         const messages = mergeBackgroundTaskMessages(retainedHistory, backgroundAgentTasks)
         const retainedOlder = retainedHistory.length > uiMessages.length
         historyApplied = true
@@ -3218,7 +3248,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
               : nextBeforeId,
             historyLoadingOlder: false,
             activeGoal,
-            agentTaskNotifications: { ...restoredNotifications, ...session.agentTaskNotifications },
+            agentTaskNotifications: guard ? { ...restoredNotifications, ...session.agentTaskNotifications } : restoredNotifications,
             backgroundAgentTasks,
             ...reconcileReplacedTranscriptInteractions(session, retainedHistory),
             tokenUsage: tokenUsage ?? session.tokenUsage,

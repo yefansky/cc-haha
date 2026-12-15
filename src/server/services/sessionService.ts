@@ -73,6 +73,7 @@ import type {
   SessionFileMatch,
 } from './localIndex/sessionIndex.js'
 import type { LocalIndexStatus } from './localIndex/types.js'
+import { PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE, detachedTaskNotification, transcriptToolIds } from './transcriptTaskLinks.js'
 import { diagnosticsService } from './diagnosticsService.js'
 import { isForkInheritedUsageRecord } from '../../utils/usageAccounting.js'
 import {
@@ -545,7 +546,6 @@ const USER_INTERRUPTION_TEXTS = new Set([
 const NO_RESPONSE_REQUESTED_TEXT = 'No response requested.'
 const TASK_NOTIFICATION_RE = /^<task-notification>\s*[\s\S]*<\/task-notification>$/i
 const TASK_NOTIFICATION_BLOCK_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/i
-const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'cc-haha-task-notification'
 const PROVIDER_MODEL_ALIAS_SEPARATORS = ['-', '_', ':', '/', '.', ' ']
 
 function normalizeProviderModelAlias(model: string): string {
@@ -4421,9 +4421,11 @@ export class SessionService {
       return { removedCount: 0, removedMessageIds: [] }
     }
 
+    const retainedTools = transcriptToolIds(entries, remainingMessageIds)
     const removedIds = new Set(removedMessageIds)
     const filteredEntries = entries.filter(
       (entry) => {
+        if (detachedTaskNotification(entry, retainedTools)) return false
         if (typeof entry.uuid !== 'string') return true
         if (removedIds.has(entry.uuid)) return false
         if (
@@ -4564,12 +4566,24 @@ export class SessionService {
       throw ApiError.notFound(`Session not found: ${sessionId}`)
     }
 
-    const entries = await this.readTargetedJsonlEntries(
+    const targeted = await this.readTargetedJsonlEntries(
       found,
       ['user', PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE],
-    ) ?? await this.readJsonlFile(found.filePath)
+    )
+    const entries = targeted ?? await this.readJsonlFile(found.filePath)
+    let toolIds: Set<string> | undefined
+    if (entries.some(entry => entry.type === PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE)) {
+      const assistants = targeted
+        ? await this.readTargetedJsonlEntries(found, ['assistant']) ?? await this.readJsonlFile(found.filePath)
+        : entries
+      // Preserve metadata-only recovery records until a transcript exists.
+      if (entries.some(entry => entry.type === 'user') || assistants.some(entry => entry.type === 'assistant')) {
+        toolIds = transcriptToolIds(assistants)
+      }
+    }
     const notifications = new Map<string, SessionTaskNotification>()
     for (const entry of entries) {
+      if (toolIds && detachedTaskNotification(entry, toolIds)) continue
       const notification = entry.type === PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE
         ? this.parsePersistedTaskNotification(entry.taskNotification, entry.timestamp)
         : entry.message?.role === 'user'

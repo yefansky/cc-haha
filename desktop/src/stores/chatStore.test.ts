@@ -12341,6 +12341,31 @@ describe('chatStore activity state survival across reload paths', () => {
     })
   })
 
+  it('drops withdrawn terminal task cards on edit and rewind without resurrecting them on reload', async () => {
+    const task = { ...runningTask, status: 'failed' as const, toolUseId: 'old-tool' }
+    const initial = () => makeSession({
+      chatState: 'idle',
+      messages: [
+        { id: 'old', type: 'user_text', content: 'first', timestamp: 1 },
+        { id: 'card', type: 'background_task', task, timestamp: 10 },
+      ],
+      backgroundAgentTasks: { [task.taskId]: task },
+      agentTaskNotifications: { 'old-tool': { taskId: task.taskId, toolUseId: 'old-tool', status: 'failed' } },
+    })
+    const current = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: initial() } })
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'retry', undefined, { replaceFromMessageId: 'old' })
+    expect(current().backgroundAgentTasks).toEqual({})
+    expect(current().agentTaskNotifications).toEqual({})
+    if (current().elapsedTimer) clearInterval(current().elapsedTimer!)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: initial() } })
+    await useChatStore.getState().reloadHistory(TEST_SESSION_ID)
+    await useChatStore.getState().reloadHistory(TEST_SESSION_ID)
+    expect(current().messages).toEqual([])
+    expect(current().backgroundAgentTasks).toEqual({})
+    expect(current().agentTaskNotifications).toEqual({})
+  })
+
   it('reloadHistory keeps running background tasks that are not in the transcript yet', async () => {
     useChatStore.setState({
       sessions: {

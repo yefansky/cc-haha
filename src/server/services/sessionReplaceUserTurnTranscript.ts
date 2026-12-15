@@ -1,3 +1,4 @@
+import { detachedTaskNotification, transcriptToolIds } from './transcriptTaskLinks.js'
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import * as fs from 'node:fs/promises'
@@ -833,7 +834,9 @@ export async function prepareReplaceUserTurnTranscript(
   const removedMessageIds = activeMessages.slice(startIndex).map(message => message.id)
   const remainingMessageIds = new Set(activeMessages.slice(0, startIndex).map(message => message.id))
   const removedIds = new Set(removedMessageIds)
+  const retainedTools = transcriptToolIds(lines.map(line => line.entry), remainingMessageIds)
   const retainedRawLines = lines.flatMap(({ raw, entry }) => {
+    if (entry && detachedTaskNotification(entry, retainedTools)) return []
     if (!entry || typeof entry.uuid !== 'string') return [raw]
     if (removedIds.has(entry.uuid)) return []
     if (
