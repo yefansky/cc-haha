@@ -1,4 +1,4 @@
-import { memo, useMemo, useCallback, useRef, useEffect, useLayoutEffect } from 'react'
+import { memo, useMemo, useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import DOMPurify from 'dompurify'
 import katex from 'katex'
@@ -8,18 +8,20 @@ import { marked, type Tokens } from 'marked'
 // it; MarkdownRenderer.test.tsx asserts it against CODE_LINK_CLASS.
 import {
   cjkAwareAutolink,
+  fileLinkAttributes,
   fileRefFromElement,
   FILE_LINK_CLASS,
   linkifyFilePaths,
   renderCodespan,
   unwrapFileLinks,
 } from '@/lib/markdownAutolink'
+import { parseFilePathRef } from '@/lib/filePathBoundary'
 import { scrollToMarkdownFragment } from '@/lib/markdownNavigation'
 import { isSafeMarkdownImageSource } from '@/lib/markdownImages'
 import { CodeViewer } from '../chat/CodeViewer'
 import { MermaidRenderer } from '../chat/MermaidRenderer'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { t } from '../../i18n'
+import { t, useTranslation } from '../../i18n'
 import { enhanceDocumentTables } from './markdownTableSizing'
 
 type Props = {
@@ -117,7 +119,49 @@ function MermaidStreamingPlaceholder() {
   )
 }
 
+function SvgCodeBlock({ code }: { code: string }) {
+  const t = useTranslation()
+  const [failedSrc, setFailedSrc] = useState<string>()
+  const src = useMemo(() => {
+    // Load as an image so SVG scripts and external resources stay disabled.
+    try {
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(code)}`
+    } catch {
+      return undefined
+    }
+  }, [code])
+
+  const source = <CodeViewer code={code} language="svg" />
+  if (!src || src === failedSrc) return <div className="my-4">{source}</div>
+
+  return (
+    <div className="my-4">
+      <img
+        key={src}
+        src={src}
+        alt={t('chat.svgPreview')}
+        className="mx-auto my-0 h-auto max-h-[75vh] w-auto max-w-full"
+        onError={() => setFailedSrc(src)}
+      />
+      <details className="mt-2">
+        <summary className="w-fit cursor-pointer px-1 py-1 text-xs text-[var(--color-text-secondary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-border-focus)]">
+          {t('chat.svgSource')}
+        </summary>
+        {source}
+      </details>
+    </div>
+  )
+}
+
 const renderer = new marked.Renderer()
+const renderOrdinaryLink = renderer.link
+renderer.link = function (token: Tokens.Link) {
+  // A drive letter is mistaken for a URI scheme by DOMPurify. Preserve only
+  // actual absolute Windows paths as data, without relaxing the URI policy.
+  const ref = /^[a-z]:[\\/]/i.test(token.href) ? parseFilePathRef(token.href) : null
+  if (!ref) return renderOrdinaryLink.call(this, token)
+  return `<a class="${FILE_LINK_CLASS}" ${fileLinkAttributes(ref)}>${this.parser.parseInline(token.tokens)}</a>`
+}
 
 let pendingCodeBlocks: CodeBlock[] = []
 
@@ -717,6 +761,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, anchor
           ) : (
             <MermaidRenderer key={part.block.id} code={part.block.code} layout={variant === 'document' ? 'document' : 'chat'} />
           )
+        ) : !streaming && part.block.language === 'svg' ? (
+          <SvgCodeBlock key={part.block.id} code={part.block.code} />
         ) : (
           <div key={part.block.id} className="my-4">
             <CodeViewer

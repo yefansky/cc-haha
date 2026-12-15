@@ -450,7 +450,7 @@ export const PowerShellTool = buildTool({
     if (isWindowsSandboxPolicyViolation()) {
       throw new Error(WINDOWS_SANDBOX_POLICY_REFUSAL);
     }
-    await prepareShellChangeManifest(input.file_changes_manifest);
+    await prepareShellChangeManifest(input.file_changes_manifest, input.file_changes);
     const changeScan = await prepareShellFileChanges({ fileChanges: input.file_changes, knownReadOnly: this.isReadOnly(input), context: toolUseContext, parentMessage: _parentMessage });
     const commandWindowStart = new Date().toISOString();
     if (changeScan) changeScan.startedAt = commandWindowStart;

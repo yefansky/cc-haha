@@ -1,3 +1,6 @@
+import { useTabStore } from '../../stores/tabStore'
+import { mobileReadingBridge, mobileReadingVisualBridge, publishMobileArtifact, publishMobileArtifactScroll, publishReadingPreview, readingPreviewHash } from '../../lib/mobileReading'
+import { waitForReadingMarkup } from '../../lib/mobileReadingView'
 import { NavigatorPluginSlot } from '@/pluginHost/NavigatorPluginSlot'
 import { resolveMarkdownDocumentLink, scrollToMarkdownFragment } from '@/lib/markdownNavigation'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
@@ -1144,7 +1147,7 @@ function MarkdownSurface({
         if (event.key === 'Escape') setSelectionMenu(null)
       }}
     >
-      <div className="w-full min-w-0 px-[clamp(16px,3%,48px)] py-6">
+      <div data-reading-markdown className="w-full min-w-0 px-[clamp(16px,3%,48px)] py-6">
         <MarkdownRenderer
           content={value}
           variant="document"
@@ -1579,6 +1582,71 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
   const normalizedFilterQuery = normalizeFilterQuery(filterQuery)
   const activePreviewTab =
     previewTabs.find((tab) => tab.id === activePreviewTabId) ?? previewTabs[previewTabs.length - 1] ?? null
+  const artifactPath = activePreviewTab?.path
+  const artifactContent = activePreviewTab?.state === 'ok'
+    ? activePreviewTab.dataUrl?.startsWith('data:image/') ? activePreviewTab.dataUrl
+      : activePreviewTab.content ?? activePreviewTab.diff
+    : undefined
+  const artifactIsMarkdown = Boolean(activePreviewTab && isMarkdownPreview(activePreviewTab) &&
+    !markdownSourceByTab[activePreviewTab.id])
+  const artifactEncoding = activePreviewTab?.textEncoding
+  const artifactFormat = artifactContent?.startsWith('data:image/') ? 'image' : 'text'
+  const cachedPreviewRef = useRef<HTMLDivElement>(null)
+  const previewReadingEnabled = Boolean(mobileReadingBridge() && useTabStore.getState().activeTabId === sessionId)
+  useEffect(() => {
+    if (!previewReadingEnabled || !artifactPath || artifactContent === undefined) return
+    const visual = mobileReadingVisualBridge()
+    const root = cachedPreviewRef.current
+    const capture = new AbortController()
+    let timer: number | undefined
+    let publishFrame: number | undefined
+    let scrolled = false
+    if (visual) {
+      publishFrame = window.requestAnimationFrame(() => {
+        const markdown = artifactIsMarkdown ? root?.querySelector<HTMLElement>('[data-reading-markdown]') : null
+        if (artifactIsMarkdown && !markdown) return
+        void (async () => {
+          if (markdown) await waitForReadingMarkup(markdown, capture.signal)
+          const hash = await readingPreviewHash(artifactContent)
+          if (capture.signal.aborted) return
+          publishReadingPreview(sessionId, {
+            path: artifactPath, content: markdown?.innerHTML ?? artifactContent, hash, format: artifactIsMarkdown ? 'markdown' : artifactFormat,
+            ...(artifactIsMarkdown ? { kind: 'workspace', resource: artifactPath, encoding: artifactEncoding } : {}),
+          })
+        })().catch(() => {})
+      })
+    } else {
+      publishMobileArtifact(sessionId, { path: artifactPath, content: artifactContent, format: artifactFormat })
+    }
+    const restore = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId: string; path: string; progress: number }>).detail
+      if (detail?.sessionId !== sessionId || detail.path !== artifactPath || scrolled || activePreviewTab?.anchor) return
+      const scroller = root?.querySelector('[data-reading-markdown]')?.parentElement ??
+        root?.querySelector<HTMLElement>('.overflow-auto')
+      if (scroller && Number.isFinite(detail.progress)) {
+        scroller.scrollTop = detail.progress * Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      }
+    }
+    const remember = (event: Event) => {
+      if (!(event.target instanceof HTMLElement)) return
+      scrolled = true
+      const target = event.target
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        publishMobileArtifactScroll(sessionId, target.scrollTop / Math.max(1, target.scrollHeight - target.clientHeight),
+          visual ? artifactPath : undefined)
+      }, 80)
+    }
+    root?.addEventListener('scroll', remember, true)
+    window.addEventListener('cc-haha:restore-preview-position', restore)
+    return () => {
+      capture.abort()
+      if (publishFrame !== undefined) window.cancelAnimationFrame(publishFrame)
+      window.clearTimeout(timer)
+      root?.removeEventListener('scroll', remember, true)
+      window.removeEventListener('cc-haha:restore-preview-position', restore)
+    }
+  }, [activePreviewTab?.anchor, artifactContent, artifactEncoding, artifactFormat, artifactIsMarkdown, artifactPath, previewReadingEnabled, sessionId])
   const navigationTabId = activePreviewTab?.id
   const navigationNonce = activePreviewTab?.anchor?.nonce
   useEffect(() => {
@@ -2614,6 +2682,7 @@ export function WorkspacePanel({ sessionId, embedded = false, forceVisible = fal
 
     return (
       <div
+        ref={cachedPreviewRef}
         data-testid="workspace-preview-content"
         aria-busy={activePreviewLoading}
         className="flex min-h-0 flex-1 flex-col"

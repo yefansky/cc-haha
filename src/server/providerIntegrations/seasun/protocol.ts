@@ -48,9 +48,10 @@ export function parseSeasunModels(raw: unknown, baseUrl = SEASUN_GATEWAY): Provi
     if (value.enabled !== true || value.available !== true || !['active', 'available'].includes(value.status)) return []
     const clients = Array.isArray(value.clients) ? value.clients : []
     const capabilities = Array.isArray(value.capabilities) ? value.capabilities : []
-    // This catalog launches Claude Code: prefer its native route when a model
-    // also advertises transports for other clients.
-    const apiFormat = clients.includes('claude') ? 'anthropic'
+    // Direct GPT/Codex models advertise Codex but may reject Messages for the
+    // account's group. Keep the native Claude route for other model families.
+    const directCodexFamily = baseUrl === SEASUN_DIRECT_GATEWAY && /^(?:gpt|codex)-/.test(value.public_model) && clients.includes('codex')
+    const apiFormat = directCodexFamily ? 'openai_responses' : clients.includes('claude') ? 'anthropic'
       : capabilities.includes('responses') && clients.includes('codex') ? 'openai_responses'
         : capabilities.includes('chat') && clients.includes('grok') ? 'openai_chat' : undefined
     if (!apiFormat) return []

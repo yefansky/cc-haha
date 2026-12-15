@@ -130,6 +130,8 @@ export const en = {
   'repoLaunch.worktreeCurrentDesc': 'Work directly in the project directory; changes land on {branch} immediately.',
   'permMode.badge.risky': 'High risk',
   'permMode.badge.optIn': 'Opt-in required',
+  'chat.svgPreview': 'SVG preview',
+  'chat.svgSource': 'View SVG source',
   'chat.generatingDiagram': 'Generating diagram…',
   'chat.copyReply': 'Copy reply',
   'chat.copyPrompt': 'Copy prompt',

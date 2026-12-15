@@ -2953,7 +2953,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
               const historyWindow = retainOlderLoadedHistory(s.messages, uiMessages)
               const retainedOlder = historyWindow.length > uiMessages.length
               const liveMessages = mergeBackgroundTaskMessages(
-                historyWindow,
+                s.messages,
                 backgroundAgentTasks,
               )
               const messages = useTranscriptBase
@@ -3594,16 +3594,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         }
 
         if (session.chatState === 'idle') {
-          if (
-            hasRunningSubagentTasks(session.backgroundAgentTasks) ||
-            session.stopAllSubagentsRequested
-          ) {
-            // A terminal task event may have been persisted while this renderer
-            // was offline. Reconcile it without overwriting a newly started turn.
+          if (hasRunningSubagentTasks(session.backgroundAgentTasks) || session.stopAllSubagentsRequested) {
             void get().reloadHistory(sessionId, {
               messages: session.messages,
               backgroundAgentTasks: session.backgroundAgentTasks,
             })
+          } else {
+            // An entire turn can be missed while local and remote state are
+            // both idle. Merge history without clearing live permissions.
+            void get().loadHistory(sessionId, { forceTranscriptBase: true })
           }
           break
         }

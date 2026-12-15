@@ -4021,7 +4021,7 @@ describe('chatStore history mapping', () => {
     useChatStore.getState().connectToSession(TEST_SESSION_ID)
     await Promise.resolve()
 
-    expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID)
+    expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
     expect(sendMock).not.toHaveBeenCalledWith(TEST_SESSION_ID, { type: 'prewarm_session' })
   })
 
@@ -8681,6 +8681,47 @@ describe('chatStore history mapping', () => {
     vi.useRealTimers()
   })
 
+  it('recovers a whole turn missed while both local and server state are idle', async () => {
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 'missed-user', type: 'user', timestamp: '2026-07-10T00:00:00.000Z', content: 'A turn from another device' },
+        { id: 'missed-answer', type: 'assistant', timestamp: '2026-07-10T00:00:01.000Z', content: [{ type: 'text', text: 'The final reply' }] },
+      ],
+    })
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle', messages: [] }) } })
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'session_state', turnState: 'idle' })
+    await vi.waitFor(() => expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.messages).toContainEqual(
+      expect.objectContaining({ type: 'assistant_text', content: 'The final reply' }),
+    ))
+  })
+
+  it('keeps older loaded pages and a newer live result when a latest-page snapshot lags', async () => {
+    vi.useFakeTimers()
+    const base = Date.parse('2026-07-10T00:00:00Z')
+    let resolveOlder!: (value: { messages: MessageEntry[] }) => void
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      messages: [{ id: 'page-user', type: 'user', timestamp: new Date(base + 1000).toISOString(), content: 'page' }],
+      hasMoreBefore: true,
+      nextBeforeId: 'page-user',
+    }).mockReturnValueOnce(new Promise(resolve => { resolveOlder = resolve }))
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      historyStatus: 'ready', historyHasMoreBefore: true, historyBeforeId: 'older-user',
+      messages: [
+        { id: 'older-user', transcriptMessageId: 'older-user', type: 'user_text', content: 'older', timestamp: base },
+        { id: 'page-user', transcriptMessageId: 'page-user', type: 'user_text', content: 'page', timestamp: base + 1000 },
+        { id: 'live-result', type: 'tool_result', toolUseId: 'tool-1', content: 'live result', isError: false, timestamp: base + 2000 },
+      ],
+    }) } })
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID, { forceTranscriptBase: true })
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(session.messages.map(message => message.id)).toEqual(['older-user', 'page-user', 'live-result'])
+    expect(session.historyBeforeId).toBe('older-user')
+    expect(session.historyHasMoreBefore).toBe(true)
+    resolveOlder({ messages: [] })
+    await vi.advanceTimersByTimeAsync(50)
+    vi.useRealTimers()
+  })
+
   it('reloads authoritative history when a reconnect finds the turn already idle', async () => {
     vi.mocked(sessionsApi.getMessages).mockClear()
     vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
@@ -8717,7 +8758,7 @@ describe('chatStore history mapping', () => {
       )
     })
     const session = useChatStore.getState().sessions[TEST_SESSION_ID]
-    expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID)
+    expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
     expect(session?.streamingText).toBe('')
     expect(session?.messages).toContainEqual(expect.objectContaining({
       type: 'assistant_text',
@@ -8770,7 +8811,7 @@ describe('chatStore history mapping', () => {
           ?.backgroundAgentTasks?.['agent-task-1']?.status,
       ).toBe('stopped')
     })
-    expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID)
+    expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
     expect(updateTabStatusMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, 'idle')
   })
 
@@ -8805,7 +8846,7 @@ describe('chatStore history mapping', () => {
     })
 
     await vi.waitFor(() => {
-      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID)
+      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
       expect(updateTabStatusMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, 'running')
     })
     expect(
@@ -8854,7 +8895,7 @@ describe('chatStore history mapping', () => {
     })
 
     await vi.waitFor(() => {
-      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID)
+      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
       expect(updateTabStatusMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, 'running')
     })
     expect(
@@ -9040,7 +9081,7 @@ describe('chatStore history mapping', () => {
       turnState: 'idle',
     })
     await vi.waitFor(() => {
-      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID)
+      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
     })
     useChatStore.getState().sendMessage(TEST_SESSION_ID, 'new turn')
 
@@ -9455,7 +9496,7 @@ describe('chatStore history mapping', () => {
       turnState: 'idle',
     })
     await vi.waitFor(() => {
-      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID)
+      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
     })
     useChatStore.getState().sendMessage(TEST_SESSION_ID, 'new turn')
 
@@ -9501,7 +9542,7 @@ describe('chatStore history mapping', () => {
       turnState: 'running',
     })
     await vi.waitFor(() => {
-      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID)
+      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
     })
 
     expect(useChatStore.getState().sessions[TEST_SESSION_ID]).toMatchObject({

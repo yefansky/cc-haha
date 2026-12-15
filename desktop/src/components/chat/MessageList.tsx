@@ -1,3 +1,5 @@
+import { captureMobileReadingView } from '../../lib/mobileReadingView'
+import { boundReadingRows, mobileReadingBridge, mobileReadingKeys, mobileReadingRows, mobileReadingVisualBridge, readMobilePosition, requestedMobileSession, resolveReadingAnchor, RESTORE_READING_POSITION, SAVE_READING_POSITION, type ReadingPosition } from '../../lib/mobileReading'
 import { includeProjectedAsks } from '../../lib/projectedAskTimeline'
 import { AssistantFileEvidenceIndex, type MessageFileEvidence, type FileEvidenceMessage } from '../../lib/assistantFileEvidence'
 import { useRef, useEffect, useMemo, memo, useState, useCallback, useDeferredValue, useLayoutEffect, type ReactNode } from 'react'
@@ -965,7 +967,7 @@ function collectAbsoluteFilePathsFromText(value: string, output: string[]) {
   }
 }
 
-export function buildTurnReferencedFilesByMessageId(messages: UIMessage[]): Map<string, string[]> {
+export function buildTurnReferencedFilesByMessageId(messages: readonly UIMessage[]): Map<string, string[]> {
   const result = new Map<string, string[]>()
   const files: string[] = []
   const seen = new Set<string>()
@@ -2802,6 +2804,173 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
     ),
     [measuredItemsVersion, renderItemKeys, renderItemMetrics, renderItems, virtualViewport],
   )
+
+  const readingBridge = mobileReadingBridge()
+  const readingTabTitle = useTabStore((store) => store.tabs.find((tab) => tab.sessionId === resolvedSessionId && tab.type === 'session')?.title)
+  const readingSessionTitle = useSessionStore((store) => store.sessions.find((session) => session.id === resolvedSessionId)?.title)
+  const readingTitle = readingSessionTitle || readingTabTitle
+  const canCacheReading = Boolean(readingBridge && readingTitle && resolvedSessionId === activeTabId)
+  const readingState = useRef({ messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus })
+  readingState.current = { messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus }
+
+  useEffect(() => {
+    if (!readingBridge || !canCacheReading || !resolvedSessionId) return
+    const container = scrollContainerRef.current
+    if (!container) return
+    const visualBridge = mobileReadingVisualBridge()
+    if (visualBridge) {
+      let dirty = true
+      const shell = container.closest('.app-shell')
+      if (!shell) return
+      const observer = new MutationObserver(() => { dirty = true })
+      observer.observe(shell, { attributes: true, characterData: true, childList: true, subtree: true })
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] })
+      const markScrolled = () => { dirty = true }
+      const publish = () => {
+        const state = readingState.current
+        if (!dirty || state.historyStatus !== 'ready') return
+        if (requestedMobileSession() === resolvedSessionId) return
+        const keys = mobileReadingKeys(state.messages)
+        keys.set(STREAMING_ASSISTANT_NAVIGATION_KEY, STREAMING_ASSISTANT_NAVIGATION_KEY)
+        const position = readMobilePosition(container, keys)
+        const view = captureMobileReadingView(container, keys)
+        if (!view) return
+        visualBridge.postMessage(JSON.stringify({
+          type: 'snapshot', sessionId: resolvedSessionId, title: state.readingTitle, position, view,
+        }))
+        dirty = false
+      }
+      const flush = () => { dirty = true; publish() }
+      container.addEventListener('scroll', markScrolled, { passive: true })
+      window.addEventListener(SAVE_READING_POSITION, flush)
+      document.addEventListener('visibilitychange', publish)
+      const timer = window.setInterval(publish, 1000)
+      publish()
+      return () => {
+        observer.disconnect()
+        window.clearInterval(timer)
+        container.removeEventListener('scroll', markScrolled)
+        window.removeEventListener(SAVE_READING_POSITION, flush)
+        document.removeEventListener('visibilitychange', publish)
+      }
+    }
+    let previousMessages: readonly UIMessage[] | undefined
+    let previousStream: string | undefined
+    let previousTitle: string | undefined
+    let previousPosition = ''
+    let keys = new Map<string, string>()
+    let lastRows: ReturnType<typeof mobileReadingRows> = []
+    let clipped = false
+    let snapshotKeys = new Set<string>()
+    const publish = () => {
+      const state = readingState.current
+      if (state.historyStatus !== 'ready') return
+      const changed = state.messages !== previousMessages ||
+        state.streamingText !== previousStream || state.readingTitle !== previousTitle
+      if (changed) {
+        keys = mobileReadingKeys(state.messages)
+        keys.set(STREAMING_ASSISTANT_NAVIGATION_KEY, STREAMING_ASSISTANT_NAVIGATION_KEY)
+        lastRows = mobileReadingRows(state.messages, buildTurnReferencedFilesByMessageId(state.messages),
+          state.streamingText, STREAMING_ASSISTANT_NAVIGATION_KEY, keys)
+        previousMessages = state.messages
+        previousStream = state.streamingText
+        previousTitle = state.readingTitle
+      }
+      const position = readMobilePosition(container, keys)
+      const positionJson = JSON.stringify(position)
+      const refreshSlice = clipped && Boolean(position.key) && !snapshotKeys.has(position.key)
+      if (changed || refreshSlice) {
+        const snapshot = boundReadingRows(lastRows, position)
+        clipped = snapshot.clipped
+        snapshotKeys = new Set(snapshot.rows.map((row) => row.key))
+        readingBridge.postMessage(JSON.stringify({
+          type: 'snapshot', sessionId: resolvedSessionId, title: state.readingTitle, position, ...snapshot,
+        }))
+      } else if (positionJson !== previousPosition) {
+        readingBridge.postMessage(JSON.stringify({ type: 'position', sessionId: resolvedSessionId, position }))
+      }
+      previousPosition = positionJson
+    }
+    const forcePublish = (event: Event) => {
+      if ((event as CustomEvent<boolean>).detail) previousMessages = undefined
+      publish()
+    }
+    publish()
+    const timer = window.setInterval(publish, 1000)
+    window.addEventListener(SAVE_READING_POSITION, forcePublish)
+    document.addEventListener('visibilitychange', publish)
+    return () => {
+      publish()
+      window.clearInterval(timer)
+      window.removeEventListener(SAVE_READING_POSITION, forcePublish)
+      document.removeEventListener('visibilitychange', publish)
+    }
+  }, [canCacheReading, readingBridge, resolvedSessionId])
+
+  const readingRestore = useRef({ renderItemKeys, virtualTranscriptWindow })
+  readingRestore.current = { renderItemKeys, virtualTranscriptWindow }
+  const readingReady = sessionState?.historyStatus === 'ready' && sessionState.connectionSnapshotReady
+  useEffect(() => {
+    if (!readingBridge || !canCacheReading || !readingReady || !resolvedSessionId) return
+    const container = scrollContainerRef.current
+    if (!container || requestedMobileSession() !== resolvedSessionId) return
+    let frame = 0
+    const restore = (event: Event) => {
+      const position = (event as CustomEvent<ReadingPosition>).detail
+      const { renderItemKeys: keys, virtualTranscriptWindow: windowModel } = readingRestore.current
+      const messageKeys = mobileReadingKeys(readingState.current.messages)
+      const { index, fraction, offset } = resolveReadingAnchor(position, keys.map((key) => messageKeys.get(key) ?? key))
+      const key = keys[index]
+      const max = Math.max(0, container.scrollHeight - container.clientHeight)
+      const follow = index < 0 && position.bottom
+      const start = windowModel.offsets[index] ?? 0
+      const height = (windowModel.offsets[index + 1] ?? windowModel.totalHeight) - start
+      const top = follow ? max : index >= 0 && windowModel.enabled
+        ? start + Math.min(Math.max(0, height - 2), offset ?? fraction * height)
+        : max * position.progress
+      shouldAutoScrollRef.current = follow
+      setIsAwayFromLatest(!follow)
+      const place = (top: number) => {
+        readingAnchorRef.current = null
+        ignoreProgrammaticScrollUntilRef.current = performance.now() + 400
+        setScrollTopWithoutLayoutRead(container, top)
+        ignoreProgrammaticScrollTopRef.current = container.scrollTop
+        syncVirtualViewportFromContainer(container)
+      }
+      place(top)
+      let attempts = 0
+      const finish = () => {
+        if (key) {
+          const row = Array.from(container.querySelectorAll<HTMLElement>('[data-chat-render-item-key]'))
+            .find((item) => item.dataset.chatRenderItemKey === key)
+          if (row) {
+            const rect = row.getBoundingClientRect()
+            const inset = Math.min(Math.max(0, rect.height - 2), (offset ?? fraction * rect.height) + 1)
+            const exact = container.scrollTop + rect.top - container.getBoundingClientRect().top + inset
+            if (Math.abs(container.scrollTop - exact) > 0.8 && attempts++ < 4) {
+              place(exact)
+              frame = requestAnimationFrame(finish)
+              return
+            }
+          } else if (attempts++ < 4) {
+            frame = requestAnimationFrame(finish)
+            return
+          }
+        }
+        readingAnchorRef.current = captureReadingAnchor(container)
+        rememberSessionScroll(resolvedSessionId, container)
+        readingBridge.postMessage(JSON.stringify({ type: 'restored', sessionId: resolvedSessionId }))
+      }
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(finish) })
+    }
+    window.addEventListener(RESTORE_READING_POSITION, restore)
+    readingBridge.postMessage(JSON.stringify({ type: 'ready', sessionId: resolvedSessionId }))
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener(RESTORE_READING_POSITION, restore)
+    }
+  }, [canCacheReading, readingBridge, readingReady, resolvedSessionId, syncVirtualViewportFromContainer])
 
   useLayoutEffect(() => {
     const container = scrollContainerRef.current

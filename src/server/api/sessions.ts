@@ -1,3 +1,4 @@
+import { previewHash, requestedPreviewHash } from './previewRevision.js'
 import { handleProjectBrainPlugin } from './projectBrainPlugin.js'
 import { privateJsonResponse } from '../httpCompression'
 /**
@@ -118,6 +119,21 @@ export async function handleSessionsApi(
     if (sessionId === 'recent-projects' && req.method === 'GET') {
       return await getRecentProjects(url)
     }
+
+  if (sessionId === 'reading-titles' && req.method === 'GET') {
+    const ids = [...new Set(url.searchParams.get('ids')?.split(',') ?? [])]
+    if (!ids.length || ids.length > 50 || ids.some(id => !/^[a-zA-Z0-9_.-]{1,128}$/.test(id))) {
+      throw ApiError.badRequest('Invalid reading history session IDs')
+    }
+    const titles: Record<string, string> = Object.create(null)
+    for (const id of ids) {
+      const found = await sessionService.findSessionFile(id)
+      if (!found) continue
+      const meta = await sessionService.getSessionTitleAndMeta(found.filePath).catch(() => null)
+      if (meta?.title) titles[id] = meta.title
+    }
+    return Response.json({ titles })
+  }
 
     // Special collection route: /api/sessions/repository-context
     if (sessionId === 'repository-context' && req.method === 'GET') {
@@ -614,11 +630,19 @@ async function handleSessionWorkspaceRoute(
     case 'search':
       return handleWorkspaceSearchRoute(workDir, url)
     case 'file':
-      return await runWorkspaceRequest(() => workspaceService.readFile(
-        sessionId,
-        requireWorkspacePath(url, 'file'),
-        readWorkspaceTextEncoding(url),
-      ))
+      return await runWorkspaceRequest(async () => {
+        const file = await workspaceService.readFile(
+          sessionId,
+          requireWorkspacePath(url, 'file'),
+          readWorkspaceTextEncoding(url),
+        )
+        const hash = requestedPreviewHash(url)
+        if (hash && file.state === 'ok' && !file.truncated && typeof file.content === 'string' &&
+            previewHash(file.content) === hash) {
+          return { state: 'unchanged' as const }
+        }
+        return file
+      })
     case 'diff':
     {
       const sharedEncoding = readWorkspaceTextEncoding(url)

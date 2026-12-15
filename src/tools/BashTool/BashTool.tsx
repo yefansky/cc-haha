@@ -633,7 +633,7 @@ export const BashTool = buildTool({
     if (input._simulatedSedEdit) {
       return applySedEdit(input._simulatedSedEdit, toolUseContext, parentMessage);
     }
-    await prepareShellChangeManifest(input.file_changes_manifest);
+    await prepareShellChangeManifest(input.file_changes_manifest, input.file_changes);
     const changeScan = await prepareShellFileChanges({ fileChanges: input.file_changes, knownReadOnly: this.isReadOnly(input), context: toolUseContext, parentMessage });
     const commandWindowStart = new Date().toISOString();
     if (changeScan) changeScan.startedAt = commandWindowStart;

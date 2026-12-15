@@ -131,6 +131,8 @@ export const zh: Record<TranslationKey, string> = {
   'repoLaunch.worktreeCurrentDesc': '直接在项目目录中工作，改动立即出现在 {branch} 上。',
   'permMode.badge.risky': '高风险',
   'permMode.badge.optIn': '需开启一次',
+  'chat.svgPreview': 'SVG 预览',
+  'chat.svgSource': '查看 SVG 源码',
   'chat.generatingDiagram': '正在生成图表…',
   'chat.copyReply': '复制回复',
   'chat.copyPrompt': '复制提示词',

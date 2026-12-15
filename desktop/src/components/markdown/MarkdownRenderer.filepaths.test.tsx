@@ -135,4 +135,29 @@ describe('MarkdownRenderer file references', () => {
     container.querySelector<HTMLAnchorElement>('a')!.click()
     expect(onLinkClick).toHaveBeenCalledWith('.github/workflows/release-desktop.yml:386')
   })
+
+  it('opens an explicit Windows absolute Markdown link after sanitizing', () => {
+    const onLinkClick = vi.fn().mockReturnValue(true)
+    const container = renderMarkdown('[查看建议](G:/项目/任务/建议.md:12)', { onLinkClick })
+    const link = fileLinks(container)[0]!
+    expect(link.textContent).toBe('查看建议')
+    link.click()
+    expect(onLinkClick).toHaveBeenCalledWith('G:/项目/任务/建议.md:12')
+  })
+
+  it('does not present Windows file links as clickable without a handler', () => {
+    const container = renderMarkdown('[查看建议](G:/项目/任务/建议.md)', { onLinkClick: null })
+    expect(fileLinks(container)).toHaveLength(0)
+    expect(container.textContent).toContain('查看建议')
+  })
+
+  it('does not turn an unsafe URI into a file reference', () => {
+    const onLinkClick = vi.fn()
+    const container = renderMarkdown('[bad](javascript:alert%281%29)', { onLinkClick })
+    const link = container.querySelector('a')!
+    expect(link.hasAttribute('href')).toBe(false)
+    expect(fileLinks(container)).toHaveLength(0)
+    link.click()
+    expect(onLinkClick).not.toHaveBeenCalled()
+  })
 })

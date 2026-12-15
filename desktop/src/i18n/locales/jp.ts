@@ -131,6 +131,8 @@ export const jp: Record<TranslationKey, string> = {
   'repoLaunch.worktreeCurrentDesc': 'プロジェクトディレクトリで直接作業し、変更はすぐに {branch} に反映されます。',
   'permMode.badge.risky': '高リスク',
   'permMode.badge.optIn': '要オプトイン',
+  'chat.svgPreview': 'SVG プレビュー',
+  'chat.svgSource': 'SVG ソースを表示',
   'chat.generatingDiagram': '図を生成中…',
   'chat.copyReply': '返信をコピー',
   'chat.copyPrompt': 'プロンプトをコピー',
