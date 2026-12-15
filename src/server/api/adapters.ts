@@ -31,12 +31,17 @@ type WhatsAppProtocol = {
 
 function importOptionalAdapterModule(modulePath: string): Promise<unknown> { return import(modulePath) }
 
+export function isWhatsAppProtocolUnavailable(error: unknown): boolean {
+  const detail = error instanceof Error ? error.message : String(error)
+  return detail.includes('@whiskeysockets/baileys') ||
+    /Cannot find module ['"]\.\.\/\.\.\/\.\.\/adapters\/whatsapp\/protocol\.js['"]/.test(detail)
+}
+
 async function loadWhatsAppProtocol(): Promise<WhatsAppProtocol> {
   try {
     return await importOptionalAdapterModule('../../../adapters/whatsapp/protocol.js') as WhatsAppProtocol
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    if (detail.includes('@whiskeysockets/baileys')) {
+    if (isWhatsAppProtocolUnavailable(error)) {
       throw new ApiError(503, 'WhatsApp adapter is not installed in this desktop build. It is optional and does not affect normal local use.', 'OPTIONAL_ADAPTER_UNAVAILABLE')
     }
     throw error

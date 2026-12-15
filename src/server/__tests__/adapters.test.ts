@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { handleAdaptersApi, cleanupStaleWhatsAppLoginDirectories, clearManagedWhatsAppAuth } from '../api/adapters.js'
+import { handleAdaptersApi, cleanupStaleWhatsAppLoginDirectories, clearManagedWhatsAppAuth, isWhatsAppProtocolUnavailable } from '../api/adapters.js'
 import { ApiError } from '../middleware/errorHandler.js'
 
 let tmpDir: string
@@ -55,6 +55,12 @@ async function writeRawConfig(config: Record<string, unknown>) {
 describe('Adapters API', () => {
   beforeEach(setup)
   afterEach(teardown)
+
+  it('recognizes only the missing optional protocol and its optional dependency', () => {
+    expect(isWhatsAppProtocolUnavailable(new Error("Cannot find module '../../../adapters/whatsapp/protocol.js' from 'B/~BUN/root/claude-sidecar.js'"))).toBe(true)
+    expect(isWhatsAppProtocolUnavailable(new Error("Cannot find package '@whiskeysockets/baileys'"))).toBe(true)
+    expect(isWhatsAppProtocolUnavailable(new Error("Cannot find module '../../../adapters/whatsapp/other.js'"))).toBe(false)
+  })
 
   it('removes managed credentials only when the optional protocol cannot load', async () => {
     const authDir = path.join(tmpDir, 'whatsapp-auth', 'default')

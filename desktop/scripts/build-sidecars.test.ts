@@ -691,6 +691,12 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar local-index smok
     let activeProcess: SidecarProcess | undefined
 
     const startAndVerify = async (): Promise<void> => {
+      const authDir = joinPath(configDir, 'whatsapp-auth', 'default')
+      await mkdir(authDir, { recursive: true })
+      await writeFile(joinPath(authDir, 'creds.json'), '{}')
+      await writeFile(joinPath(configDir, 'adapters.json'), JSON.stringify({
+        whatsapp: { authDir, accountJid: 'fixture@example.invalid', pairedUsers: [] },
+      }))
       const port = await reserveLocalPort('127.0.0.1')
       activeProcess = startCompiledSidecar({
         executable,
@@ -709,6 +715,9 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar local-index smok
           onAuthProbe: proof => authenticationProofs.push(proof),
         })
         expect((await stat(databasePath)).isFile()).toBe(true)
+        const unbind = await fetch(`http://127.0.0.1:${port}/api/adapters/whatsapp/unbind`, { method: 'POST' })
+        expect(unbind.status).toBe(200)
+        expect(await stat(authDir).then(() => true, () => false)).toBe(false)
       } finally {
         await terminateCompiledSidecar(activeProcess)
         activeProcess = undefined
