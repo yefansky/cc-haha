@@ -9,6 +9,7 @@ import { CopyButton } from '@/components/ui/CopyButton'
 import { useTranslation } from '../../i18n'
 import type { TranslationKey } from '../../i18n'
 import { InlineImageGallery } from './InlineImageGallery'
+import { ToolResultImages } from './ToolResultImages'
 import { ImageGenerationBlock } from './ImageGenerationBlock'
 import { isImageGenerationToolName } from './imageGenerationTools'
 import type { AgentTaskNotification } from '../../types/chat'
@@ -599,9 +600,10 @@ function ShellOutput({ content, isError, toolName }: { content: unknown; isError
   )
   const showToggle = output.collapsible && !isError
 
-  // Content we cannot render as terminal text: say nothing rather than assert
-  // something false about the command.
-  if (resolved.kind === 'opaque') return null
+  // Content we cannot render as terminal text: still show embedded screenshots.
+  if (resolved.kind === 'opaque') {
+    return <ToolResultImages content={content} />
+  }
 
   if (!output.visible) {
     return (
@@ -780,6 +782,7 @@ function renderResultOutput(
 ) {
   return (
     <>
+      <ToolResultImages content={result.content} />
       <InlineImageGallery text={text} />
       {result.isError ? (
         <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-error)] bg-[var(--color-error-container)]">

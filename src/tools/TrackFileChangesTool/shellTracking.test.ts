@@ -76,6 +76,13 @@ test.each([BashTool, PowerShellTool])('$name accepts serialized declarations whi
 })
 
 const executableTools = process.platform === 'win32' || Bun.which('pwsh') ? [BashTool, PowerShellTool] : [BashTool]
+test.each(executableTools)('$name does not run a command with a read-only output manifest', async tool => {
+  const marker = join(root, 'files', 'must-not-exist.txt')
+  const python = Bun.which('python')!.replaceAll('\\', '/')
+  const command = `${tool.name === 'PowerShell' ? '& ' : ''}'${python}' -c "from pathlib import Path;Path(r'${marker.replaceAll('\\', '/')}').write_text('ran')"`
+  await expect(tool.call({ command, file_changes: { read_only: true }, file_changes_manifest: join(root, 'manifest.json') }, context, undefined, parent)).rejects.toThrow('Command was NOT executed')
+  expect(existsSync(marker)).toBe(false)
+})
 test.each(executableTools)('$name registers declared targets and runs a real Python edit', async tool => {
   const path = join(root, 'files', 'source.txt')
   await writeFile(path, 'before')

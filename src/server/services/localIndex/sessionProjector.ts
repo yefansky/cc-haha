@@ -34,7 +34,8 @@ import type {
 // that refreshes already-indexed transcripts.
 // 3: usage is deduplicated per (message.id, requestId), and sessions carry active working time.
 // 4: usage copied into a fork is excluded from the fork's activity projection.
-export const SESSION_SUMMARY_PARSER_VERSION = 4
+// 5: session messageCount excludes isMeta user/assistant records, matching history transcriptMessageCount.
+export const SESSION_SUMMARY_PARSER_VERSION = 5
 
 export type SessionSourceCandidate = {
   path: string

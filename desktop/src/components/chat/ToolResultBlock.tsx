@@ -2,6 +2,7 @@ import { CodeViewer } from './CodeViewer'
 import { memo, useState } from 'react'
 import { useTranslation } from '../../i18n'
 import { InlineImageGallery } from './InlineImageGallery'
+import { ToolResultImages } from './ToolResultImages'
 
 type Props = {
   content: unknown
@@ -57,7 +58,8 @@ export const ToolResultBlock = memo(function ToolResultBlock({ content, isError,
         </span>
       </button>
 
-      {/* Inline image gallery from detected paths */}
+      {/* Inline screenshots (base64 / history_ref) + path gallery */}
+      <ToolResultImages content={content} />
       <InlineImageGallery text={text} />
 
       {/* Content */}

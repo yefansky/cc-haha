@@ -516,6 +516,7 @@ function applyEntry(state: ReducerState, entry: ReducerEntry): void {
 
   if (
     (entry.type === 'user' || entry.type === 'assistant') &&
+    !entry.isMeta &&
     entry.message?.role
   ) {
     state.messageCount += 1

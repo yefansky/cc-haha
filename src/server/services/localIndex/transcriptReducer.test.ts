@@ -717,4 +717,17 @@ describe('reduceTranscript activity usage', () => {
     expect(first.activity?.activeDurationMs).toBe(5 * 60 * 1000)
     expect(second.activity?.activeDurationMs).toBe(11 * 60 * 1000)
   })
+  it('excludes isMeta user/assistant records from messageCount so it matches history counting', () => {
+    const chunks = completeChunks([
+      user('Hello', '2026-01-01T00:01:00.000Z'),
+      assistant('2026-01-01T00:02:00.000Z'),
+      user('# Windows computer use', '2026-01-01T00:03:00.000Z', { isMeta: true }),
+      assistant('2026-01-01T00:04:00.000Z', { isMeta: true }),
+      user('Follow up', '2026-01-01T00:05:00.000Z'),
+    ])
+
+    const result = reduceTranscript(chunks, initialProjection())
+
+    expect(result.summary.messageCount).toBe(3)
+  })
 })

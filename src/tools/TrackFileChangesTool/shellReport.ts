@@ -6,10 +6,14 @@ import type { ToolUseContext } from '../../Tool.js'
 import { resolveTrackingPaths } from './batchPaths.js'
 import { checkReadPermissionForTool } from '../../utils/permissions/filesystem.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
+import type { ShellFileChanges } from './trackingSchema.js'
 
 
-export async function prepareShellChangeManifest(manifest: string | undefined): Promise<void> {
+export async function prepareShellChangeManifest(manifest: string | undefined, fileChanges?: ShellFileChanges): Promise<void> {
   if (!manifest) return
+  if (fileChanges && 'read_only' in fileChanges && fileChanges.read_only) {
+    throw new Error('file_changes.read_only cannot be combined with file_changes_manifest: the command would need to create the manifest. Command was NOT executed. For a read-only command omit the manifest; for a writing command declare file_paths or patterns and use a manifest only if the command creates it.')
+  }
   if (!isAbsolute(manifest)) throw new Error('file_changes_manifest must be an absolute path. Command was NOT executed.')
   try { await lstat(expandPath(manifest)) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return

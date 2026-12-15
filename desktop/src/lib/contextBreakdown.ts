@@ -52,7 +52,7 @@ export function buildContextBreakdown(context: SessionContextSnapshot, t: Transl
     let hint: string | undefined
     switch (name) {
       case 'System prompt': items = context.systemPromptSections ?? []; break
-      case 'System tools': items = context.systemTools ?? []; break
+      case 'System tools': items = context.systemTools ?? []; hint = items.length ? t('contextBreakdown.toolsHint') : undefined; break
       case 'Memory files':
         items = context.memoryFiles.map(f => ({ name: f.path, tokens: f.tokens }))
         hint = t('contextBreakdown.rulesHint'); break

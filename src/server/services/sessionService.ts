@@ -40,6 +40,7 @@ import {
   type PreparedSessionWorkspace,
 } from './repositoryLaunchService.js'
 import { registerFilesystemAccessRoot } from './filesystemAccessRoots.js'
+import { extractHistoryImagePayload, stripInlineImagesForPaging } from './historyImageRefs.js'
 import { normalizeDriveRootPathForPlatform } from './windowsDrivePath.js'
 import { cleanSessionTitleSource } from '../../utils/sessionTitleText.js'
 import {
@@ -223,10 +224,21 @@ export type MessageEntry = {
   cwd?: string
 }
 
+export type SessionMessagesPageOptions = {
+  /** Soft response body budget in UTF-8 bytes for the messages array JSON. */
+  maxBytes?: number
+  /** Return messages strictly older than this message id (exclusive). */
+  beforeId?: string
+}
+
 export type SessionMessagesWithEvidence = {
   messages: MessageEntry[]
   transcriptMessageCount?: number
   transcriptEvidenceComplete: boolean
+  /** True when older messages exist before the returned page. */
+  hasMoreBefore?: boolean
+  /** Pass as beforeId to continue loading older messages. */
+  nextBeforeId?: string | null
 }
 
 type SubagentMessagesResult = {
@@ -3644,8 +3656,75 @@ export class SessionService {
     return (await this.getSessionMessagesWithEvidence(sessionId)).messages
   }
 
+  private measureMessageEntryBytes(message: MessageEntry): number {
+    return Buffer.byteLength(JSON.stringify(message), 'utf8')
+  }
+
+  /**
+   * Take the newest messages that fit maxBytes, walking backward.
+   * A single oversized message is still returned so the latest content can show.
+   */
+  private sliceMessagesFromNewestByBytes(
+    messages: MessageEntry[],
+    options: SessionMessagesPageOptions,
+  ): Pick<SessionMessagesWithEvidence, 'messages' | 'hasMoreBefore' | 'nextBeforeId'> {
+    const maxBytes = options.maxBytes
+    if (maxBytes === undefined || !Number.isFinite(maxBytes) || maxBytes <= 0) {
+      return {
+        messages,
+        hasMoreBefore: false,
+        nextBeforeId: null,
+      }
+    }
+
+    let endExclusive = messages.length
+    if (options.beforeId) {
+      const beforeIndex = messages.findIndex((message) => message.id === options.beforeId)
+      if (beforeIndex < 0) {
+        return {
+          messages: [],
+          hasMoreBefore: false,
+          nextBeforeId: null,
+        }
+      }
+      endExclusive = beforeIndex
+    }
+
+    if (endExclusive <= 0) {
+      return {
+        messages: [],
+        hasMoreBefore: false,
+        nextBeforeId: null,
+      }
+    }
+
+    let totalBytes = 0
+    let start = endExclusive
+    for (let index = endExclusive - 1; index >= 0; index -= 1) {
+      const messageBytes = this.measureMessageEntryBytes(messages[index]!)
+      if (start < endExclusive && totalBytes + messageBytes > maxBytes) {
+        break
+      }
+      totalBytes += messageBytes
+      start = index
+      // Always keep at least one message even when it alone exceeds maxBytes.
+      if (totalBytes >= maxBytes) {
+        break
+      }
+    }
+
+    const page = messages.slice(start, endExclusive)
+    const hasMoreBefore = start > 0
+    return {
+      messages: page,
+      hasMoreBefore,
+      nextBeforeId: page.length > 0 ? page[0]!.id : null,
+    }
+  }
+
   async getSessionMessagesWithEvidence(
     sessionId: string,
+    pageOptions?: SessionMessagesPageOptions,
   ): Promise<SessionMessagesWithEvidence> {
     const found = await this.findSessionFile(sessionId)
     if (!found) {
@@ -3659,12 +3738,34 @@ export class SessionService {
       sessionId,
       this.entriesToMessages(rootTranscript.entries),
     )
+    const pageRequested = pageOptions?.maxBytes !== undefined || Boolean(pageOptions?.beforeId)
+    // Strip inline screenshots before measuring/paging so oversized tool_result
+    // images no longer monopolize the page. Full (non-paged) responses stay unchanged.
+    const messagesForPage = pageRequested
+      ? subagentResult.messages.map((message) => stripInlineImagesForPaging(message, sessionId))
+      : subagentResult.messages
+    const paged = pageRequested
+      ? this.sliceMessagesFromNewestByBytes(messagesForPage, {
+          maxBytes: pageOptions?.maxBytes,
+          beforeId: pageOptions?.beforeId,
+        })
+      : {
+          messages: messagesForPage,
+          hasMoreBefore: false,
+          nextBeforeId: null,
+        }
     return {
-      messages: subagentResult.messages,
+      messages: paged.messages,
       transcriptMessageCount,
       transcriptEvidenceComplete: rootTranscript.exists &&
         rootTranscript.parseComplete &&
         subagentResult.subagentEvidenceComplete,
+      ...(pageOptions?.maxBytes !== undefined || pageOptions?.beforeId
+        ? {
+            hasMoreBefore: paged.hasMoreBefore,
+            nextBeforeId: paged.nextBeforeId,
+          }
+        : {}),
     }
   }
 
@@ -3681,6 +3782,20 @@ export class SessionService {
       this.subagentTranscriptPath(found.projectDir, sessionId, agentId),
     )
     return this.entriesToMessages(entries)
+  }
+
+
+  async getSessionMessageImage(
+    sessionId: string,
+    messageId: string,
+    locator: string,
+  ): Promise<{ mediaType: string; base64: string }> {
+    const history = await this.getSessionMessagesWithEvidence(sessionId)
+    const message = history.messages.find((entry) => entry.id === messageId)
+    if (!message) {
+      throw ApiError.notFound(`Message not found: ${messageId}`)
+    }
+    return extractHistoryImagePayload(message, locator)
   }
 
   async getSessionMessagesSignature(sessionId: string): Promise<string | null> {

@@ -8,7 +8,7 @@
 
 import { homedir } from 'os'
 import { join } from 'path'
-import { access, readFile, mkdir, writeFile, rm } from 'fs/promises'
+import { access, readFile, writeFile, rm } from 'fs/promises'
 import { createHash } from 'crypto'
 import type { CuPermissionRequest } from '../../vendor/computer-use-mcp/types.js'
 import { computerUseApprovalService } from '../services/computerUseApprovalService.js'

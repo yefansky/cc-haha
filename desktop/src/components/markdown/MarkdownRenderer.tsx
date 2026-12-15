@@ -8,12 +8,14 @@ import { marked, type Tokens } from 'marked'
 // it; MarkdownRenderer.test.tsx asserts it against CODE_LINK_CLASS.
 import {
   cjkAwareAutolink,
+  fileLinkAttributes,
   fileRefFromElement,
   FILE_LINK_CLASS,
   linkifyFilePaths,
   renderCodespan,
   unwrapFileLinks,
 } from '@/lib/markdownAutolink'
+import { parseFilePathRef } from '@/lib/filePathBoundary'
 import { scrollToMarkdownFragment } from '@/lib/markdownNavigation'
 import { isSafeMarkdownImageSource } from '@/lib/markdownImages'
 import { CodeViewer } from '../chat/CodeViewer'
@@ -152,6 +154,14 @@ function SvgCodeBlock({ code }: { code: string }) {
 }
 
 const renderer = new marked.Renderer()
+const renderOrdinaryLink = renderer.link
+renderer.link = function (token: Tokens.Link) {
+  // A drive letter is mistaken for a URI scheme by DOMPurify. Preserve only
+  // actual absolute Windows paths as data, without relaxing the URI policy.
+  const ref = /^[a-z]:[\\/]/i.test(token.href) ? parseFilePathRef(token.href) : null
+  if (!ref) return renderOrdinaryLink.call(this, token)
+  return `<a class="${FILE_LINK_CLASS}" ${fileLinkAttributes(ref)}>${this.parser.parseInline(token.tokens)}</a>`
+}
 
 let pendingCodeBlocks: CodeBlock[] = []
 

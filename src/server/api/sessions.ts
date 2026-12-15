@@ -161,7 +161,11 @@ export async function handleSessionsApi(
           { status: 405 }
         )
       }
-      return await getSessionMessages(req, sessionId)
+      // GET /api/sessions/:id/messages/:messageId/images?locator=...
+      if (segments[4] && segments[5] === 'images') {
+        return await getSessionMessageImage(req, sessionId, segments[4], url)
+      }
+      return await getSessionMessages(req, sessionId, url)
     }
 
     if (subResource === 'trace') {
@@ -432,9 +436,58 @@ async function getSession(sessionId: string): Promise<Response> {
   return Response.json(detail)
 }
 
-async function getSessionMessages(req: Request, sessionId: string): Promise<Response> {
+async function getSessionMessageImage(
+  _req: Request,
+  sessionId: string,
+  messageId: string,
+  url: URL,
+): Promise<Response> {
+  const locator = (url.searchParams.get('locator') || '').trim()
+  if (!locator) {
+    throw ApiError.badRequest('locator is required')
+  }
+  if (!/^[A-Za-z0-9_.]+$/.test(locator)) {
+    throw ApiError.badRequest('Invalid image locator')
+  }
+  const image = await sessionService.getSessionMessageImage(sessionId, messageId, locator)
+  const bytes = Buffer.from(image.base64, 'base64')
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      'Content-Type': image.mediaType,
+      'Cache-Control': 'private, max-age=86400',
+      'Content-Length': String(bytes.byteLength),
+    },
+  })
+}
+
+async function getSessionMessages(
+  req: Request,
+  sessionId: string,
+  url: URL,
+): Promise<Response> {
+  const maxBytesRaw = url.searchParams.get('maxBytes')
+  const beforeIdRaw = url.searchParams.get('beforeId')
+  const maxBytes = maxBytesRaw !== null && maxBytesRaw !== ''
+    ? Number(maxBytesRaw)
+    : undefined
+  const beforeId = beforeIdRaw && beforeIdRaw.trim().length > 0
+    ? beforeIdRaw.trim()
+    : undefined
+  const pageRequested =
+    (maxBytes !== undefined && Number.isFinite(maxBytes) && maxBytes > 0) ||
+    beforeId !== undefined
+  const pageOptions = pageRequested
+    ? {
+        ...(maxBytes !== undefined && Number.isFinite(maxBytes) && maxBytes > 0
+          ? { maxBytes: Math.floor(maxBytes) }
+          : { maxBytes: 2 * 1024 * 1024 }),
+        ...(beforeId ? { beforeId } : {}),
+      }
+    : undefined
+
   const [history, taskNotifications] = await Promise.all([
-    sessionService.getSessionMessagesWithEvidence(sessionId),
+    sessionService.getSessionMessagesWithEvidence(sessionId, pageOptions),
     sessionService.getSessionTaskNotifications(sessionId),
   ])
   return privateJsonResponse(req, {
@@ -442,6 +495,12 @@ async function getSessionMessages(req: Request, sessionId: string): Promise<Resp
     taskNotifications,
     ...(history.transcriptMessageCount !== undefined
       ? { transcriptMessageCount: history.transcriptMessageCount }
+      : {}),
+    ...(pageOptions
+      ? {
+          hasMoreBefore: history.hasMoreBefore === true,
+          nextBeforeId: history.nextBeforeId ?? null,
+        }
       : {}),
   })
 }
