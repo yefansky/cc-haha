@@ -459,3 +459,17 @@ test('same-model failover skips logged-out and mismatched accounts and prefers t
     await writeFile(path, before)
   }
 })
+
+test('routed child keeps dontAsk and receives only its designated edit and read rules', async () => {
+  const readRules = ['Read(//c/Docs/input.md)']
+  const writeRules = ['Edit(//c/Docs/output.md)']
+  for (const [planMode, allowedTools] of [[false, ['Write', 'Read']], [true, ['Write', 'Read']], [false, ['Read']]] as const) {
+    const result = await runRoutedSubagent({ ...options(), allowedTools: [...allowedTools],
+      permissions: { planMode, deny: ['Bash'], ask: [], readRules, writeRules } })
+    const args = JSON.parse(result.split('\n').slice(1).join('\n')).args
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk')
+    const permissions = JSON.parse(args[args.indexOf('--settings') + 1]).permissions
+    expect(permissions.deny).toEqual(['Bash'])
+    expect(permissions.allow).toEqual(planMode ? undefined : allowedTools.length === 2 ? [...readRules, ...writeRules] : readRules)
+  }
+})

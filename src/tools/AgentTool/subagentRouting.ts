@@ -46,7 +46,7 @@ export type RoutedSubagentOptions = {
   parentModel: string
   allowedTools?: string[]
   maxTurns?: number
-  permissions?: { deny: string[]; ask: string[]; planMode: boolean; readRules?: string[] }
+  permissions?: { deny: string[]; ask: string[]; planMode: boolean; readRules?: string[]; writeRules?: string[] }
   thinkingConfig?: ThinkingConfig
 }
 
@@ -291,6 +291,10 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
       if (options.permissions) settings.permissions = { deny: options.permissions.deny, ask: options.permissions.ask }
       if (settings.permissions && options.permissions?.readRules?.length && !options.permissions.planMode && toolNames.includes('Read')) {
         settings.permissions.allow = options.permissions.readRules
+      }
+      if (settings.permissions && options.permissions?.writeRules?.length && !options.permissions.planMode &&
+          (toolNames.includes('Write') || toolNames.includes('Edit'))) {
+        settings.permissions.allow = [...(settings.permissions.allow ?? []), ...options.permissions.writeRules]
       }
       if (options.thinkingConfig) {
         settings.alwaysThinkingEnabled = options.thinkingConfig.type !== 'disabled'

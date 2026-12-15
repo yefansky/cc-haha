@@ -803,7 +803,7 @@ export async function* runAgent({
       (model !== undefined && resolvedAgentModel !== toolUseContext.options.mainLoopModel)
     const messages = routed ? (async function* () {
       const { runRoutedSubagent } = await import('./subagentRouting.js')
-      const { assignmentReadRules } = await import('./assignmentReadRules.js')
+      const { assignmentReadRules, assignmentWriteRules } = await import('./assignmentReadRules.js')
       const content = await runRoutedSubagent({
         model: resolvedAgentModel,
         parentModel: toolUseContext.options.mainLoopModel,
@@ -825,6 +825,12 @@ export async function* runAgent({
           deny: Object.values(agentGetAppState().toolPermissionContext.alwaysDenyRules).flat(),
           ask: Object.values(agentGetAppState().toolPermissionContext.alwaysAskRules).flat(),
           planMode: agentGetAppState().toolPermissionContext.mode === 'plan',
+          writeRules: toolUseContext.agentId || process.env.CC_HAHA_SUBAGENT_PROVIDER_ID ? [] : assignmentWriteRules(
+            toolUseContext.messages,
+            promptMessages,
+            toolUseContext.getAppState().toolPermissionContext.mode,
+            forkContextMessages !== undefined && !!worktreePath,
+          ),
           readRules: assignmentReadRules(
             toolUseContext.readFileState,
             promptMessages,
