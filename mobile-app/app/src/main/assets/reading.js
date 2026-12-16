@@ -12,6 +12,7 @@ const artifactBody = document.getElementById('artifact-body');
 const lastArtifact = document.getElementById('last-artifact');
 const legacy = document.getElementById('legacy-messages');
 const showLegacy = document.getElementById('show-legacy');
+const readingMode = document.getElementById('reading-mode');
 let generation;
 let initialPosition;
 let initialVisualPosition;
@@ -137,29 +138,62 @@ function showReading(serialized) {
   document.getElementById('cache-placeholder').hidden = Boolean(view);
   legacy.replaceChildren();
   legacy.hidden = true;
+  shell.hidden = false;
+  readingMode.hidden = !view || !page.content.rows?.length;
+  readingMode.textContent = '查看已缓存文字';
   showLegacy.hidden = !page.content.rows?.length;
   showLegacy.onclick = () => {
+    const position = currentReadingPosition() || initialPosition;
+    shell.hidden = true;
     legacy.hidden = false;
     showLegacy.hidden = true;
+    readingMode.textContent = '返回原样画面';
     const item = document.createDocumentFragment();
+    if (page.content.clipped) {
+      const notice = document.createElement('p');
+      notice.textContent = '部分会话文字尚未缓存，连接工作机后可继续查看。';
+      item.append(notice);
+    }
     for (const row of page.content.rows) {
       if (!row || typeof row.key !== 'string' || typeof row.text !== 'string') continue;
       const article = document.createElement('article');
       article.dataset.key = row.key;
-      appendText(article, row.text);
-      for (const path of row.files || []) article.append(document.createElement('br'), link(path, path));
+      let body = article;
+      if (typeof row.disclosure === 'string' && row.disclosure) {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = row.disclosure;
+        details.append(summary);
+        article.append(details);
+        body = details;
+      }
+      appendText(body, row.text);
+      for (const path of row.files || []) body.append(document.createElement('br'), link(path, path));
       item.append(article);
     }
     legacy.append(item);
     scroller = legacy;
-    rows = Array.from(legacy.children);
+    rows = Array.from(legacy.querySelectorAll('[data-key]'));
     bottomClipped = Boolean(page.content.clipped);
     const limit = legacy.scrollHeight - legacy.clientHeight;
-    const anchor = rows.find(row => row.dataset.key === initialPosition?.key);
+    const anchor = rows.find(row => row.dataset.key === position?.key);
     legacy.scrollTop = anchor
-      ? anchor.offsetTop - (rows[0]?.offsetTop || 0) + initialPosition.fraction * anchor.offsetHeight
-      : (initialPosition?.bottom ? limit : (initialPosition?.progress || 0) * limit);
+      ? anchor.offsetTop - (rows[0]?.offsetTop || 0) + (position?.fraction || 0) * anchor.offsetHeight
+      : (position?.bottom ? limit : (position?.progress || 0) * limit);
     initialVisualPosition = previousPosition = currentReadingPosition();
+  };
+  readingMode.onclick = () => {
+    if (legacy.hidden) { showLegacy.click(); return; }
+    const position = currentReadingPosition();
+    legacy.hidden = true;
+    shell.hidden = false;
+    scroller = shell.querySelector('[data-reading-scroll]');
+    rows = Array.from(scroller?.querySelectorAll('[data-key]') ?? []);
+    bottomClipped = Boolean(view?.bottomClipped);
+    const anchor = rows.find(row => row.dataset.key === position?.key);
+    if (scroller && anchor) scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top + (position?.offset || 0);
+    previousPosition = currentReadingPosition();
+    readingMode.textContent = '查看已缓存文字';
   };
   lastArtifact.hidden = !artifact;
   document.getElementById('title').textContent = page.title;
@@ -193,6 +227,7 @@ function showReading(serialized) {
       previousPosition = initialVisualPosition;
     }
   }
+  if (!view && page.content.rows?.length) showLegacy.click();
   // A cached session always starts on the conversation; previews open on request.
 }
 

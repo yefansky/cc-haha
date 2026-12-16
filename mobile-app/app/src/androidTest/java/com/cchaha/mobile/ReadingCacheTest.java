@@ -98,6 +98,20 @@ public class ReadingCacheTest extends TestCase {
         assertNull(reopened.artifact(entry));
     }
 
+    public void testVisualAndTextSnapshotsReplaceTogetherAfterRollback() throws Exception {
+        JSONObject first = snapshot("Title");
+        first.put("view", new JSONObject().put("html", "<main>before</main>").put("css", "main{}"));
+        first.getJSONArray("rows").put(row("removed"));
+        cache.save(WORK, "session", first);
+        ReadingCache.Entry entry = cache.entries().get(0);
+        assertEquals(2, cache.read(entry).getJSONArray("rows").length());
+        JSONObject after = snapshot("Title");
+        after.put("view", new JSONObject().put("html", "<main>after</main>").put("css", "main{}"));
+        cache.save(WORK, "session", after);
+        assertEquals(1, cache.read(entry).getJSONArray("rows").length());
+        assertEquals("<main>after</main>", cache.read(entry).getJSONObject("view").getString("html"));
+    }
+
     public void testPreviewUpdatesLeaveOtherPathsAndPositionsIntact() throws Exception {
         cache.save(WORK, "session", snapshot("Title"));
         ReadingCache.Entry entry = cache.entries().get(0);

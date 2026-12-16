@@ -19,7 +19,7 @@ import org.json.JSONObject;
 /** The index is small enough to update on scroll. Transcript files change only with content. */
 final class ReadingCache {
     static final int LIMIT = 50;
-    static final int MAX_PAYLOAD = 1_100_000;
+    static final int MAX_PAYLOAD = 3_200_000;
     private final SharedPreferences prefs;
     private final File directory;
 
@@ -85,6 +85,7 @@ final class ReadingCache {
             if (view != null) {
                 if (view.optString("html").isEmpty() || view.optString("css").isEmpty()) return;
                 saved.put("view", view);
+                if (rows != null) saved.put("rows", rows).put("clipped", snapshot.optBoolean("clipped"));
             } else {
                 AtomicFile previous = file(device, session);
                 JSONObject old = read(previous);

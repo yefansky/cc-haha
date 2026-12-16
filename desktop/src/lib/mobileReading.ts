@@ -5,7 +5,7 @@ import type { UIMessage } from '../types/chat'
 import { isAndroidAppShell } from './mobileAppShell'
 
 export type ReadingPosition = { key: string; fraction: number; progress: number; bottom: boolean; offset?: number; neighbors?: string[] }
-export type ReadingRow = { key: string; role: 'user' | 'assistant'; text: string; files: string[] }
+export type ReadingRow = { key: string; role: 'user' | 'assistant'; text: string; files: string[]; disclosure?: string }
 export const RESTORE_READING_POSITION = 'cc-haha:restore-reading-position'
 export const SAVE_READING_POSITION = 'cc-haha:save-reading-position'
 
@@ -76,7 +76,27 @@ export function mobileReadingRows(
   keys = mobileReadingKeys(messages),
 ): ReadingRow[] {
   const rows: ReadingRow[] = []
+  const tools = new Map<string, string>()
   for (const message of messages) {
+    if (message.type === 'tool_use') {
+      tools.set(message.toolUseId, message.toolName)
+      continue // Never persist tool arguments or pending actions.
+    }
+    if (message.type === 'thinking' && message.content.trim()) {
+      rows.push({ key: 'thinking:' + message.id, role: 'assistant', text: message.content, files: [], disclosure: '思考过程' })
+      continue
+    }
+    if (message.type === 'tool_result') {
+      const text = typeof message.content === 'string' ? message.content : Array.isArray(message.content)
+        ? message.content.map((part: unknown) => typeof part === 'string' ? part
+          : part && typeof part === 'object' && 'text' in part && typeof part.text === 'string' ? part.text : '').filter(Boolean).join('\n')
+        : ''
+      if (text.trim()) {
+        const name = tools.get(message.toolUseId) || '工具'
+        rows.push({ key: 'result:' + message.id, role: 'assistant', text, files: [], disclosure: name + ' · 输出' })
+      }
+      continue
+    }
     if (message.type !== 'user_text' && message.type !== 'assistant_text') continue
     const attachments = message.type === 'user_text'
       ? (message.attachments ?? []).map((attachment) => attachment.name)

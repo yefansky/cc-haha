@@ -2809,8 +2809,8 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
   const readingSessionTitle = useSessionStore((store) => store.sessions.find((session) => session.id === resolvedSessionId)?.title)
   const readingTitle = readingSessionTitle || readingTabTitle
   const canCacheReading = Boolean(readingBridge && readingTitle && resolvedSessionId === activeTabId)
-  const readingState = useRef({ messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus })
-  readingState.current = { messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus }
+  const readingState = useRef({ messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus, historyHasMoreBefore: sessionState?.historyHasMoreBefore })
+  readingState.current = { messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus, historyHasMoreBefore: sessionState?.historyHasMoreBefore }
 
   useEffect(() => {
     if (!readingBridge || !canCacheReading || !resolvedSessionId) return
@@ -2834,8 +2834,12 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
         const position = readMobilePosition(container, keys)
         const view = captureMobileReadingView(container, keys)
         if (!view) return
+        const readableRows = mobileReadingRows(state.messages, buildTurnReferencedFilesByMessageId(state.messages),
+          state.streamingText, STREAMING_ASSISTANT_NAVIGATION_KEY, keys)
+        const textSnapshot = boundReadingRows(readableRows, position, 2_000_000)
         visualBridge.postMessage(JSON.stringify({
           type: 'snapshot', sessionId: resolvedSessionId, title: state.readingTitle, position, view,
+          rows: textSnapshot.rows, clipped: textSnapshot.clipped || Boolean(state.historyHasMoreBefore),
         }))
         dirty = false
       }
