@@ -197,7 +197,7 @@ final class CachedReading {
         restoringPosition = null;
         synchronizedSession = false;
         artifact = cache.artifact(entry);
-        artifactOpen = artifact != null && artifact.optBoolean("open");
+        artifactOpen = false; // Always start from the conversation, even after viewing a preview.
         ensureReader();
         // Keep the live view laid out under the opaque reader so it can paint before handoff.
         live.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -258,6 +258,9 @@ final class CachedReading {
                     JSONObject event = new JSONObject(data);
                     if (event.optInt("generation", -1) != readingGeneration) return;
                     switch (event.optString("type")) {
+                        case "activity-unavailable":
+                            toast("活动内容没有保存在此缓存中。连接工作机后可查看。");
+                            break;
                         case "link":
                             toast("此链接或产物没有可用的本地副本。同步会话后可在原页面打开。");
                             break;

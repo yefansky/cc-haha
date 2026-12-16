@@ -180,6 +180,8 @@ function showReading(serialized) {
     const contentArea = shell.querySelector('#content-area');
     if (contentArea) contentArea.dataset.sidebarState = 'closed';
     shell.querySelector('[data-testid="mobile-sidebar-toggle"]')?.remove();
+    const activity = shell.querySelector('[data-testid="session-activity-panel"]');
+    if (activity) activity.style.setProperty('display', 'none', 'important');
     const heading = shell.querySelector('[data-reading-session-title]');
     if (heading) heading.textContent = page.title;
     scroller = shell.querySelector('[data-reading-scroll]');
@@ -191,7 +193,7 @@ function showReading(serialized) {
       previousPosition = initialVisualPosition;
     }
   }
-  if (page.artifactOpen && artifact) openArtifact(false);
+  // A cached session always starts on the conversation; previews open on request.
 }
 
 function currentReadingPosition() {
@@ -384,6 +386,19 @@ artifactBody.addEventListener('click', handlePreviewLink);
 lastArtifact.addEventListener('click', () => openArtifact());
 document.getElementById('back').addEventListener('click', closeArtifact);
 shell.addEventListener('click', event => {
+  const activity = shell.querySelector('[data-testid="session-activity-panel"]');
+  const trigger = event.target.closest('[data-session-activity-trigger="true"]');
+  if (trigger) {
+    if (!activity) { send('activity-unavailable'); return; }
+    const open = activity.style.display === 'none';
+    activity.style.setProperty('display', open ? 'flex' : 'none', 'important');
+    trigger.setAttribute('aria-pressed', String(open));
+    return;
+  }
+  if (activity && event.target.closest('[data-testid="session-activity-panel"] > div:first-child button')) {
+    activity.style.setProperty('display', 'none', 'important');
+    return;
+  }
   const link = event.target.closest('a');
   if (!link) return;
   event.preventDefault();
