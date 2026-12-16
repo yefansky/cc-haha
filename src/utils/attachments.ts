@@ -30,7 +30,7 @@ import { SKILL_TOOL_NAME } from '../tools/SkillTool/constants.js'
 import type { TodoList } from './todo/types.js'
 import {
   type Task,
-  listTasks,
+  listTasksForReminder,
   getTaskListId,
   isTodoV2Enabled,
 } from './tasks.js'
@@ -3372,7 +3372,7 @@ function getTaskReminderTurnCounts(messages: Message[]): {
   }
 }
 
-async function getTaskReminderAttachments(
+export async function getTaskReminderAttachments(
   messages: Message[] | undefined,
   toolUseContext: ToolUseContext,
 ): Promise<Attachment[]> {
@@ -3418,7 +3418,57 @@ async function getTaskReminderAttachments(
     turnsSinceLastTaskManagement >= TODO_REMINDER_CONFIG.TURNS_SINCE_WRITE &&
     turnsSinceLastReminder >= TODO_REMINDER_CONFIG.TURNS_BETWEEN_REMINDERS
   ) {
-    const tasks = await listTasks(getTaskListId())
+    let turnStart = -1
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]
+      if (message?.type !== 'user' || message.isMeta) continue
+      const content = message.message?.content
+      if (typeof content === 'string' || (Array.isArray(content) && content.some(block => block.type === 'text'))) {
+        turnStart = i
+        break
+      }
+    }
+    const currentToolIds = new Set<string>()
+    const toolCounts = new Map<string, number>()
+    const results = new Map<string, string>()
+    const creations = new Map<string, string[]>()
+    for (const message of messages) {
+      if (message.type === 'user' && Array.isArray(message.message?.content)) {
+        for (const block of message.message.content) {
+          if (block.type !== 'tool_result' || block.is_error || typeof block.tool_use_id !== 'string') continue
+          const text = typeof block.content === 'string' ? block.content : Array.isArray(block.content)
+            ? block.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n') : ''
+          results.set(block.tool_use_id, text)
+        }
+      }
+      if (message.type !== 'assistant' || !Array.isArray(message.message?.content)) continue
+      for (const block of message.message.content) {
+        if (block.type === 'tool_use' && typeof block.id === 'string') {
+          toolCounts.set(block.id, (toolCounts.get(block.id) ?? 0) + 1)
+        }
+      }
+    }
+    for (const [toolId, text] of results) {
+      const match = text.match(/Task\s+#([^\s:]+)\s+created\s+successfully/i)
+      if (match?.[1] && toolCounts.get(toolId) === 1) creations.set(match[1], [...(creations.get(match[1]) ?? []), toolId])
+    }
+    if (turnStart >= 0) {
+      for (const message of messages.slice(turnStart + 1)) {
+        if (message.type !== 'assistant' || !Array.isArray(message.message?.content)) continue
+        for (const block of message.message.content) {
+          if (block.type === 'tool_use' && block.name === TASK_CREATE_TOOL_NAME && typeof block.id === 'string' && toolCounts.get(block.id) === 1) currentToolIds.add(block.id)
+          if (block.type === 'tool_use' && block.name === TASK_UPDATE_TOOL_NAME && typeof block.id === 'string' && toolCounts.get(block.id) === 1 &&
+              block.input && typeof block.input === 'object' && 'status' in block.input && block.input.status === 'in_progress' &&
+              'taskId' in block.input && typeof block.input.taskId === 'string' &&
+              results.get(block.id)?.startsWith(`Updated task #${block.input.taskId} `)) {
+            const owners = creations.get(block.input.taskId)
+            if (owners?.length === 1) currentToolIds.add(owners[0]!)
+          }
+        }
+      }
+    }
+    const tasks = await listTasksForReminder(getTaskListId(), currentToolIds)
+    if (tasks.length === 0) return []
     return [
       {
         type: 'task_reminder',
@@ -3429,6 +3479,26 @@ async function getTaskReminderAttachments(
   }
 
   return []
+}
+
+/** Recompute a pending dynamic reminder at the request boundary. */
+export async function revalidateTaskReminderMessages(messages: Message[], tools: ToolUseContext['options']['tools']): Promise<Message[]> {
+  const reminderIndexes = messages.flatMap((message, index) =>
+    message.type === 'attachment' && message.attachment.type === 'task_reminder' ? [index] : [])
+  if (reminderIndexes.length === 0) return messages
+  const candidate = reminderIndexes.at(-1)!
+  let lastConversation = -1
+  for (let index = 0; index < messages.length; index++) {
+    if (messages[index]?.type === 'user' || messages[index]?.type === 'assistant') lastConversation = index
+  }
+  const history = messages.filter((_, index) => index !== candidate)
+  const current = candidate > lastConversation
+    ? await getTaskReminderAttachments(history, { options: { tools } } as ToolUseContext)
+    : []
+  return messages.flatMap((message, index) => {
+    if (message.type !== 'attachment' || message.attachment.type !== 'task_reminder') return [message]
+    return index === candidate && current[0] ? [{ ...message, attachment: current[0] }] : []
+  })
 }
 
 /**

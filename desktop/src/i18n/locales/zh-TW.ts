@@ -2696,6 +2696,9 @@ export const zh: Record<TranslationKey, string> = {
   'session.activity.task.completed': '任務已完成',
   'session.activity.task.inProgress': '任務進行中',
   'session.activity.task.pending': '任務待處理',
+  'session.activity.subagents.continuing': '持續執行',
+  'session.activity.subagents.history': '歷史子代理',
+  'session.activity.tasks.unverifiedUpdates': '先前任務更新 · 來源未確認',
   'session.activity.tasks.earlier': '歷史任務',
   'session.activity.tasks.earlierSummary': '歷史輪次：{completed}/{total} 已完成',
   'session.activity.status.pending': '待處理',
@@ -2705,6 +2708,7 @@ export const zh: Record<TranslationKey, string> = {
   'session.activity.status.stopping': '停止中',
   'session.activity.status.failed': '失敗',
   'session.activity.details.taskId': '任務編號',
+  'session.activity.status.runUnconfirmed': '狀態待確認',
   'session.activity.status.unconfirmed': '未標記完成',
   'session.activity.tasksMarkedComplete': '已標記完成 {completed}/{total}',
   'session.activity.status.stopped': '已停止',
@@ -2714,6 +2718,7 @@ export const zh: Record<TranslationKey, string> = {
 
   // ─── SubAgent Run ──────────────────────────────────────
   'subagentRun.refresh': '重新整理 SubAgent 執行',
+  'subagentRun.withdrawn': '已撤回 · 此次執行已失效',
   'subagentRun.backToParent': '返回父級會話',
   'subagentRun.loading': '正在載入 SubAgent 執行...',
   'subagentRun.source': '來源',

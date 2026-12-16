@@ -12,13 +12,15 @@ export const cliTasksApi = {
   },
 
   /** Get all tasks for a specific task list */
-  getTasksForList(taskListId: string) {
-    return api.get<TasksResponse>(`/api/tasks/lists/${encodeURIComponent(taskListId)}`)
+  getTasksForList(taskListId: string, sessionId?: string) {
+    const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+    return api.get<TasksResponse>(`/api/tasks/lists/${encodeURIComponent(taskListId)}${query}`)
   },
 
   /** Get a single task */
-  getTask(taskListId: string, taskId: string) {
-    return api.get<TaskResponse>(`/api/tasks/lists/${encodeURIComponent(taskListId)}/${taskId}`)
+  getTask(taskListId: string, taskId: string, sessionId?: string) {
+    const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+    return api.get<TaskResponse>(`/api/tasks/lists/${encodeURIComponent(taskListId)}/${taskId}${query}`)
   },
 
   /** Clear all persisted tasks for a completed task list */

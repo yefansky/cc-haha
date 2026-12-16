@@ -45,6 +45,37 @@ export type ActiveAgentTaskState = {
 export const activeBackgroundTaskIds = new Map<string, Set<string>>()
 
 export const activeAgentTasks = new Map<string, Map<string, ActiveAgentTaskState>>()
+export const activeSynchronousAgentCalls = new Map<string, Set<string>>()
+
+export function trackSynchronousAgentCalls(sessionId: string, message: any): void {
+  if (message?.type === 'result' || (message?.type === 'system' && message.subtype === 'session_state_changed' && message.state === 'idle')) {
+    activeSynchronousAgentCalls.delete(sessionId)
+    return
+  }
+  if (message?.parent_tool_use_id) return
+  if (message?.type === 'stream_event' && message.event?.type === 'content_block_start') {
+    const block = message.event.content_block
+    if (block?.type === 'tool_use' && ['Agent', 'Task'].includes(block.name) && typeof block.id === 'string') {
+      let calls = activeSynchronousAgentCalls.get(sessionId)
+      if (!calls) activeSynchronousAgentCalls.set(sessionId, calls = new Set())
+      calls.add(block.id)
+    }
+    return
+  }
+  if (!Array.isArray(message?.message?.content)) return
+  if (message.type === 'assistant') {
+    for (const block of message.message.content) {
+      if (block?.type !== 'tool_use' || !['Agent', 'Task'].includes(block.name) || typeof block.id !== 'string') continue
+      let calls = activeSynchronousAgentCalls.get(sessionId)
+      if (!calls) activeSynchronousAgentCalls.set(sessionId, calls = new Set())
+      calls.add(block.id)
+    }
+  } else if (message.type === 'user') {
+    const calls = activeSynchronousAgentCalls.get(sessionId)
+    for (const block of message.message.content) if (block?.type === 'tool_result') calls?.delete(block.tool_use_id)
+    if (calls?.size === 0) activeSynchronousAgentCalls.delete(sessionId)
+  }
+}
 
 export const activeNonAgentTasks = new Map<string, Map<string, ActiveNonAgentTaskState>>()
 
@@ -140,6 +171,7 @@ export function clearAgentRuntimeState(
   }
   activeBackgroundTaskIds.delete(sessionId)
   activeAgentTasks.delete(sessionId)
+  activeSynchronousAgentCalls.delete(sessionId)
   activeNonAgentTasks.delete(sessionId)
   authoritativeStoppedTaskIds.delete(sessionId)
   agentStopRequestedSessions.delete(sessionId)

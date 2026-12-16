@@ -131,7 +131,40 @@ export function planTranscriptCut(lines: Line[], targetId: string) {
   const boundary = boundaries.at(-1)
   if (boundary) assertPreservedSegment(boundary, byId)
   const retainedTools = transcriptToolIds(prefix)
-  const removedToolUseIds = [...transcriptToolIds(suffix)].filter(id => !retainedTools.has(id))
+  const suffixTools = transcriptToolIds(suffix)
+  const removedToolUseIds = [...suffixTools].filter(id => !retainedTools.has(id))
+  const ambiguousToolUseIds = [...suffixTools].filter(id => retainedTools.has(id))
+  const failedTaskUpdates = new Set<string>()
+  const createdTaskIds = new Map<string, string>()
+  for (const entry of suffix) {
+    const content = entry.message?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
+      const text = typeof block.content === 'string' ? block.content : Array.isArray(block.content)
+        ? block.content.flatMap((item: unknown) => typeof field(item, 'text') === 'string' ? [field(item, 'text') as string] : []).join('\n') : ''
+      const created = text.match(/^\s*Task\s+#([^\s:]+)\s+created\s+successfully/i)
+      if (!block.is_error && created?.[1]) createdTaskIds.set(block.tool_use_id, created[1])
+      // A failed tool can already have made a partial mutation; only the
+      // explicit not-found response proves it never touched the task.
+      if (/^Task (?:#\S+ )?not found\s*$/i.test(text.trim())) failedTaskUpdates.add(block.tool_use_id)
+    }
+  }
+  const potentiallyMutatingTaskUpdates = new Map<string, string>()
+  for (const entry of suffix) {
+    const content = entry.message?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (block?.type === 'tool_use' && block.name === 'TaskUpdate' && typeof block.id === 'string' && !failedTaskUpdates.has(block.id)) {
+        const taskId = field(block.input, 'taskId') ?? field(block.input, 'id')
+        potentiallyMutatingTaskUpdates.set(block.id, typeof taskId === 'string' ? taskId : '')
+      }
+      if (block?.type === 'tool_use' && block.name === 'TaskCreate' && typeof block.id === 'string') {
+        const taskId = createdTaskIds.get(block.id)
+        if (taskId) potentiallyMutatingTaskUpdates.set(block.id, taskId)
+      }
+    }
+  }
   const removedTaskIds = new Set<string>()
   const retainedEntries: Entry[] = []
   const buffers: Buffer[] = []
@@ -173,6 +206,7 @@ export function planTranscriptCut(lines: Line[], targetId: string) {
   }
   return {
     content: Buffer.concat(buffers), retainedEntries,
-    compactCount: boundaries.length, removedToolUseIds, removedTaskIds: [...removedTaskIds],
+    compactCount: boundaries.length, removedToolUseIds, ambiguousToolUseIds,
+    potentiallyMutatingTaskUpdates: [...potentiallyMutatingTaskUpdates].map(([toolUseId, taskId]) => ({ toolUseId, taskId })), removedTaskIds: [...removedTaskIds],
   }
 }

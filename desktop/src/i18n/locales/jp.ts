@@ -2697,6 +2697,9 @@ export const jp: Record<TranslationKey, string> = {
   'session.activity.task.completed': 'タスク完了',
   'session.activity.task.inProgress': 'タスク実行中',
   'session.activity.task.pending': 'タスク待機中',
+  'session.activity.subagents.continuing': '継続中の実行',
+  'session.activity.subagents.history': '以前のサブエージェント',
+  'session.activity.tasks.unverifiedUpdates': '以前のタスク更新 · 出所未確認',
   'session.activity.tasks.earlier': '過去のタスク',
   'session.activity.tasks.earlierSummary': '過去のターン: {completed}/{total} 完了',
   'session.activity.status.pending': '待機中',
@@ -2706,6 +2709,7 @@ export const jp: Record<TranslationKey, string> = {
   'session.activity.status.stopping': '停止中',
   'session.activity.status.failed': '失敗',
   'session.activity.details.taskId': 'タスクID',
+  'session.activity.status.runUnconfirmed': '状態を確認中',
   'session.activity.status.unconfirmed': '完了の記録なし',
   'session.activity.tasksMarkedComplete': '完了の記録 {completed}/{total}',
   'session.activity.status.stopped': '停止済み',
@@ -2715,6 +2719,7 @@ export const jp: Record<TranslationKey, string> = {
 
   // ─── SubAgent Run ──────────────────────────────────────
   'subagentRun.refresh': 'SubAgent 実行を更新',
+  'subagentRun.withdrawn': '取り消し済み · この実行は無効です',
   'subagentRun.backToParent': '親セッションに戻る',
   'subagentRun.loading': 'SubAgent 実行を読み込み中...',
   'subagentRun.source': 'ソース',

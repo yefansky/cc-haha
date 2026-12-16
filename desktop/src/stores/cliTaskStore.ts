@@ -141,7 +141,7 @@ export const useCLITaskStore = create<CLITaskStore>((set, get) => ({
     const poll = (async () => {
       const request = beginTaskRequest()
       try {
-        const { tasks } = await cliTasksApi.getTasksForList(sessionId)
+        const { tasks } = await cliTasksApi.getTasksForList(sessionId, sessionId)
         if (
           canApplyTaskResponse(sessionId, request)
           && get().sessionId === sessionId
@@ -173,7 +173,7 @@ export const useCLITaskStore = create<CLITaskStore>((set, get) => ({
     if (!sessionId || transcriptTaskSessions.has(sessionId)) return
     const request = beginTaskRequest()
     try {
-      const { tasks } = await cliTasksApi.getTasksForList(sessionId)
+      const { tasks } = await cliTasksApi.getTasksForList(sessionId, sessionId)
       if (
         canApplyTaskResponse(sessionId, request)
         && get().sessionId === sessionId

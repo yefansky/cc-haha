@@ -25,7 +25,8 @@ import { computerUseApprovalService } from '../services/computerUseApprovalServi
 import { sessionService } from '../services/sessionService.js'
 import { SettingsService } from '../services/settingsService.js'
 import { ProviderService } from '../services/providerService.js'
-import { activeAgentTasks, activeBackgroundTaskIds } from '../ws/agentTaskState.js'
+import { activeAgentTasks, activeBackgroundTaskIds, activeSynchronousAgentCalls } from '../ws/agentTaskState.js'
+import { getSubagentRunByTool } from '../services/subagentRunService.js'
 import * as teleportApi from '../../utils/teleport/api.js'
 
 function makeClientSocket(sessionId: string, clientKind: 'full' | 'pet' = 'full') {
@@ -421,6 +422,8 @@ describe('WebSocket handler session isolation', () => {
     const cancelComputerUse = spyOn(computerUseApprovalService, 'cancelSession')
 
     handleWebSocket.open(ws)
+    activeSynchronousAgentCalls.set(sessionId, new Set(['agent-call']))
+    activeSynchronousAgentCalls.set('other-session', new Set(['other-call']))
 
     expect(closeSessionConnection(sessionId, 'session deleted')).toBe(true)
 
@@ -428,6 +431,36 @@ describe('WebSocket handler session isolation', () => {
     expect(ws.close).toHaveBeenCalledWith(1000, 'session deleted')
     expect(clearCallbacks).toHaveBeenCalledWith(sessionId)
     expect(cancelComputerUse).toHaveBeenCalledWith(sessionId)
+    expect(activeSynchronousAgentCalls.has(sessionId)).toBe(false)
+    expect(activeSynchronousAgentCalls.get('other-session')?.has('other-call')).toBe(true)
+  })
+
+  it('releases synchronous Agent call state when the disconnected runtime is cleaned up', () => {
+    const sessionId = `sync-agent-disconnect-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    const timers = spyOn(globalThis, 'setTimeout')
+    const stopSession = spyOn(conversationService, 'stopSession').mockImplementation(() => {})
+    spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([])
+    handleWebSocket.open(ws)
+    activeSynchronousAgentCalls.set(sessionId, new Set(['agent-call']))
+    activeSynchronousAgentCalls.set('other-session', new Set(['other-call']))
+    timers.mockClear()
+    handleWebSocket.close(ws, 1006, 'renderer disconnected')
+    expect(activeSynchronousAgentCalls.has(sessionId)).toBe(true)
+    const cleanup = timers.mock.calls[0]?.[0] as (() => void) | undefined
+    expect(cleanup).toBeDefined()
+    const timerResult = timers.mock.results[0]
+    if (timerResult?.type === 'return') clearTimeout(timerResult.value)
+    cleanup?.()
+    expect(stopSession).toHaveBeenCalledWith(sessionId)
+    expect(activeSynchronousAgentCalls.has(sessionId)).toBe(false)
+    expect(activeSynchronousAgentCalls.get('other-session')?.has('other-call')).toBe(true)
+  })
+
+  it('clears synchronous Agent call state during the test runtime reset', () => {
+    activeSynchronousAgentCalls.set('reset-session', new Set(['agent-call']))
+    __resetWebSocketHandlerStateForTests()
+    expect(activeSynchronousAgentCalls.size).toBe(0)
   })
 
   it('replays pending permission requests when a client reconnects', async () => {
@@ -692,6 +725,22 @@ describe('WebSocket handler session isolation', () => {
       { type: 'status', state: 'idle' },
       { type: 'session_state', turnState: 'idle' },
     ])
+  })
+
+  it('exposes a synchronous Agent from the CLI output path until its result', async () => {
+    const sessionId = `sync-agent-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    let outputCallback: ((message: any) => void) | undefined
+    spyOn(conversationService, 'hasSession').mockReturnValue(true)
+    spyOn(conversationService, 'onOutput').mockImplementation((_sessionId, callback) => { outputCallback = callback })
+    spyOn(sessionService, 'getSessionMessages').mockResolvedValue([])
+    spyOn(sessionService, 'getSessionTaskNotifications').mockResolvedValue([])
+    handleWebSocket.open(ws)
+    await waitForConnectionSnapshot(ws)
+    outputCallback?.({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'Agent', id: 'sync-1' } } })
+    expect(await getSubagentRunByTool(sessionId, 'sync-1')).toMatchObject({ status: 'running', source: 'live-task' })
+    outputCallback?.({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'sync-1', content: 'done' }] } })
+    expect(await getSubagentRunByTool(sessionId, 'sync-1')).toBeNull()
   })
 
   it('does not forward late foreground stream output after stop', async () => {
@@ -4841,4 +4890,13 @@ describe('prewarm idle timer active-turn guard (issue #865 follow-up)', () => {
 
     expect(stopSession).toHaveBeenCalledWith(sessionId)
   })
+})
+
+
+it('compact boundary preserves identity and ignores child boundaries', () => {
+  const main = translateCliMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'main-boundary', compact_metadata: { trigger: 'auto', pre_tokens: 200 } }, 'compact-session')
+  expect(main).toContainEqual(expect.objectContaining({ subtype: 'compact_boundary', data: expect.objectContaining({ boundaryId: 'main-boundary', pre_tokens: 200 }) }))
+  const old = translateCliMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'legacy', trigger: 'manual' }, 'compact-session')
+  expect(old).toContainEqual(expect.objectContaining({ data: expect.objectContaining({ boundaryId: 'legacy', trigger: 'manual' }) }))
+  expect(translateCliMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'child', parent_tool_use_id: 'agent' }, 'compact-session')).toEqual([])
 })

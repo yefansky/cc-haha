@@ -2696,6 +2696,9 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'session.activity.task.completed': 'Task completed',
   'session.activity.task.inProgress': 'Task in progress',
   'session.activity.task.pending': 'Task pending',
+  'session.activity.subagents.continuing': 'Continuing runs',
+  'session.activity.subagents.history': 'Earlier subagents',
+  'session.activity.tasks.unverifiedUpdates': 'Earlier task updates · origin unconfirmed',
   'session.activity.tasks.earlier': 'Earlier tasks',
   'session.activity.tasks.earlierSummary': 'Earlier turns: {completed}/{total} completed',
   'session.activity.status.pending': 'Pending',
@@ -2705,6 +2708,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'session.activity.status.stopping': 'Stopping',
   'session.activity.status.failed': 'Failed',
   'session.activity.details.taskId': 'Task ID',
+  'session.activity.status.runUnconfirmed': 'Status unconfirmed',
   'session.activity.status.unconfirmed': 'Not marked complete',
   'session.activity.tasksMarkedComplete': 'Marked complete {completed}/{total}',
   'session.activity.status.stopped': 'Stopped',
@@ -2714,6 +2718,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
 
   // ─── SubAgent Run ──────────────────────────────────────
   'subagentRun.refresh': 'Refresh SubAgent run',
+  'subagentRun.withdrawn': 'Withdrawn · This run is no longer valid',
   'subagentRun.backToParent': 'Back to parent session',
   'subagentRun.loading': 'Loading SubAgent run...',
   'subagentRun.source': 'Source',

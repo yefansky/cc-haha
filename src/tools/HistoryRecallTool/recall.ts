@@ -2,10 +2,11 @@ import { z } from 'zod/v4'
 
 export const schema = z.strictObject({
   keyword: z.string().trim().min(1).max(160).optional(),
+  uuid: z.string().regex(/^[\w-]{1,160}$/).optional(),
   turn: z.number().int().positive().optional(),
   toolUseId: z.string().regex(/^[\w-]{1,160}$/).optional(),
   offset: z.number().int().nonnegative().optional(),
-}).refine(x => !!(x.keyword || x.turn || x.toolUseId), 'Specify keyword, turn or toolUseId')
+}).refine(x => !!(x.keyword || x.uuid || x.turn || x.toolUseId), 'Specify keyword, uuid, turn or toolUseId')
 
 type Scope = {
   sessionId: string
@@ -67,6 +68,7 @@ export function recall(raw: string, query: z.infer<typeof schema>, scope: Scope)
         sources.set(block.id,block.input.file_path)
       }
       if (query.turn && turn !== query.turn) continue
+      if (query.uuid && row.uuid !== query.uuid) continue
       let toolUseId: string | undefined
       let text: unknown
       if (row.type === 'user' && block?.type === 'tool_result') {

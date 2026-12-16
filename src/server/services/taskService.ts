@@ -7,6 +7,7 @@
 
 import * as fs from 'fs/promises'
 import { taskVersionHidden } from '../../utils/taskRewind.js'
+import { taskLedgerPending, withTaskDirectoryLock } from '../../utils/taskLedger.js'
 import * as path from 'path'
 import * as os from 'os'
 
@@ -71,9 +72,21 @@ export class TaskService {
   }
 
   /** 获取指定 task list 的所有任务 */
-  async getTasksForList(taskListId: string): Promise<TaskInfo[]> {
+  async getTasksForList(taskListId: string, sessionId?: string): Promise<TaskInfo[]> {
+    if (!taskListId || taskListId === '.' || taskListId === '..' || /[\\/\0]/.test(taskListId) || path.isAbsolute(taskListId) || (process.platform === 'win32' && taskListId.includes(':'))) return []
     const listDir = path.join(this.getTasksDir(), taskListId)
     try {
+      if (!(await fs.lstat(this.getTasksDir())).isDirectory()) return []
+      if (!(await fs.lstat(listDir)).isDirectory()) return []
+      return await withTaskDirectoryLock(listDir, () => this.getTasksForListUnlocked(taskListId, listDir, sessionId === taskListId))
+    } catch {
+      return []
+    }
+  }
+
+  private async getTasksForListUnlocked(taskListId: string, listDir: string, sessionOwned: boolean): Promise<TaskInfo[]> {
+    try {
+      if (await taskLedgerPending(listDir)) return []
       const entries = await fs.readdir(listDir)
       const tasks: TaskInfo[] = []
 
@@ -82,7 +95,7 @@ export class TaskService {
         try {
           const raw = await fs.readFile(path.join(listDir, filename), 'utf-8')
           const data = JSON.parse(raw)
-          if (await taskVersionHidden(listDir, taskListId, data)) continue
+          if (await taskVersionHidden(listDir, taskListId, data, { raw, sessionOwned })) continue
           const task = this.parseTaskFile(data, taskListId)
           if (task) tasks.push(task)
         } catch {
@@ -115,8 +128,8 @@ export class TaskService {
   }
 
   /** 获取单个任务详情 */
-  async getTask(taskListId: string, taskId: string): Promise<TaskInfo | null> {
-    const tasks = await this.getTasksForList(taskListId)
+  async getTask(taskListId: string, taskId: string, sessionId?: string): Promise<TaskInfo | null> {
+    const tasks = await this.getTasksForList(taskListId, sessionId)
     return tasks.find((t) => t.id === taskId) || null
   }
 

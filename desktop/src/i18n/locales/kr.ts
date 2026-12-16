@@ -2697,6 +2697,9 @@ export const kr: Record<TranslationKey, string> = {
   'session.activity.task.completed': '작업 완료됨',
   'session.activity.task.inProgress': '작업 진행 중',
   'session.activity.task.pending': '작업 대기 중',
+  'session.activity.subagents.continuing': '계속 실행 중',
+  'session.activity.subagents.history': '이전 하위 에이전트',
+  'session.activity.tasks.unverifiedUpdates': '이전 작업 업데이트 · 출처 미확인',
   'session.activity.tasks.earlier': '이전 작업',
   'session.activity.tasks.earlierSummary': '이전 턴: {completed}/{total} 완료',
   'session.activity.status.pending': '대기 중',
@@ -2706,6 +2709,7 @@ export const kr: Record<TranslationKey, string> = {
   'session.activity.status.stopping': '중지 중',
   'session.activity.status.failed': '실패',
   'session.activity.details.taskId': '작업 ID',
+  'session.activity.status.runUnconfirmed': '상태 확인 필요',
   'session.activity.status.unconfirmed': '완료 표시 없음',
   'session.activity.tasksMarkedComplete': '완료 표시 {completed}/{total}',
   'session.activity.status.stopped': '중지됨',
@@ -2715,6 +2719,7 @@ export const kr: Record<TranslationKey, string> = {
 
   // ─── SubAgent Run ──────────────────────────────────────
   'subagentRun.refresh': 'SubAgent 실행 새로고침',
+  'subagentRun.withdrawn': '철회됨 · 이 실행은 더 이상 유효하지 않습니다',
   'subagentRun.backToParent': '상위 세션으로 돌아가기',
   'subagentRun.loading': 'SubAgent 실행을 불러오는 중...',
   'subagentRun.source': '소스',

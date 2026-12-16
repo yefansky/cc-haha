@@ -331,6 +331,8 @@ function ActivityRowView({
   const displayStatus: ActivityRow['status'] = isStoppingSubagent ? 'pending' : row.status
   const statusLabel = isStoppingSubagent
     ? t('session.activity.status.stopping')
+    : row.section === 'subagents' && row.status === 'unconfirmed'
+      ? t('session.activity.status.runUnconfirmed')
     : getActivityStatusLabel(row.status, t)
   const label = row.taskHistory
     ? t('session.activity.tasks.earlier')
@@ -626,7 +628,7 @@ export function SessionActivityPanel({
         data-testid="session-activity-scroll"
         className={`min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-4 pt-0.5 ${ACTIVITY_SCROLLBAR_CLASS}`}
       >
-        {visibleSections.length === 0 ? (
+        {visibleSections.length === 0 && !model.taskHistory && model.unverifiedTasks.length === 0 && model.historicalSubagents.length === 0 && model.continuingSubagents.length === 0 ? (
           <p className="py-4 text-sm text-[var(--color-text-tertiary)]">
             {t('session.activity.empty')}
           </p>
@@ -707,6 +709,57 @@ export function SessionActivityPanel({
             </section>
           )
         })}
+        {model.continuingSubagents.length > 0 ? (
+          <section aria-label={t('session.activity.subagents.continuing')} className="border-t border-[var(--color-border)] pt-3">
+            <h3 className="px-2.5 text-[13.5px] font-semibold text-[var(--color-text-secondary)]">{t('session.activity.subagents.continuing')}</h3>
+            {model.continuingSubagents.map((row) => (
+              <ActivityRowView key={row.id} row={row} sessionId={model.sessionId} onOpenSubagent={onOpenSubagent} onOpenMember={onOpenMember} />
+            ))}
+          </section>
+        ) : null}
+        {model.taskHistory?.taskHistory ? (
+          <details className="border-t border-[var(--color-border)] pt-3 text-sm text-[var(--color-text-secondary)]">
+            <summary className="cursor-pointer">{t('session.activity.tasks.earlier')}</summary>
+            <p className="mt-2 text-[var(--color-text-tertiary)]">
+              {t('session.activity.tasks.earlierSummary', {
+                completed: model.taskHistory.taskHistory.completed,
+                total: model.taskHistory.taskHistory.total,
+                turns: model.taskHistory.taskHistory.turnCount,
+              })}
+            </p>
+            <div className="mt-2 space-y-1">
+              {model.historicalTasks.map((row, index) => (
+                <ActivityRowView
+                  key={`${row.id}-${index}`}
+                  row={row}
+                  sessionId={model.sessionId}
+                  onOpenSubagent={onOpenSubagent}
+                  onOpenMember={onOpenMember}
+                />
+              ))}
+            </div>
+          </details>
+        ) : null}
+        {model.unverifiedTasks.length > 0 ? (
+          <details className="border-t border-[var(--color-border)] pt-3 text-sm text-[var(--color-text-secondary)]">
+            <summary className="cursor-pointer">{t('session.activity.tasks.unverifiedUpdates')}</summary>
+            <div className="mt-2 space-y-1">
+              {model.unverifiedTasks.map((row, index) => (
+                <ActivityRowView key={`${row.id}-${index}`} row={row} sessionId={model.sessionId} onOpenSubagent={onOpenSubagent} onOpenMember={onOpenMember} />
+              ))}
+            </div>
+          </details>
+        ) : null}
+        {model.historicalSubagents.length > 0 ? (
+          <details className="border-t border-[var(--color-border)] pt-3 text-sm text-[var(--color-text-secondary)]">
+            <summary className="cursor-pointer">{t('session.activity.subagents.history')}</summary>
+            <div className="mt-2 space-y-1">
+              {model.historicalSubagents.map((row) => (
+                <ActivityRowView key={row.id} row={row} sessionId={model.sessionId} onOpenSubagent={onOpenSubagent} onOpenMember={onOpenMember} />
+              ))}
+            </div>
+          </details>
+        ) : null}
       </div>
     </div>
   )

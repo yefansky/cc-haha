@@ -1323,7 +1323,8 @@ function appendOrUpdateTailCompactSummary(
     if (boundary?.type === 'compact_summary' && !boundary.summary) existingIndex = cursor
   }
   const existingMessage = messages[existingIndex]
-  if (existingMessage?.type === 'compact_summary' && (active >= 0 || update.phase !== 'compacting')) {
+  if (existingMessage?.type === 'compact_summary' && (active >= 0 || update.phase !== 'compacting') &&
+      !(update.boundaryId && existingMessage.boundaryId && update.boundaryId !== existingMessage.boundaryId)) {
     const existing = existingMessage
     const next: CompactSummaryMessage = {
       ...existing,
@@ -2440,10 +2441,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       ? sessionTasks.map((t) => ({ id: t.id, subject: t.subject, status: t.status, activeForm: t.activeForm }))
       : []
 
-    if (!isMemberSession && allTasksDone) {
-      void taskStore.resetCompletedTasks(sessionId)
-    }
-
     if (!isMemberSession) {
       updateOptimisticSessionTitle(sessionId, userFacingContent || content.trim())
     }
@@ -2463,7 +2460,10 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       const newMessages = replaceFromIndex < 0 && pendingAssistantText.trim()
         ? appendAssistantTextMessage(retainedMessages, pendingAssistantText, now)
         : [...retainedMessages]
-      if (!isMemberSession && allTasksDone) {
+      const previousSummary = [...newMessages].reverse().find((message) => message.type === 'task_summary')
+      const alreadySummarized = previousSummary?.type === 'task_summary' &&
+        JSON.stringify(previousSummary.tasks) === JSON.stringify(completedTaskSummary)
+      if (!isMemberSession && allTasksDone && !alreadySummarized) {
         newMessages.push({
           id: nextId(),
           type: 'task_summary',
@@ -3285,8 +3285,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       if (tab.type !== 'subagent' || tab.sourceSessionId !== sessionId) continue
       if ((tab.subagentToolUseId && tools.has(tab.subagentToolUseId)) ||
           (tab.subagentTaskId && tasks.has(tab.subagentTaskId))) {
-        if (tab.sessionId === tabs.activeTabId) tabs.returnFromSubagent(tab.sessionId)
-        else tabs.closeTab(tab.sessionId)
+        if (tab.sessionId !== tabs.activeTabId) tabs.closeTab(tab.sessionId)
       }
     }
     tabs.updateTabStatus(sessionId, 'idle')
@@ -4974,7 +4973,9 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         }
         if (msg.subtype === 'compact_boundary') {
           const metadata = compactMetadataFromUnknown(msg.data)
-          update((session) => ({
+          const boundaryId = msg.data && typeof msg.data === 'object' && typeof (msg.data as Record<string, unknown>).boundaryId === 'string'
+            ? (msg.data as Record<string, unknown>).boundaryId as string : undefined
+          update((session) => boundaryId && session.messages.some(m => m.type === 'compact_summary' && m.boundaryId === boundaryId) ? session : ({
             chatState: session.chatState === 'compacting' ? 'thinking' : session.chatState,
             statusVerb: session.chatState === 'compacting' ? '' : session.statusVerb,
             compactCount: (session.compactCount ?? 0) + 1,
@@ -4985,6 +4986,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
                   ? msg.message
                   : 'Context compacted',
                 phase: 'complete',
+                ...(boundaryId ? { boundaryId } : {}),
                 ...metadata,
               },
               Date.now(),
@@ -6562,7 +6564,7 @@ export function mapHistoryMessagesToUiMessages(
       if (msg.content.trim() === 'Conversation compacted' || msg.content.trim() === 'Context compacted') {
         const compactMessages = appendOrUpdateTailCompactSummary(
           uiMessages,
-          { title: 'Context compacted', phase: 'complete' },
+          { title: 'Context compacted', phase: 'complete', ...(msg.id ? { boundaryId: msg.id } : {}) },
           timestamp,
         )
         uiMessages.splice(0, uiMessages.length, ...compactMessages)

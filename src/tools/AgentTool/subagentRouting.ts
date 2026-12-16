@@ -50,6 +50,7 @@ type RoutedHistorySink = (event: RoutedHistoryEvent) => void
 function nativeHistory(sink: RoutedHistorySink, secrets: string[], prompt: string) {
   const open = new Set<string>()
   const used = new Set<string>()
+  const compactBoundaries = new Set<string>()
   let waitingForSummary = false
   let valid = true
   let lastText = ''
@@ -88,6 +89,10 @@ function nativeHistory(sink: RoutedHistorySink, secrets: string[], prompt: strin
       if (event.type === 'system') {
         if (event.subtype === 'status') sink({ type: 'status', compacting: event.status === 'compacting' })
         if (event.subtype === 'compact_boundary') {
+          if (typeof event.uuid === 'string') {
+            if (compactBoundaries.has(event.uuid)) return
+            compactBoundaries.add(event.uuid)
+          }
           flushText()
           if (open.size || waitingForSummary || event.compact_metadata?.preserved_segment) valid = false
           waitingForSummary = true

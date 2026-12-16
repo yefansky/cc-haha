@@ -8,6 +8,20 @@ import { execFileSync } from 'node:child_process'
 import * as path from 'node:path'
 import * as os from 'node:os'
 import { SessionService, sessionService } from '../services/sessionService.js'
+import { recordTaskMutation } from '../../utils/taskLedger.js'
+import { taskVersionHidden } from '../../utils/taskRewind.js'
+import { mapHistoryMessagesToUiMessages } from '../../../desktop/src/stores/chatStore.js'
+import { buildSessionActivityModel } from '../../../desktop/src/components/activity/sessionActivityModel.js'
+import { getSessionId, switchSession } from '../../bootstrap/state.js'
+import { TaskCreateTool } from '../../tools/TaskCreateTool/TaskCreateTool.js'
+import { TaskUpdateTool } from '../../tools/TaskUpdateTool/TaskUpdateTool.js'
+import { getTask, listTasks } from '../../utils/tasks.js'
+import { createAttachmentMessage, getTaskReminderAttachments } from '../../utils/attachments.js'
+import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
+import { asSystemPrompt } from '../../utils/systemPromptType.js'
+import { getEmptyToolPermissionContext } from '../../Tool.js'
+import { enableConfigs } from '../../utils/config.js'
+import { queryModelWithoutStreaming } from '../../services/api/claude.js'
 import {
   createRepositoryBranch,
   getRepositoryContext,
@@ -3460,6 +3474,7 @@ describe('Sessions API', () => {
     // Import and start a minimal test server
     const { handleSessionsApi } = await import('../api/sessions.js')
     const { handleConversationsApi } = await import('../api/conversations.js')
+    const { handleAgentsApi } = await import('../api/agents.js')
 
     server = Bun.serve({
       port: 0,
@@ -3476,6 +3491,7 @@ describe('Sessions API', () => {
           }
           return handleSessionsApi(req, url, segments)
         }
+        if (segments[0] === 'api' && segments[1] === 'tasks') return handleAgentsApi(req, url, segments)
 
         return new Response('Not Found', { status: 404 })
       },
@@ -3901,7 +3917,7 @@ describe('Sessions API', () => {
     expect(body.messages).toHaveLength(2)
   })
 
-  it('GET /api/sessions/:id/subagents/by-tool/:toolUseId should use a live task id while running', async () => {
+  it('GET /api/sessions/:id/subagents/by-tool/:toolUseId treats a task id as a lookup hint', async () => {
     const sessionId = 'edededed-bbbb-cccc-dddd-eeeeeeeeeeee'
     const projectDir = '-tmp-api-live-subagent-run'
     const agentId = 'abc123'
@@ -3949,7 +3965,7 @@ describe('Sessions API', () => {
     expect(body).toMatchObject({
       agentId,
       taskId: agentId,
-      status: 'running',
+      status: 'unknown',
       source: 'subagent-jsonl',
     })
     expect(body.messages).toHaveLength(2)
@@ -5594,6 +5610,232 @@ describe('Sessions API', () => {
     expect((await post('/rewind', { ...execute, planDigest: 'stale' })).status).toBe(409)
     expect((await post('/rewind', { ...older, expectedRevision: 1, targetUserMessageId: beta, userMessageIndex: 0 })).status).toBe(400)
     expect(await (await post('/rewind', execute)).json()).toMatchObject({ revision: 2 })
+  })
+
+  it('gives edit and conversation-only rewind the same retained task ledger at the cut', async () => {
+    const ids = [crypto.randomUUID(), crypto.randomUUID()]
+    const target = crypto.randomUUID()
+    const earlier = crypto.randomUUID()
+    const source = [
+      makeUserEntry('first', earlier), makeAssistantEntry('answer', earlier),
+      makeUserEntry('repeat', target),
+      { type: 'assistant', uuid: crypto.randomUUID(), parentUuid: target, message: { role: 'assistant', content: [
+        { type: 'tool_use', id: 'change-task', name: 'TaskUpdate', input: { taskId: '1', status: 'completed' } },
+      ] } },
+    ]
+    const transcripts: string[] = []
+    for (const id of ids) {
+      transcripts.push(await writeSessionFile(`-tmp-diff-${id}`, id, source))
+      const dir = path.join(tmpDir, 'tasks', id)
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(path.join(dir, '.lock'), '')
+      await fs.writeFile(path.join(dir, '1.json'), JSON.stringify({ id: '1', subject: 'kept', description: '', status: 'pending', blocks: [], blockedBy: [] }))
+      await recordTaskMutation(dir, 'change-task', () => fs.writeFile(path.join(dir, '1.json'), JSON.stringify({ id: '1', subject: 'kept', description: '', status: 'completed', blocks: [], blockedBy: [] })))
+    }
+    const post = (id: string, endpoint: string, body: object) => fetch(`${baseUrl}/api/sessions/${id}${endpoint}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    const edit = await post(ids[0]!, '/replace-message', { targetUserMessageId: target })
+    const rewind = await post(ids[1]!, '/rewind', { targetUserMessageId: target, mode: 'conversation' })
+    expect(edit.status).toBe(200)
+    expect(rewind.status).toBe(200)
+    const left = JSON.parse(await fs.readFile(path.join(tmpDir, 'tasks', ids[0]!, '1.json'), 'utf8'))
+    const right = JSON.parse(await fs.readFile(path.join(tmpDir, 'tasks', ids[1]!, '1.json'), 'utf8'))
+    expect(left).toEqual(right)
+    expect(left.status).toBe('pending')
+    const [leftMessages, rightMessages] = await Promise.all(ids.map(id => service.getSessionMessages(id)))
+    expect(leftMessages.map(message => message.id)).toEqual(rightMessages.map(message => message.id))
+    const replacementUuid = crypto.randomUUID()
+    const replacement = { ...makeUserEntry('replacement', replacementUuid), parentUuid: source[1]!.uuid }
+    for (const transcript of transcripts) await fs.appendFile(transcript, JSON.stringify(replacement) + '\n')
+    const beforeTool = await Promise.all(ids.map(id => service.getSessionMessages(id)))
+    expect(beforeTool[0]!.map(message => message.id)).toEqual(beforeTool[1]!.map(message => message.id))
+    const toolCall = { type: 'assistant', uuid: crypto.randomUUID(), parentUuid: replacementUuid, message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 'new-update', name: 'TaskUpdate', input: { taskId: '1', status: 'in_progress' } },
+    ] } }
+    const toolResult = { type: 'user', uuid: crypto.randomUUID(), parentUuid: toolCall.uuid, message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'new-update', content: 'Updated task #1 status' },
+    ] } }
+    for (const [index, id] of ids.entries()) {
+      const dir = path.join(tmpDir, 'tasks', id)
+      await recordTaskMutation(dir, 'new-update', () => fs.writeFile(path.join(dir, '1.json'), JSON.stringify({ ...left, status: 'in_progress' })))
+      await fs.appendFile(transcripts[index]!, [toolCall, toolResult].map(entry => JSON.stringify(entry)).join('\n') + '\n')
+    }
+    const afterTool = await Promise.all(ids.map(id => service.getSessionMessages(id)))
+    expect(afterTool[0]!.map(message => message.id)).toEqual(afterTool[1]!.map(message => message.id))
+    const taskSnapshots = await Promise.all(ids.map(id => fs.readFile(path.join(tmpDir, 'tasks', id, '1.json'), 'utf8')))
+    expect(taskSnapshots[0]).toBe(taskSnapshots[1])
+    const panels = afterTool.map((messages, index) => buildSessionActivityModel({
+      sessionId: ids[index]!, messages: mapHistoryMessagesToUiMessages(messages), tasks: [],
+      completedAndDismissed: false, backgroundTasks: [], agentNotifications: [], isForegroundTurnActive: true,
+    }))
+    expect(panels.map(panel => ({ tasks: panel.sections.tasks.rows, badgeCount: panel.badgeCount, subagents: panel.sections.subagents.rows }))[0])
+      .toEqual({ tasks: panels[1]!.sections.tasks.rows, badgeCount: panels[1]!.badgeCount, subagents: panels[1]!.sections.subagents.rows })
+
+    const originalSession = getSessionId()
+    const savedEnv = { ...process.env }
+    const savedFetch = globalThis.fetch
+    const globals = globalThis as typeof globalThis & { MACRO?: { BUILD_TIME: string } }
+    const savedMacro = globals.MACRO
+    const requests: unknown[] = []
+    const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
+    const mockProvider = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+      requests.push(await request.json())
+      return new Response([
+        event('message_start', { type: 'message_start', message: { id: 'mock', type: 'message', role: 'assistant', model: 'test', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } }),
+        event('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+        event('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } }),
+        event('content_block_stop', { type: 'content_block_stop', index: 0 }),
+        event('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } }),
+        event('message_stop', { type: 'message_stop' }),
+      ].join(''), { headers: { 'content-type': 'text/event-stream' } })
+    } })
+    const envKeys = ['NODE_ENV', 'USER_TYPE', 'CLAUDE_CODE_ENABLE_TASKS', 'CLAUDE_CODE_TASK_LIST_ID', 'CLAUDE_CODE_TEAM_NAME', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL']
+    try {
+      process.env.NODE_ENV = 'production'
+      process.env.USER_TYPE = 'external'
+      process.env.CLAUDE_CODE_ENABLE_TASKS = '1'
+      for (const key of ['CLAUDE_CODE_TASK_LIST_ID', 'CLAUDE_CODE_TEAM_NAME', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_AUTH_TOKEN']) delete process.env[key]
+      process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${mockProvider.port}`
+      process.env.ANTHROPIC_API_KEY = 'loopback-test-key'
+      process.env.ANTHROPIC_MODEL = 'test'
+      globals.MACRO = { BUILD_TIME: '' }
+      globalThis.fetch = ((input, init) => {
+        if (new URL(String(input)).hostname !== '127.0.0.1') throw new Error('Unexpected network request')
+        return savedFetch(input, init)
+      }) as typeof fetch
+      enableConfigs()
+      const snapshots: unknown[] = []
+      const createUuid = crypto.randomUUID()
+      const resultUuid = crypto.randomUUID()
+      for (const [index, id] of ids.entries()) {
+        switchSession(id as never)
+        const context = { toolUseId: 'new-create', setAppState: () => {}, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }), abortController: new AbortController(), options: { tools: [TaskUpdateTool], commands: [], agentDefinitions: { activeAgents: [] } } } as never
+        const created = await TaskCreateTool.call({ subject: 'CURRENT_MARKER', description: 'fake' }, context)
+        const currentId = created.data.task.id
+        snapshots.push({ list: (await listTasks(id)).map(task => ({ id: task.id, subject: task.subject, status: task.status })), direct: await getTask(id, currentId) })
+        const createdEntries = [
+          { type: 'assistant', uuid: createUuid, parentUuid: toolResult.uuid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'new-create', name: 'TaskCreate', input: { subject: 'CURRENT_MARKER', description: 'fake' } }] } },
+          { type: 'user', uuid: resultUuid, parentUuid: createUuid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'new-create', content: `Task #${currentId} created successfully: CURRENT_MARKER` }] } },
+        ]
+        await fs.appendFile(transcripts[index]!, createdEntries.map(entry => JSON.stringify(entry)).join('\n') + '\n')
+        const modelMessages = [
+          createUserMessage({ content: 'replacement' }),
+          createAssistantMessage({ content: [{ type: 'tool_use', id: 'new-create', name: 'TaskCreate', input: { subject: 'CURRENT_MARKER', description: 'fake' } }] as never }),
+          createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'new-create', content: `Task #${currentId} created successfully` }] }),
+          ...Array.from({ length: 10 }, () => createAssistantMessage({ content: 'ok' })),
+        ]
+        const reminder = await getTaskReminderAttachments(modelMessages, context)
+        expect(reminder).toHaveLength(1)
+        await queryModelWithoutStreaming({ messages: [...modelMessages, createAttachmentMessage(reminder[0]!)], systemPrompt: asSystemPrompt([]), thinkingConfig: { type: 'disabled' }, tools: [TaskUpdateTool], signal: new AbortController().signal,
+          options: { model: 'test', querySource: 'insights', agents: [], isNonInteractiveSession: true, hasAppendSystemPrompt: false, mcpTools: [], enablePromptCaching: false, getToolPermissionContext: async () => getEmptyToolPermissionContext() } })
+      }
+      expect(snapshots[0]).toEqual(snapshots[1])
+      expect(requests).toHaveLength(2)
+      const requestMessages = requests.map(request => JSON.stringify((request as { messages: unknown }).messages))
+      expect(requestMessages[0]).toBe(requestMessages[1])
+      expect(requestMessages[0]).toContain('CURRENT_MARKER')
+      const reloaded = await Promise.all(ids.map(id => service.getSessionMessages(id)))
+      const finalPanels = reloaded.map((messages, index) => buildSessionActivityModel({ sessionId: ids[index]!, messages: mapHistoryMessagesToUiMessages(messages), tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [], isForegroundTurnActive: false }))
+      expect(finalPanels[0]!.sections.tasks.rows).toEqual(finalPanels[1]!.sections.tasks.rows)
+      expect(finalPanels[0]!.sections.tasks.rows).toEqual([expect.objectContaining({ label: 'CURRENT_MARKER' })])
+    } finally {
+      switchSession(originalSession)
+      globalThis.fetch = savedFetch
+      for (const key of envKeys) {
+        if (savedEnv[key] === undefined) delete process.env[key]
+        else process.env[key] = savedEnv[key]
+      }
+      if (savedMacro === undefined) delete globals.MACRO
+      else globals.MACRO = savedMacro
+      mockProvider.stop(true)
+    }
+  })
+
+  it.each(['/replace-message', '/rewind'])('isolates an affected legacy task when applying %s', async endpoint => {
+    const sessionId = crypto.randomUUID()
+    const target = crypto.randomUUID()
+    const original = [
+      makeUserEntry('legacy change', target),
+      { type: 'assistant', uuid: crypto.randomUUID(), parentUuid: target, message: { role: 'assistant', content: [
+        { type: 'tool_use', id: 'legacy-update', name: 'TaskUpdate', input: { taskId: '19', status: 'completed' } },
+      ] } },
+    ]
+    const transcript = await writeSessionFile(`-tmp-legacy-${sessionId}`, sessionId, original)
+    const dir = path.join(tmpDir, 'tasks', sessionId)
+    await fs.mkdir(dir, { recursive: true })
+    const taskPath = path.join(dir, '19.json')
+    const future = JSON.stringify({ id: '19', subject: 'old', description: '', status: 'completed', blocks: [], blockedBy: [] })
+    await fs.writeFile(taskPath, future)
+    const before = await fs.readFile(transcript, 'utf8')
+    const response = await fetch(`${baseUrl}/api/sessions/${sessionId}${endpoint}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUserMessageId: target, ...(endpoint === '/rewind' ? { mode: 'conversation' } : {}) }),
+    })
+    expect(response.status).toBe(200)
+    expect(await fs.readFile(transcript, 'utf8')).not.toBe(before)
+    expect(await fs.readFile(taskPath, 'utf8')).toBe(future)
+    expect(await taskVersionHidden(dir, sessionId, JSON.parse(future), { raw: future, sessionOwned: true })).toBe(true)
+    expect(await taskVersionHidden(dir, sessionId, JSON.parse(future), { raw: future, sessionOwned: false })).toBe(false)
+    const listUrl = `${baseUrl}/api/tasks/lists/${sessionId}`
+    const scoped = `?sessionId=${sessionId}`
+    expect(await (await fetch(listUrl + scoped)).json()).toMatchObject({ tasks: [] })
+    expect((await fetch(`${listUrl}/19${scoped}`)).status).toBe(404)
+    expect((await fetch(`${listUrl}/19`)).status).toBe(200)
+    expect((await fetch(`${listUrl}?sessionId=another`)).status).toBe(400)
+  })
+
+  it.each(['/replace-message', '/rewind'])('waits for the runtime drain before publishing %s', async endpoint => {
+    const sessionId = crypto.randomUUID()
+    const target = crypto.randomUUID()
+    const transcript = await writeSessionFile(`-tmp-drain-${sessionId}`, sessionId, [
+      makeUserEntry('pending runtime', target), makeAssistantEntry('reply', target),
+    ])
+    const before = await fs.readFile(transcript, 'utf8')
+    let release!: () => void
+    let signalEntered!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const entered = new Promise<void>(resolve => { signalEntered = resolve })
+    const original = conversationService.stopSessionForReplacementAndConfirm
+    conversationService.stopSessionForReplacementAndConfirm = async id => {
+      if (id !== sessionId) return 'not_running'
+      signalEntered()
+      await gate
+      return 'stopped'
+    }
+    let request: Promise<Response> | undefined
+    try {
+      request = fetch(`${baseUrl}/api/sessions/${sessionId}${endpoint}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetUserMessageId: target, ...(endpoint === '/rewind' ? { mode: 'conversation' } : {}) }),
+      })
+      await entered
+      expect(await fs.readFile(transcript, 'utf8')).toBe(before)
+      release()
+      expect((await request).status).toBe(200)
+      expect((await service.getSessionMessages(sessionId)).some(message => message.id === target)).toBe(false)
+    } finally {
+      release()
+      if (request) await request.catch(() => undefined)
+      conversationService.stopSessionForReplacementAndConfirm = original
+    }
+  })
+
+  it.each(['/replace-message', '/rewind'])('does not publish %s when runtime stop is unconfirmed', async endpoint => {
+    const sessionId = crypto.randomUUID()
+    const target = crypto.randomUUID()
+    const transcript = await writeSessionFile(`-tmp-stop-failed-${sessionId}`, sessionId, [makeUserEntry('pending', target)])
+    const before = await fs.readFile(transcript, 'utf8')
+    const original = conversationService.stopSessionForReplacementAndConfirm
+    conversationService.stopSessionForReplacementAndConfirm = async () => 'unconfirmed'
+    try {
+      const response = await fetch(`${baseUrl}/api/sessions/${sessionId}${endpoint}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetUserMessageId: target, ...(endpoint === '/rewind' ? { mode: 'conversation' } : {}) }),
+      })
+      expect(response.status).toBe(409)
+      expect(await fs.readFile(transcript, 'utf8')).toBe(before)
+    } finally { conversationService.stopSessionForReplacementAndConfirm = original }
   })
 
   it('POST /api/sessions/:id/replace-message should wait for the same-session mutation slot', async () => {

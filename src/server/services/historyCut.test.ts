@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { RewindProcessGuard, descendants, snapshotProcesses } from './rewindProcesses.js'
 import { SessionContextReadModel } from './sessionContextReadModel.js'
 import { ConversationService } from './conversationService.js'
-import { runHistoryCut, readHistoryRevision } from './historyCut.js'
+import { HistoryCutPublishedError, runHistoryCut, readHistoryRevision } from './historyCut.js'
 
 let root = ''
 afterEach(async () => {
@@ -41,6 +41,17 @@ test('failed stop leaves revision and history unchanged', async () => {
   await writeFile(path, 'original')
   await expect(runHistoryCut(path, {}, async () => { throw new Error('busy') })).rejects.toThrow('busy')
   expect(await readHistoryRevision(path)).toBe(0)
+})
+test('a published cut with failed finalization keeps the revision fenced', async () => {
+  root = await mkdtemp(join(tmpdir(), 'cut-test-'))
+  const path = join(root, 'published.jsonl')
+  await writeFile(path, 'original')
+  await expect(runHistoryCut(path, {}, async () => {
+    await writeFile(path, 'trimmed')
+    throw new HistoryCutPublishedError('recovery required')
+  })).rejects.toThrow('recovery required')
+  expect(await readHistoryRevision(path)).toBe(1)
+  await expect(runHistoryCut(path, { expectedRevision: 1 }, async () => ({}))).rejects.toThrow('requires recovery')
 })
 test('invalidation discards cached live estimates for the same runtime', async () => {
   const cache = new SessionContextReadModel()

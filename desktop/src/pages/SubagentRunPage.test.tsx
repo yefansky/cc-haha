@@ -178,6 +178,30 @@ describe('SubagentRunPage', () => {
     expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['session-1'])
   })
 
+  it('keeps an open withdrawn run as a notice and discards a late response', async () => {
+    const pending = deferred<SubagentRunResponse>()
+    vi.mocked(subagentsApi.getRunByTool).mockReturnValue(pending.promise)
+    useTabStore.getState().openTab('session-1', 'Parent')
+    const tabId = useTabStore.getState().openSubagentTab('session-1', 'tool-1', 'Review')
+    useChatStore.setState({ sessions: { 'session-1': {
+      messages: [{ id: 'u', type: 'user_text', content: 'old', timestamp: 1 }], chatState: 'idle', connectionState: 'connected',
+      streamingResponseChars: 0, backgroundAgentTasks: {}, agentTaskNotifications: {},
+      streamingText: '', streamingToolInput: '', activeToolUseId: null, activeToolName: null,
+      activeThinkingId: null, pendingPermission: null, pendingComputerUsePermission: null,
+      tokenUsage: { input_tokens: 0, output_tokens: 0 }, elapsedSeconds: 0,
+      statusVerb: '', slashCommands: [], elapsedTimer: null,
+    } satisfies PerSessionState } })
+    render(<SubagentRunPage sourceSessionId="session-1" toolUseId="tool-1" title="Review" />)
+    await waitFor(() => expect(subagentsApi.getRunByTool).toHaveBeenCalledTimes(1))
+    act(() => { useChatStore.getState().applyHistoryCut('session-1', { revision: 1, removedMessageIds: ['u'], removedToolUseIds: ['tool-1'] }) })
+    expect(useTabStore.getState().activeTabId).toBe(tabId)
+    expect(screen.getByRole('status')).toHaveTextContent('Withdrawn')
+    await act(async () => { pending.resolve(subagentRun({ status: 'running' })); await pending.promise })
+    expect(screen.queryByText('Finding')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Refresh SubAgent run' })).not.toBeInTheDocument()
+    expect(subagentsApi.getRunByTool).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the full final result even when a partial transcript exists', async () => {
     const result = 'Opening' + '文'.repeat(12000) + 'Closing'
     vi.mocked(subagentsApi.getRunByTool).mockResolvedValue(subagentRun({ result }))

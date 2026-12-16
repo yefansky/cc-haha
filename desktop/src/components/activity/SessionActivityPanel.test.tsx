@@ -76,6 +76,12 @@ function model(overrides: Partial<SessionActivityModel> = {}): SessionActivityMo
   return {
     sessionId: 'session-1',
     badgeCount: 1,
+    shouldAutoOpen: true,
+    taskHistory: null,
+    historicalTasks: [],
+    unverifiedTasks: [],
+    historicalSubagents: [],
+    continuingSubagents: [],
     sections: {
       output: { id: 'output', title: 'Output', emptyLabel: 'No output', rows: [] },
       tasks: {
@@ -107,6 +113,35 @@ function model(overrides: Partial<SessionActivityModel> = {}): SessionActivityMo
 
 describe('SessionActivityPanel', () => {
   afterEach(cleanup)
+
+  it('keeps earlier task details behind a collapsed history summary without changing current progress', () => {
+    const historicalTask = { id: 'old', section: 'tasks' as const, label: 'Earlier work', status: 'completed' as const, openable: false }
+    render(<SessionActivityPanel model={model({
+      taskHistory: { ...historicalTask, taskHistory: { completed: 1, total: 1, turnCount: 1 } },
+      historicalTasks: [historicalTask],
+    })} open onClose={vi.fn()} onOpenSubagent={vi.fn()} />)
+    const summary = screen.getByText('Earlier tasks')
+    expect(summary.closest('details')).not.toHaveAttribute('open')
+    expect(screen.getByLabelText(/task progress/i)).toHaveAttribute('aria-valuenow', '0')
+    fireEvent.click(summary)
+    expect(summary.closest('details')).toHaveAttribute('open')
+    expect(screen.getByText('Earlier work')).toBeVisible()
+  })
+
+  it('opens a uniquely identified historical run and leaves an unidentified run noninteractive', () => {
+    const onOpenSubagent = vi.fn()
+    render(<SessionActivityPanel model={model({ historicalSubagents: [
+      { id: 'old-1', section: 'subagents', label: 'Earlier run', status: 'completed', toolUseId: 'old-1', openable: true },
+      { id: 'unknown', section: 'subagents', label: 'Unknown run', status: 'unconfirmed', openable: false },
+    ] })} open onClose={vi.fn()} onOpenSubagent={onOpenSubagent} />)
+    const summary = screen.getByText('session.activity.subagents.history')
+    fireEvent.click(summary)
+    const run = screen.getByRole('button', { name: /open run earlier run/i })
+    fireEvent.click(run)
+    expect(onOpenSubagent).toHaveBeenCalledWith(expect.objectContaining({ toolUseId: 'old-1' }))
+    expect(screen.queryByRole('button', { name: /unknown run/i })).not.toBeInTheDocument()
+    expect(screen.getByText('session.activity.status.runUnconfirmed')).toBeVisible()
+  })
 
   it('renders populated tasks section without empty visible section labels', () => {
     render(

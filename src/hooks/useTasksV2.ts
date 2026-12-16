@@ -9,7 +9,6 @@ import {
   isTodoV2Enabled,
   listTasks,
   onTasksUpdated,
-  resetTaskList,
 } from '../utils/tasks.js'
 import { isTeamLead } from '../utils/teammate.js'
 
@@ -163,7 +162,6 @@ class TasksV2Store {
         tasksToCheck.length > 0 &&
         tasksToCheck.every(t => t.status === 'completed')
       if (allStillCompleted) {
-        await resetTaskList(currentId)
         this.#tasks = []
         this.#hidden = true
       }

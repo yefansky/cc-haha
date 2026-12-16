@@ -42,7 +42,13 @@ export type ActivitySection = {
 export type SessionActivityModel = {
   sessionId: string
   badgeCount: number
+  shouldAutoOpen: boolean
   sections: Record<ActivitySectionId, ActivitySection>
+  taskHistory: ActivityRow | null
+  historicalTasks: ActivityRow[]
+  unverifiedTasks: ActivityRow[]
+  historicalSubagents: ActivityRow[]
+  continuingSubagents: ActivityRow[]
 }
 
 export type BuildSessionActivityModelInput = {
@@ -55,6 +61,7 @@ export type BuildSessionActivityModelInput = {
   dismissedBackgroundTaskKeys?: Set<string>
   agentNotifications: AgentTaskNotification[]
   teamMembers?: TeamMember[]
+  withdrawnToolIds?: ReadonlySet<string>
 }
 
 export const VISIBLE_ACTIVITY_SECTION_ORDER = [
@@ -103,7 +110,7 @@ export function getVisibleActivitySections(model: SessionActivityModel): Activit
 }
 
 export function hasVisibleSessionActivity(model: SessionActivityModel): boolean {
-  return getVisibleActivitySections(model).length > 0
+  return getVisibleActivitySections(model).length > 0 || Boolean(model.taskHistory) || model.unverifiedTasks.length > 0 || model.historicalSubagents.length > 0 || model.continuingSubagents.length > 0
 }
 
 function isBadgeStatus(status: ActivityStatus): boolean {
@@ -182,7 +189,7 @@ function normalizeTaskRowText(value: string | undefined): string {
 }
 
 function taskRowDedupeKey(row: ActivityRow): string {
-  return `text:${normalizeTaskRowText(row.label)}`
+  return row.taskId ? `id:${row.taskId}` : `text:${normalizeTaskRowText(row.label)}`
 }
 
 function mergeTaskRows(existing: ActivityRow, row: ActivityRow): ActivityRow {
@@ -231,7 +238,7 @@ function splitMessagesIntoTurns(messages: UIMessage[]): TaskMessageTurn[] {
   let nextIndex = 1
 
   for (const message of messages) {
-    if (message.type === 'user_text') {
+    if (message.type === 'user_text' && !message.pending && !message.optimisticQueued) {
       if (current.messages.length > 0) {
         turns.push(current)
       }
@@ -474,7 +481,7 @@ function agentToolLabel(toolCall: Extract<UIMessage, { type: 'tool_use' }>): str
   )
 }
 
-function buildAgentRowsFromMessages(messages: UIMessage[]): ActivityRow[] {
+function buildAgentRowsFromMessages(messages: UIMessage[], currentIds: Set<string>, foregroundActive: boolean): ActivityRow[] {
   const resultsByToolUseId = new Map<string, Extract<UIMessage, { type: 'tool_result' }>>()
   for (const message of messages) {
     if (message.type === 'tool_result') {
@@ -489,6 +496,7 @@ function buildAgentRowsFromMessages(messages: UIMessage[]): ActivityRow[] {
 
     const result = resultsByToolUseId.get(message.toolUseId)
     const rawResultText = result ? extractTextContent(result.content) : ''
+    const asyncLaunch = rawResultText.includes('Async agent launched successfully.') && rawResultText.includes('The agent is working in the background.')
     const resultText = stripAgentMetadata(rawResultText)
     const taskId = rawResultText.match(/(?:^|\n)\s*agentId:\s*([^\s(]+)/)?.[1]
     rows.push({
@@ -500,9 +508,11 @@ function buildAgentRowsFromMessages(messages: UIMessage[]): ActivityRow[] {
         ? 'stopped'
         : result?.isError
           ? 'failed'
-          : result
+          : result && !asyncLaunch
             ? 'completed'
-            : 'running',
+            : !result && currentIds.has(message.toolUseId) && foregroundActive
+              ? 'running'
+              : 'unconfirmed',
       summary: resultText ? compactText(resultText) : undefined,
       toolUseId: message.toolUseId,
       taskType: 'local_agent',
@@ -528,7 +538,9 @@ function buildTaskRowsFromTaskTools(
 
     if (message.toolName === 'TaskCreate') {
       const input = isRecordValue(message.input) ? message.input : {}
-      const result = parseCreatedTaskResult(resultsByToolUseId.get(message.toolUseId)?.content)
+      const toolResult = resultsByToolUseId.get(message.toolUseId)
+      if (toolResult?.isError) continue
+      const result = parseCreatedTaskResult(toolResult?.content)
       const taskId = result?.id || stringField(input, 'taskId') || stringField(input, 'id') || `${createIndex + 1}`
       const row = buildTaskToolRow(taskId, input, createIndex, result)
       rowsByTaskId.set(taskId, row)
@@ -552,6 +564,9 @@ function buildTaskRowsFromTaskTools(
       }
 
       const existing = rowsByTaskId.get(taskId)
+      // A successful update alone does not establish creation or continuation
+      // in this turn. Keep it out of the current progress denominator.
+      if (!existing) continue
       const activeForm = stringField(input, 'activeForm')
       const subject = stringField(input, 'subject')
       const status = parseTaskStatus(input.status) ?? existing?.status ?? 'pending'
@@ -582,27 +597,35 @@ function buildTaskRowsFromTurnMessages(
   resultsByToolUseId = collectToolResults(messages),
 ): BuiltTaskRows {
   let latestSummary: Extract<UIMessage, { type: 'task_summary' }> | undefined
+  let latestSummaryIndex = -1
   let latestTodoWrite: Extract<UIMessage, { type: 'tool_use' }> | undefined
   let latestTodoWriteIndex = -1
   let latestTaskToolIndex = -1
+  const createdIds = new Set<string>()
 
   for (const [index, message] of messages.entries()) {
     if (message.type === 'task_summary') {
       latestSummary = message
-    } else if (message.type === 'tool_use' && message.toolName === 'TodoWrite') {
+      latestSummaryIndex = index
+    } else if (message.type === 'tool_use' && message.toolName === 'TodoWrite' && !resultsByToolUseId.get(message.toolUseId)?.isError) {
+      const todoInput = isRecordValue(message.input) ? message.input : {}
+      if (Array.isArray(todoInput.todos) && todoInput.todos.length === 0 && !resultsByToolUseId.has(message.toolUseId)) continue
       latestTodoWrite = message
       latestTodoWriteIndex = index
     } else if (message.type === 'tool_use' && message.toolName === 'TaskCreate') {
       latestTaskToolIndex = index
+      const result = resultsByToolUseId.get(message.toolUseId)
+      const created = result && !result.isError ? parseCreatedTaskResult(result.content) : null
+      if (created) createdIds.add(created.id)
     } else if (message.type === 'tool_use' && message.toolName === 'TaskUpdate') {
       const input = isRecordValue(message.input) ? message.input : {}
-      if (isSuccessfulTaskUpdate(input, resultsByToolUseId.get(message.toolUseId))) {
+      if (createdIds.has(taskIdFromInput(input)) && isSuccessfulTaskUpdate(input, resultsByToolUseId.get(message.toolUseId))) {
         latestTaskToolIndex = index
       }
     }
   }
 
-  if (latestSummary?.tasks.length) {
+  if (latestSummary && latestSummaryIndex >= Math.max(latestTodoWriteIndex, latestTaskToolIndex)) {
     return {
       rows: dedupeTaskRows(latestSummary.tasks.map(buildTaskSummaryRow)),
       confirmedStatuses: new Map(),
@@ -673,7 +696,7 @@ function buildHistoricalTasksRow(groups: TaskTurnRows[]): ActivityRow | null {
   }
 }
 
-function buildTaskRowsFromMessages(messages: UIMessage[], liveTasks: CLITask[]): ActivityRow[] {
+function buildTaskRowsFromMessages(messages: UIMessage[], liveTasks: CLITask[]): { rows: ActivityRow[]; history: ActivityRow | null; historicalTasks: ActivityRow[]; unverifiedTasks: ActivityRow[] } {
   const subagentCreatedTaskIds = collectSubagentCreatedTaskIds(messages)
   const sessionMessages = messages.filter(keepSessionLevelTaskMessage)
   const deletedTaskIds = collectDeletedTaskIds(messages)
@@ -692,22 +715,40 @@ function buildTaskRowsFromMessages(messages: UIMessage[], liveTasks: CLITask[]):
         confirmedStatuses: builtRows.confirmedStatuses,
       }
     })
-    .filter((group) => group.rows.length > 0)
 
-  if (taskTurnRows.length === 0) {
-    return dedupeTaskRows(liveRows)
+  if (taskTurnRows.length === 0 || (!sessionMessages.some((message) => message.type === 'user_text' && !message.pending && !message.optimisticQueued) && taskTurnRows.every((group) => group.rows.length === 0))) {
+    return { rows: dedupeTaskRows(liveRows), history: null, historicalTasks: [], unverifiedTasks: [] }
   }
 
   const currentGroup = taskTurnRows[taskTurnRows.length - 1]!
-  const earlierGroups = taskTurnRows.slice(0, -1)
+  const earlierGroups = taskTurnRows.slice(0, -1).filter((group) => group.rows.length > 0)
   const currentRows = dedupeTaskRows(mergeTaskRowsById(
     currentGroup.rows,
-    liveRows,
+    liveRows.filter((row) => currentGroup.rows.some((current) => current.taskId && current.taskId === row.taskId)),
     currentGroup.confirmedStatuses,
   ))
-  const historicalRow = buildHistoricalTasksRow(earlierGroups)
-
-  return historicalRow ? [...currentRows, historicalRow] : currentRows
+  const unverifiedById = new Map<string, ActivityRow>()
+  for (const [turnIndex, group] of taskTurnRows.entries()) {
+   for (const message of group.turn.messages) {
+    if (message.type !== 'tool_use' || message.toolName !== 'TaskUpdate') continue
+    const update = isRecordValue(message.input) ? message.input : {}
+    const id = taskIdFromInput(update)
+    if (!id || group.rows.some((row) => row.taskId === id) || isDeletedStatus(update) || !isSuccessfulTaskUpdate(update, resultsByToolUseId.get(message.toolUseId))) continue
+    const status = parseTaskStatus(update.status)
+    const matches = taskTurnRows.slice(0, turnIndex).flatMap((earlier) => earlier.rows).filter((row) => row.taskId === id)
+    if (matches.length === 1) {
+      if (status) matches[0]!.status = status
+      if (group === currentGroup && status) {
+        const continued = currentRows.find((row) => row.taskId === id)
+        if (continued) continued.status = status
+        else if (status === 'in_progress') currentRows.push({ ...matches[0]!, status })
+      }
+    } else if (group === currentGroup) {
+      unverifiedById.set(id, { ...buildTaskToolRow(id, update, 0), status: status ?? 'unconfirmed' })
+    }
+   }
+  }
+  return { rows: currentRows, history: buildHistoricalTasksRow(earlierGroups), historicalTasks: earlierGroups.flatMap((group) => sealUnfinishedTaskRows(group.rows)), unverifiedTasks: Array.from(unverifiedById.values()) }
 }
 
 function sealUnfinishedTaskRows(rows: ActivityRow[]): ActivityRow[] {
@@ -724,7 +765,7 @@ function mergeSubagentRow(existing: ActivityRow | undefined, row: ActivityRow): 
     id: row.id,
     section: 'subagents',
     label: existing.label === 'Agent' ? row.label : existing.label,
-    status: row.status,
+    status: row.status === 'running' && ['completed', 'failed', 'stopped'].includes(existing.status) ? existing.status : row.status,
     description: existing.description ?? row.description,
     summary: row.summary ?? existing.summary,
     toolUseId: row.toolUseId ?? existing.toolUseId,
@@ -777,10 +818,10 @@ function buildOutputRow(key: string, outputFile: string): ActivityRow {
 export function buildSessionActivityModel(input: BuildSessionActivityModelInput): SessionActivityModel {
   const sections = createEmptySections()
   let badgeCount = 0
-  const taskRows = buildTaskRowsFromMessages(input.messages ?? [], input.tasks)
+  const taskModel = buildTaskRowsFromMessages(input.messages ?? [], input.tasks)
   sections.tasks.rows = input.isForegroundTurnActive === false
-    ? sealUnfinishedTaskRows(taskRows)
-    : taskRows
+    ? sealUnfinishedTaskRows(taskModel.rows)
+    : taskModel.rows
   for (const row of sections.tasks.rows) {
     if (isBadgeStatus(row.status)) {
       badgeCount += 1
@@ -803,8 +844,12 @@ export function buildSessionActivityModel(input: BuildSessionActivityModelInput)
   const dismissedNotificationKeys = new Set<string>()
   const dismissedNotificationTaskIds = new Set<string>()
   const visibleBackgroundTaskIds = new Set<string>()
+  const turns = splitMessagesIntoTurns(input.messages ?? [])
+  const currentIds = new Set((turns.at(-1)?.messages ?? []).flatMap((message) => message.type === 'tool_use' && ['Agent', 'Task'].includes(message.toolName) ? [message.toolUseId] : []))
+  const earlierIds = new Set(turns.slice(0, -1).flatMap((turn) => turn.messages.flatMap((message) => message.type === 'tool_use' && ['Agent', 'Task'].includes(message.toolName) ? [message.toolUseId] : [])))
+  const ambiguousIds = new Set([...currentIds].filter((id) => earlierIds.has(id)))
 
-  for (const row of buildAgentRowsFromMessages(input.messages ?? [])) {
+  for (const row of buildAgentRowsFromMessages(input.messages ?? [], currentIds, input.isForegroundTurnActive !== false)) {
     subagentRowsByKey.set(row.id, mergeSubagentRow(subagentRowsByKey.get(row.id), row))
     if (row.taskId) subagentKeyByTaskId.set(row.taskId, row.id)
   }
@@ -876,13 +921,25 @@ export function buildSessionActivityModel(input: BuildSessionActivityModelInput)
     }
   }
 
-  sections.subagents.rows = Array.from(subagentRowsByKey.values())
+  const allSubagents = Array.from(subagentRowsByKey.values()).map((row) => (
+    row.toolUseId && (input.withdrawnToolIds?.has(row.toolUseId) || ambiguousIds.has(row.toolUseId))
+      ? { ...row, status: 'unconfirmed' as const, openable: false, summary: undefined, outputFile: undefined }
+      : row
+  ))
+  const historicalSubagents = allSubagents.filter((row) => row.toolUseId && earlierIds.has(row.toolUseId) && !currentIds.has(row.toolUseId) && row.status !== 'running')
+  const continuingSubagents = allSubagents.filter((row) => row.toolUseId && earlierIds.has(row.toolUseId) && !currentIds.has(row.toolUseId) && row.status === 'running')
+  sections.subagents.rows = allSubagents.filter((row) => !historicalSubagents.includes(row) && !continuingSubagents.includes(row))
+  for (const id of input.withdrawnToolIds ?? []) outputRowsByKey.delete(id)
+  for (const id of ambiguousIds) outputRowsByKey.delete(id)
   sections.output.rows = Array.from(outputRowsByKey.values())
 
   for (const row of sections.subagents.rows) {
     if (isBadgeStatus(row.status)) {
       badgeCount += 1
     }
+  }
+  for (const row of continuingSubagents) {
+    if (isBadgeStatus(row.status)) badgeCount += 1
   }
 
   for (const row of sections.backgroundTasks.rows) {
@@ -894,6 +951,12 @@ export function buildSessionActivityModel(input: BuildSessionActivityModelInput)
   return {
     sessionId: input.sessionId,
     badgeCount,
+    shouldAutoOpen: badgeCount > continuingSubagents.filter((row) => isBadgeStatus(row.status)).length,
     sections,
+    taskHistory: taskModel.history,
+    historicalTasks: taskModel.historicalTasks,
+    unverifiedTasks: taskModel.unverifiedTasks,
+    historicalSubagents,
+    continuingSubagents,
   }
 }

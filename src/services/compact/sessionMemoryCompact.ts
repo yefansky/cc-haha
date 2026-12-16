@@ -1,3 +1,5 @@
+import { prepareCompactHandoff } from './handoff.js'
+import type { ToolUseContext } from '../../Tool.js'
 /**
  * EXPERIMENT: Session memory compaction
  */
@@ -441,6 +443,7 @@ function createCompactionResultFromSessionMemory(
   hookResults: HookResultMessage[],
   transcriptPath: string,
   agentId?: AgentId,
+  handoff?: string,
 ): CompactionResult {
   const preCompactTokenCount = tokenCountFromLastAPIResponse(messages)
 
@@ -472,6 +475,8 @@ function createCompactionResultFromSessionMemory(
     const memoryPath = getSessionMemoryPath()
     summaryContent += `\n\nSome session memory sections were truncated for length. The full session memory can be viewed at: ${memoryPath}`
   }
+
+  if (handoff) summaryContent += '\n\n' + handoff
 
   const summaryMessages = [
     createUserMessage({
@@ -515,7 +520,11 @@ export async function trySessionMemoryCompaction(
   messages: Message[],
   agentId?: AgentId,
   autoCompactThreshold?: number,
+  context?: ToolUseContext,
 ): Promise<CompactionResult | null> {
+  // Session memory belongs to the main conversation, not a child sidechain.
+  // Let child agents use their independent normal compaction path instead.
+  if (agentId) return null
   if (!shouldUseSessionMemoryCompaction()) {
     return null
   }
@@ -588,6 +597,7 @@ export async function trySessionMemoryCompaction(
     // Get transcript path for the summary message
     const transcriptPath = getTranscriptPath()
 
+    const handoff = context ? await prepareCompactHandoff(messages, context) : 'Original history could not be verified. Do not assume the summary contains every constraint; ask for missing details.'
     const compactionResult = createCompactionResultFromSessionMemory(
       messages,
       sessionMemory,
@@ -595,6 +605,7 @@ export async function trySessionMemoryCompaction(
       hookResults,
       transcriptPath,
       agentId,
+      handoff,
     )
 
     const postCompactMessages = buildPostCompactMessages(compactionResult)

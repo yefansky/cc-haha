@@ -85,6 +85,7 @@ import {
 import {
   activeBackgroundTaskIds,
   activeAgentTasks,
+  activeSynchronousAgentCalls,
   activeNonAgentTasks,
   authoritativeStoppedTaskIds,
   agentStopRequestedSessions,
@@ -97,6 +98,7 @@ import {
   hasActiveBackgroundTasks,
   clearAgentStopFinalizationRetry,
   markActiveAgentsStopping,
+  trackSynchronousAgentCalls,
 } from './agentTaskState.js'
 import type {
   ActiveAgentTaskState,
@@ -477,6 +479,7 @@ function trackCliBackgroundTaskLifecycle(
 
 
 function trackCliRunState(sessionId: string, cliMsg: any): 'running' | 'idle' | null {
+  trackSynchronousAgentCalls(sessionId, cliMsg)
   if (
     cliMsg?.type === 'result' &&
     cliMsg.is_error === true &&
@@ -4415,11 +4418,12 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
         }]
       }
       if (subtype === 'compact_boundary') {
+        if (cliParentToolUseId(cliMsg) || cliMsg.isSidechain === true) return []
         return [{
           type: 'system_notification',
           subtype: 'compact_boundary',
           message: getCompactBoundaryMessage(cliMsg),
-          data: cliMsg.compact_metadata ?? cliMsg,
+          data: { ...(cliMsg.compact_metadata ?? cliMsg), boundaryId: cliMsg.uuid },
         }]
       }
       // 其他 system 消息
@@ -5672,6 +5676,7 @@ export function __resetWebSocketHandlerStateForTests(): void {
   activeCliRuns.clear()
   activeBackgroundTaskIds.clear()
   activeAgentTasks.clear()
+  activeSynchronousAgentCalls.clear()
   activeNonAgentTasks.clear()
   authoritativeStoppedTaskIds.clear()
   agentStopRequestedSessions.clear()

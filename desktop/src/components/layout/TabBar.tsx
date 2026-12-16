@@ -178,6 +178,7 @@ export function TabBar() {
       dismissedBackgroundTaskKeys,
       agentNotifications: Object.values(sessionState?.agentTaskNotifications ?? {}),
       teamMembers: activityTeamMembers,
+      withdrawnToolIds: sessionState?.withdrawnToolIds,
     })
     return {
       hasVisibleActivity: hasVisibleSessionActivity(model),

@@ -44,6 +44,10 @@ export function SubagentRunPage({
   })
   const resolvedTaskId = taskId ?? discoveredTaskId
   const revision = useChatStore(state => state.sessions[sourceSessionId]?.rewindRevision)
+  const withdrawn = useChatStore(state => {
+    const session = state.sessions[sourceSessionId]
+    return Boolean(session?.withdrawnToolIds?.has(toolUseId) || (taskId && session?.withdrawnTaskIds?.has(taskId)))
+  })
   const liveProgress = useChatStore(state => state.sessions[sourceSessionId]?.subagentProgress?.[toolUseId])
 
   const childCompactCount = Math.max(liveProgress?.compactCount ?? 0, data?.compactCount ?? 0)
@@ -93,18 +97,33 @@ export function SubagentRunPage({
   }, [resolvedTaskId, sourceSessionId, toolUseId])
 
   useEffect(() => {
+    if (withdrawn) {
+      requestIdRef.current += 1
+      setData(null)
+      return
+    }
     void load({ resetData: true })
-  }, [load, revision])
+    return () => { requestIdRef.current += 1 }
+  }, [load, revision, withdrawn])
 
   useEffect(() => {
-    if (data?.status !== 'running' || loading) return
+    if (withdrawn || data?.status !== 'running' || loading) return
 
     const timer = window.setTimeout(() => {
       void load()
     }, LIVE_RUN_REFRESH_MS)
 
     return () => window.clearTimeout(timer)
-  }, [data?.status, load, loading])
+  }, [data?.status, load, loading, withdrawn])
+
+  if (withdrawn) return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 bg-[var(--color-surface)] p-5 text-[var(--color-text-secondary)]">
+      <Button variant="ghost" size="base" data-mobile-subagent-back onClick={handleReturn} icon={<ArrowLeft size={15} aria-hidden="true" />}>
+        {t('subagentRun.backToParent')}
+      </Button>
+      <p role="status">{t('subagentRun.withdrawn')}</p>
+    </div>
+  )
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--color-surface)] text-[var(--color-text-primary)]">

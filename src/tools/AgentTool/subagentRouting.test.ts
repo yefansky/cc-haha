@@ -566,3 +566,11 @@ test('echoed system context stays out of native final text and preview', async (
   expect(JSON.stringify({ result, previews, history })).not.toContain(body)
   expect(history.at(-1)).toMatchObject({ verified: false })
 })
+
+test('native child ignores an identical boundary replay but preserves the next boundary', async () => {
+  const boundary = (uuid: string) => ({ type: 'system', subtype: 'compact_boundary', uuid, compact_metadata: { trigger: 'auto', pre_tokens: 100 } })
+  const summary = { type: 'user', isSynthetic: true, message: { content: 'This session is being continued from a previous conversation. Summary.' } }
+  const history = await historyProbe([boundary('one'), boundary('one'), summary, boundary('two'), summary, final])
+  expect(history.filter(e => e.type === 'boundary')).toHaveLength(2)
+  expect(history.at(-1)).toMatchObject({ verified: true })
+})

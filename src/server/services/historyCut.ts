@@ -14,11 +14,14 @@ export type CutRequest = {
   replacementMessageUuid?: unknown
   targetUserMessageId?: unknown
 }
+export class HistoryCutPublishedError extends Error {}
 type CutState = {
   version: 1
   revision: number
   operations: string[]
   pending?: boolean
+  requiresRecovery?: boolean
+  previous?: { revision: number; operations: string[] }
 }
 const statePath = (file: string) => file + '.rewind-state'
 
@@ -40,6 +43,15 @@ async function readState(file: string): Promise<CutState> {
 
 export async function readHistoryRevision(file: string): Promise<number> {
   return (await readState(file)).revision
+}
+
+export async function recoverHistoryCutState(file: string, published: boolean): Promise<void> {
+  const state = await readState(file)
+  if (!state.pending) return
+  if (!state.previous) throw ApiError.conflict('History recovery requires a prior revision.')
+  await store(file, published
+    ? { version: 1, revision: state.revision, operations: state.operations, pending: false }
+    : { version: 1, revision: state.previous.revision, operations: state.previous.operations })
 }
 
 async function store(file: string, state: CutState) {
@@ -73,19 +85,22 @@ export async function runHistoryCut<T extends object>(
     ? createHash('sha256').update('replacement:' + replacementMessageUuid).digest('hex') : undefined
   if (previous.operations.includes(key) || (replacementKey && previous.operations.includes(replacementKey))) throw ApiError.conflict('This history operation was already processed. Reload before sending again.')
   if (expectedRevision !== undefined && expectedRevision !== previous.revision) throw ApiError.conflict('Session history changed. Reload before rewinding.')
-  if (previous.pending && expectedRevision === undefined) throw ApiError.conflict('A prior rewind was interrupted. Preview the current history before retrying.')
+  if (previous.pending && (expectedRevision === undefined || previous.requiresRecovery)) throw ApiError.conflict('A prior rewind was interrupted and requires recovery.')
   const next: CutState = { ...previous, revision: previous.revision + 1,
-    operations: [...previous.operations.slice(replacementKey ? -126 : -127), key, ...(replacementKey ? [replacementKey] : [])], pending: true }
+    operations: [...previous.operations.slice(replacementKey ? -126 : -127), key, ...(replacementKey ? [replacementKey] : [])], pending: true,
+    previous: { revision: previous.revision, operations: previous.operations } }
   await store(file, next)
   let result: T
   try {
     result = await execute()
   } catch (error) {
-    await store(file, previous)
+    if (error instanceof HistoryCutPublishedError) await store(file, { ...next, requiresRecovery: true })
+    else await store(file, previous)
     throw error
   }
   // If finalization fails the reserved revision still fences off old clients.
   next.pending = false
+  delete next.previous
   await store(file, next).catch(() => console.warn('[rewind] journal finalization pending'))
   return { ...result, revision: next.revision }
 }

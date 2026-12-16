@@ -167,7 +167,7 @@ describe('cliTaskStore', () => {
 
     await useCLITaskStore.getState().refreshTasks()
 
-    expect(cliTasksApi.getTasksForList).toHaveBeenCalledWith('session-1')
+    expect(cliTasksApi.getTasksForList).toHaveBeenCalledWith('session-1', 'session-1')
     expect(useCLITaskStore.getState().tasks).toMatchObject([
       { taskListId: 'session-1', status: 'in_progress' },
     ])

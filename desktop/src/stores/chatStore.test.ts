@@ -10551,7 +10551,7 @@ describe('chatStore history mapping', () => {
     expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.streamingText).toBe('')
   })
 
-  it('resets completed CLI tasks before continuing the next user turn', () => {
+  it('summarizes completed tasks without deleting or repeatedly summarizing them', () => {
     cliTaskStoreSnapshot.sessionId = TEST_SESSION_ID
     cliTaskStoreSnapshot.tasks = [
       { id: '1', subject: 'Existing completed task', status: 'completed' },
@@ -10584,7 +10584,7 @@ describe('chatStore history mapping', () => {
 
     useChatStore.getState().sendMessage(TEST_SESSION_ID, '继续下一轮')
 
-    expect(resetCompletedTasksMock).toHaveBeenCalledWith(TEST_SESSION_ID)
+    expect(resetCompletedTasksMock).not.toHaveBeenCalled()
     expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.messages).toMatchObject([
       {
         type: 'task_summary',
@@ -10598,6 +10598,8 @@ describe('chatStore history mapping', () => {
         content: '继续下一轮',
       },
     ])
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, '再次继续')
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.messages.filter((message) => message.type === 'task_summary')).toHaveLength(1)
   })
 
   it('does not attach completed tasks from another tracked session to a new user turn', () => {
@@ -12395,6 +12397,19 @@ describe('chatStore activity state survival across reload paths', () => {
     if (current().elapsedTimer) clearInterval(current().elapsedTimer!)
   })
 
+  it('does not accumulate withdrawn activity across three edit-and-resend cycles', () => {
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle', messages: [] }) } })
+    for (let revision = 1; revision <= 3; revision++) {
+      useChatStore.getState().sendMessage(TEST_SESSION_ID, `request ${revision}`)
+      const user = [...useChatStore.getState().sessions[TEST_SESSION_ID]!.messages].reverse().find(message => message.type === 'user_text')!
+      useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'tool_use_complete', toolName: 'Agent', toolUseId: `agent-${revision}`, input: {} } as never)
+      expect(useChatStore.getState().applyHistoryCut(TEST_SESSION_ID, { revision, removedMessageIds: [user.id], removedToolUseIds: [`agent-${revision}`] })).toBe(true)
+      const state = useChatStore.getState().sessions[TEST_SESSION_ID]!
+      expect(state.messages.filter(message => message.type === 'tool_use')).toHaveLength(0)
+      expect(Object.keys(state.backgroundAgentTasks ?? {})).toHaveLength(0)
+    }
+  })
+
   it('replaces a stale cached timeline after missing a rewind broadcast', async () => {
     useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
       chatState: 'idle', rewindRevision: 1,
@@ -12602,4 +12617,30 @@ describe('chatStore activity state survival across reload paths', () => {
       vi.useRealTimers()
     }
   })
+})
+
+describe('compact boundary identity', () => {
+  beforeEach(() => {
+    useChatStore.setState({ ...initialState, sessions: { [TEST_SESSION_ID]: makeSession() } })
+  })
+
+  it('counts replay once and keeps distinct adjacent boundaries', () => {
+    const sendBoundary = (boundaryId: string) => useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'system_notification', subtype: 'compact_boundary', data: { boundaryId },
+    })
+    sendBoundary('first')
+    sendBoundary('first')
+    sendBoundary('second')
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(session.compactCount).toBe(2)
+    expect(session.messages.filter(m => m.type === 'compact_summary')).toHaveLength(2)
+  })
+})
+
+
+it('history boundary identity prevents a replay from increasing the count', () => {
+  const messages = mapHistoryMessagesToUiMessages([{ id: 'saved-boundary', type: 'system', content: 'Conversation compacted', timestamp: '2026-01-01T00:00:00Z' }])
+  useChatStore.setState({ ...initialState, sessions: { [TEST_SESSION_ID]: { ...makeSession(), messages, compactCount: 1 } } })
+  useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'system_notification', subtype: 'compact_boundary', data: { boundaryId: 'saved-boundary' } })
+  expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.compactCount).toBe(1)
 })

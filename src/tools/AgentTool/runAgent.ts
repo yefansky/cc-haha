@@ -781,7 +781,8 @@ export async function* runAgent({
   let structured = false
   let actualProvider: string | undefined
   let compacting = false
-  let compactCount = initialMessages.filter(m => m.type === 'system' && m.subtype === 'compact_boundary').length
+  const compactBoundaries = new Set(initialMessages.filter(m => m.type === 'system' && m.subtype === 'compact_boundary').map(m => m.uuid))
+  let compactCount = compactBoundaries.size
   let historyWrites = Promise.resolve()
   const historyFailure = () => {
     historyHealthy = false
@@ -939,7 +940,11 @@ export async function* runAgent({
       }
 
       if (isRecordableMessage(message)) {
-        if (message.type === 'system' && message.subtype === 'compact_boundary') updateCompact(false, true)
+        if (message.type === 'system' && message.subtype === 'compact_boundary') {
+          if (compactBoundaries.has(message.uuid)) continue
+          compactBoundaries.add(message.uuid)
+          updateCompact(false, true)
+        }
         // Record only the new message with correct parent (O(1) per message)
         await recordSidechainTranscript(
           [message],

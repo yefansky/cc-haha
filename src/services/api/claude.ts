@@ -1101,6 +1101,10 @@ async function* queryModel(
   StreamEvent | AssistantMessage | SystemAPIErrorMessage | SystemStreamingFallbackMessage,
   void
 > {
+  if (messages.some(message => message.type === 'attachment' && message.attachment.type === 'task_reminder')) {
+    const { revalidateTaskReminderMessages } = await import('../../utils/attachments.js');
+    messages = await revalidateTaskReminderMessages(messages, tools);
+  }
   if (getAPIProvider() === "azureOpenAI") {
     try {
       const systemText = systemPrompt.join("\n");

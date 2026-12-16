@@ -49,6 +49,7 @@ const CONTAINERS: Record<string, Classification> = {
   activeBackgroundTaskIds: { kind: 'cleared' },
   activeCliRuns: { kind: 'cleared' },
   activeNonAgentTasks: { kind: 'cleared' },
+  activeSynchronousAgentCalls: { kind: 'cleared' },
   activeUserTurns: { kind: 'cleared' },
   agentStopRequestedSessions: { kind: 'cleared' },
   authoritativeStoppedTaskIds: { kind: 'cleared' },

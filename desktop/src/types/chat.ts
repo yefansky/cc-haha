@@ -421,6 +421,7 @@ export type UIMessage =
   | {
       id: string
       type: 'compact_summary'
+      boundaryId?: string
       title: string
       phase?: 'compacting' | 'complete'
       summary?: string

@@ -33,6 +33,9 @@ test('actual tool uses active file, respects Read deny, disabled persistence and
     expect(dirname(getTranscriptPath())).toBe(dir)
     await writeFile(getTranscriptPath(),JSON.stringify(row))
     expect(await call()).toContain('main excerpt')
+    await writeFile(getTranscriptPath(), JSON.stringify(row) + '\n{broken')
+    expect(await call()).toContain('History unavailable')
+    await writeFile(getTranscriptPath(), JSON.stringify(row))
     permissions.alwaysDenyRules = {session:['Read']}
     expect(await call()).not.toContain('main excerpt')
     permissions.alwaysDenyRules = {}

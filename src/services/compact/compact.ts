@@ -1,3 +1,4 @@
+import { prepareCompactHandoff } from './handoff.js'
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
@@ -431,6 +432,7 @@ export async function compactConversation(
       throw new Error(ERROR_MESSAGE_NOT_ENOUGH_MESSAGES)
     }
 
+    const handoff = await prepareCompactHandoff(messages, context)
     const preCompactTokenCount = tokenCountWithEstimation(messages)
 
     const appState = context.getAppState()
@@ -651,7 +653,7 @@ export async function compactConversation(
           summary,
           suppressFollowUpQuestions,
           transcriptPath,
-        ),
+        ) + '\n\n' + handoff,
         isCompactSummary: true,
         isVisibleInTranscriptOnly: true,
       }),
@@ -841,6 +843,7 @@ export async function partialCompactConversation(
       )
     }
 
+    const handoff = await prepareCompactHandoff(allMessages, context)
     const preCompactTokenCount = tokenCountWithEstimation(allMessages)
 
     context.onCompactProgress?.({
@@ -1065,7 +1068,7 @@ export async function partialCompactConversation(
       : context.agentId ? getAgentTranscriptPath(context.agentId) : getTranscriptPath()
     const summaryMessages: UserMessage[] = [
       createUserMessage({
-        content: getCompactUserSummaryMessage(summary, false, transcriptPath),
+        content: getCompactUserSummaryMessage(summary, false, transcriptPath) + '\n\n' + handoff,
         isCompactSummary: true,
         ...(messagesToKeep.length > 0
           ? {

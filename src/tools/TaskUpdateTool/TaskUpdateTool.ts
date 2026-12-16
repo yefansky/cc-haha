@@ -18,6 +18,7 @@ import {
   type TaskStatus,
   TaskStatusSchema,
   updateTask,
+  withRecordedTaskMutation,
 } from '../../utils/tasks.js'
 import {
   getAgentId,
@@ -135,6 +136,7 @@ export const TaskUpdateTool = buildTool({
     context,
   ) {
     const taskListId = getTaskListId()
+    return withRecordedTaskMutation(taskListId, context?.toolUseId, async () => {
 
     // Auto-expand task list when updating tasks
     context.setAppState(prev => {
@@ -360,6 +362,7 @@ export const TaskUpdateTool = buildTool({
         verificationNudgeNeeded,
       },
     }
+    })
   },
   mapToolResultToToolResultBlockParam(content, toolUseID) {
     const {

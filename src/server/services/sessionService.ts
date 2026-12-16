@@ -73,7 +73,9 @@ import type {
   SessionFileMatch,
 } from './localIndex/sessionIndex.js'
 import type { LocalIndexStatus } from './localIndex/types.js'
-import { maskRewoundTasks } from '../../utils/taskRewind.js'
+import { prepareLegacyTaskIsolation, LegacyTaskIsolationConflict, maskRewoundTasks } from '../../utils/taskRewind.js'
+import { HistoryCutPublishedError, recoverHistoryCutState } from './historyCut.js'
+import { prepareTaskLedgerRewind, recoverTaskLedgerRewind, taskLedgerPendingKind, withTaskDirectoryLock } from '../../utils/taskLedger.js'
 import { planTranscriptCut } from './transcriptCut.js'
 import { prepareSubagentRewind } from './subagentRewind.js'
 import { PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE, detachedTaskNotification, transcriptToolIds } from './transcriptTaskLinks.js'
@@ -3743,6 +3745,7 @@ export class SessionService {
     if (!found) {
       throw ApiError.notFound(`Session not found: ${sessionId}`)
     }
+    await this.recoverTaskLedger(sessionId, found.filePath)
 
     const rootTranscript = await this.readJsonlFileWithDiagnostics(found.filePath)
     const transcriptMessageCount = this.countTranscriptMessages(rootTranscript.entries)
@@ -4418,6 +4421,8 @@ export class SessionService {
       throw ApiError.notFound(`Session not found: ${sessionId}`)
     }
 
+    await this.recoverTaskLedger(sessionId, found.filePath)
+
     const source = await readStableTranscriptFile(found.filePath)
     let lines: ReturnType<typeof parseJsonlStrictly>
     try {
@@ -4445,6 +4450,25 @@ export class SessionService {
     return { found, source, entries, removedMessageIds, plan }
   }
 
+  private async recoverTaskLedger(sessionId: string, transcriptPath: string): Promise<void> {
+    if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw ApiError.badRequest('Invalid session identifier')
+    const root = path.join(this.getConfigDir(), 'tasks')
+    const dir = path.join(root, sessionId)
+    try {
+      if (!(await fs.lstat(root)).isDirectory() || !(await fs.lstat(dir)).isDirectory()) throw new Error('Unsafe task-list directory')
+      await fs.lstat(path.join(dir, '.rewind-ledger'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    await withTaskDirectoryLock(dir, async () => {
+      if (await taskLedgerPendingKind(dir) !== 'rewind') return
+      const transcript = await readStableTranscriptFile(transcriptPath)
+      const result = await recoverTaskLedgerRewind(dir, createHash('sha256').update(transcript.content).digest('hex'))
+      if (result !== 'none') await recoverHistoryCutState(transcriptPath, result === 'published')
+    })
+  }
+
   async trimSessionMessagesFrom(
     sessionId: string,
     startMessageId: string,
@@ -4456,18 +4480,59 @@ export class SessionService {
     try {
       await writeSyncedTemporaryFile(tempFilePath, plan.content, source.identity.mode)
       const children = await prepareSubagentRewind(found.filePath, startMessageId, plan.retainedEntries, entries)
-      await children.apply()
-      let undoTasks: (() => Promise<void>) | undefined
-      try {
-        undoTasks = await maskRewoundTasks(this.getConfigDir(), sessionId, plan.removedToolUseIds)
-        const live = await readStableTranscriptFile(found.filePath)
-        if (live.identity.ino !== source.identity.ino || live.identity.dev !== source.identity.dev ||
-            !live.content.equals(source.content)) {
-          throw ApiError.badRequest('Transcript changed while preparing rewind.')
+      if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw ApiError.badRequest('Invalid session identifier')
+      const taskRoot = path.join(this.getConfigDir(), 'tasks')
+      const taskDir = path.join(taskRoot, sessionId)
+      const safeDirectory = async (dir: string) => fs.lstat(dir).then(info => {
+        if (!info.isDirectory()) throw new Error('Unsafe task-list directory')
+        return true
+      }, (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false
+        throw error
+      })
+      const hasTaskDir = await safeDirectory(taskRoot) && await safeDirectory(taskDir)
+      let published = false
+      const applyCut = async () => {
+        let undoTasks: (() => Promise<void>) | undefined
+        let legacy: Awaited<ReturnType<typeof prepareLegacyTaskIsolation>> | undefined
+        const ledger = hasTaskDir ? await prepareTaskLedgerRewind(taskDir, new Set(plan.removedToolUseIds), new Set(plan.ambiguousToolUseIds), {
+          before: createHash('sha256').update(source.content).digest('hex'),
+          after: createHash('sha256').update(plan.content).digest('hex'),
+        }) : undefined
+        try {
+          await ledger?.apply()
+          if (hasTaskDir) legacy = await prepareLegacyTaskIsolation(this.getConfigDir(), sessionId,
+            plan.potentiallyMutatingTaskUpdates, ledger?.recordedToolIds ?? new Set(), new Set(plan.removedToolUseIds))
+          await ledger?.prepareLegacyMarkers(legacy?.markers ?? [])
+          await legacy?.apply()
+          undoTasks = await maskRewoundTasks(this.getConfigDir(), sessionId, plan.removedToolUseIds)
+          const live = await readStableTranscriptFile(found.filePath)
+          if (live.identity.ino !== source.identity.ino || live.identity.dev !== source.identity.dev ||
+              !live.content.equals(source.content)) {
+            throw ApiError.badRequest('Transcript changed while preparing rewind.')
+          }
+          await fs.rename(tempFilePath, found.filePath)
+          published = true
+        } catch (error) {
+          try { await undoTasks?.() } finally {
+            let legacyRestored = false
+            try { await legacy?.rollback(); legacyRestored = true } finally { await ledger?.rollback({ preservePending: !legacyRestored }) }
+          }
+          throw error
         }
-        await fs.rename(tempFilePath, found.filePath)
+        try {
+          await ledger?.commit()
+        } catch (error) {
+          throw new HistoryCutPublishedError('Conversation rewind was published, but task ledger finalization failed; recovery is required', { cause: error })
+        }
+      }
+      await children.apply()
+      try {
+        if (hasTaskDir) await withTaskDirectoryLock(taskDir, applyCut)
+        else await applyCut()
       } catch (error) {
-        try { await undoTasks?.() } finally { await children.rollback() }
+        if (!published) await children.rollback()
+        if (error instanceof LegacyTaskIsolationConflict) throw ApiError.conflict(error.message)
         throw error
       }
       await children.commit()
