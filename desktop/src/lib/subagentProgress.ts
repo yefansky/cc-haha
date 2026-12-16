@@ -6,7 +6,9 @@ export type SubagentProgress = {
   description: string
   startedAt: number
   updatedAt: number
+  output?: string
   preview?: string
+  outputPatch?: { offset: number; text: string }
   outputTokensEstimate: number
   phase: 'waiting' | 'thinking' | 'responding' | 'tool' | 'finished'
 }
@@ -19,6 +21,9 @@ export function parseSubagentProgress(data: unknown): SubagentProgress | null {
     ![p.startedAt, p.updatedAt, p.outputTokensEstimate].every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0) ||
     p.updatedAt < p.startedAt) return null
   if (p.preview !== undefined && typeof p.preview !== 'string') return null
+  if (p.output !== undefined || (p.outputPatch !== undefined &&
+    (!p.outputPatch || !Number.isSafeInteger(p.outputPatch.offset) || p.outputPatch.offset < 0 ||
+      typeof p.outputPatch.text !== 'string'))) return null
   return p.preview ? { ...p, preview: p.preview.slice(-4096) } : p
 }
 
@@ -27,7 +32,12 @@ export function updateSubagentProgress(current: Record<string, SubagentProgress>
   if (previous && (previous.startedAt > next.startedAt ||
     (previous.startedAt === next.startedAt && (previous.updatedAt > next.updatedAt ||
       (previous.phase === 'finished' && next.phase !== 'finished'))))) return current
-  const result = { ...current, [next.toolUseId]: next }
+  const { outputPatch, ...progress } = next
+  const prior = previous?.startedAt === next.startedAt && previous.agentId === next.agentId ? previous.output : undefined
+  const output = outputPatch && outputPatch.offset <= (prior?.length ?? 0)
+    ? (prior ?? '').slice(0, outputPatch.offset) + outputPatch.text
+    : prior
+  const result = { ...current, [next.toolUseId]: output ? { ...progress, output } : progress }
   const finished = Object.values(result).filter(p => p.phase === 'finished').sort((a, b) => b.updatedAt - a.updatedAt)
   for (const p of finished.slice(64)) delete result[p.toolUseId]
   return result

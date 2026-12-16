@@ -132,9 +132,21 @@ describe('SubagentRunPage', () => {
     expect(await screen.findByText('≈ 40 output tokens')).toBeInTheDocument()
     act(() => useChatStore.getState().handleServerMessage('session-1', { type: 'system_notification', subtype: 'agent_stream_progress', data: { ...progress, updatedAt: 3, phase: 'responding', preview: 'Partial draft', outputTokensEstimate: 90 } }))
     expect(screen.getByText('Partial draft')).toBeInTheDocument()
+    const long = 'Opening' + '文'.repeat(12000)
+    const send = (offset: number, text: string, updatedAt: number) => act(() =>
+      useChatStore.getState().handleServerMessage('session-1', {
+        type: 'system_notification', subtype: 'agent_stream_progress',
+        data: { ...progress, updatedAt, outputTokensEstimate: 90, outputPatch: { offset, text } },
+      }))
+    send(0, long, 4)
+    send(long.length, 'Closing', 5)
+    expect(screen.getByTestId('subagent-live-output').textContent).toBe(long + 'Closing')
     expect(screen.getByText('≈ 90 output tokens')).toBeInTheDocument()
     expect(subagentsApi.getRunByTool).toHaveBeenCalledTimes(1)
     view.unmount()
+    render(<SubagentRunPage sourceSessionId="session-1" toolUseId="tool-1" title="Review" />)
+    expect(screen.getByTestId('subagent-live-output').textContent).toBe(long + 'Closing')
+    await screen.findByText('Running')
   })
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
@@ -160,6 +172,13 @@ describe('SubagentRunPage', () => {
 
     expect(useTabStore.getState().activeTabId).toBe('session-1')
     expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['session-1'])
+  })
+
+  it('shows the full final result even when a partial transcript exists', async () => {
+    const result = 'Opening' + '文'.repeat(12000) + 'Closing'
+    vi.mocked(subagentsApi.getRunByTool).mockResolvedValue(subagentRun({ result }))
+    render(<SubagentRunPage sourceSessionId="session-1" toolUseId="tool-1" title="Review" />)
+    expect(await screen.findByTestId('subagent-conversation')).toHaveTextContent(result)
   })
 
   it('renders SubAgent run details', async () => {

@@ -15,7 +15,7 @@ import { useTranslation } from '../i18n'
 import { mapHistoryMessagesToUiMessages, useChatStore } from '../stores/chatStore'
 import { SUBAGENT_TAB_PREFIX, useTabStore } from '../stores/tabStore'
 import type { AgentTaskNotification, UIMessage } from '../types/chat'
-import { SubagentPreview, SubagentProgressStatus } from '../components/chat/SubagentProgressStatus'
+import { SubagentProgressStatus } from '../components/chat/SubagentProgressStatus'
 
 type TranslationFn = ReturnType<typeof useTranslation>
 const LIVE_RUN_REFRESH_MS = 2000
@@ -44,6 +44,19 @@ export function SubagentRunPage({
   })
   const resolvedTaskId = taskId ?? discoveredTaskId
   const liveProgress = useChatStore(state => state.sessions[sourceSessionId]?.subagentProgress?.[toolUseId])
+
+  const savedText = useMemo(() => data ? mapHistoryMessagesToUiMessages(data.messages, { includeTeammateMessages: true })
+    .flatMap(m => m.type === 'assistant_text' ? [m.content] : []).join('') : '', [data])
+  const output = liveProgress?.output || liveProgress?.preview || ''
+  const pending = output.startsWith(savedText) ? output.slice(savedText.length) : output
+  const liveText = data?.result && data.status !== 'running' ? '' : pending
+  const scroll = useRef<HTMLElement>(null)
+  const follow = useRef(true)
+  useEffect(() => { follow.current = true }, [sourceSessionId, toolUseId])
+  useEffect(() => {
+    const node = scroll.current
+    if (liveText && node && follow.current) node.scrollTop = node.scrollHeight
+  }, [liveText])
 
   const handleReturn = () => {
     const store = useTabStore.getState()
@@ -132,8 +145,10 @@ export function SubagentRunPage({
         />
       </header>
 
-      <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <SubagentPreview sessionId={sourceSessionId} toolUseId={toolUseId} />
+      <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4" ref={scroll}
+        onScroll={({ currentTarget: node }) => {
+          follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 48
+        }}>
         {loading && !data ? (
           <div role="status" className="text-sm text-[var(--color-text-tertiary)]">{t('subagentRun.loading')}</div>
         ) : null}
@@ -145,6 +160,11 @@ export function SubagentRunPage({
         {data ? (
           <SubagentRunDetails data={data} />
         ) : null}
+        {liveText && (
+          <div data-testid="subagent-live-output" className="mx-auto mt-4 max-w-4xl whitespace-pre-wrap break-words text-sm" dir="auto">
+            {liveText}
+          </div>
+        )}
       </main>
     </div>
   )
@@ -363,7 +383,9 @@ function buildSubagentConversationMessages(data: SubagentRunResponse): UIMessage
   }
 
   const resultText = (data.result || data.summary)?.trim()
-  if (transcriptMessages.length === 0 && resultText) {
+  const hasResult = transcriptMessages.some(message =>
+    message.type === 'assistant_text' && message.content.trim() === resultText)
+  if (resultText && !hasResult && (data.result || transcriptMessages.length === 0)) {
     messages.push({
       id: `subagent-result-message-${data.toolUseId}`,
       type: 'assistant_text',

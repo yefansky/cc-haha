@@ -281,10 +281,10 @@ export function truncateSubagentMessages(messages: MessageEntry[]): TruncateResu
     return { messages, truncated: false }
   }
 
-  return {
-    messages: [...messages.slice(0, 50), ...messages.slice(-950)],
-    truncated: true,
-  }
+  // Keep every visible assistant response even when eliding old tool traffic.
+  const retained = messages.filter((entry, i) => i < 50 || i >= messages.length - 950 ||
+    (entry.type === 'assistant' && !!textFromContent(entry.content)))
+  return { messages: retained, truncated: retained.length < messages.length }
 }
 
 function statusFromResolution(

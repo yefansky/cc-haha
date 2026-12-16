@@ -98,12 +98,20 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
   let preview = ''
   let length = 0
   let streamed = false
+  let lastPreview = -Infinity
   const append = (chunk: unknown) => {
     if (typeof chunk !== 'string' || !chunk) return
     activitySeen = true
     length += chunk.length
     if (!options.onPreview) return
-    preview = (preview + chunk).slice(-8192)
+    preview += chunk
+    const now = Date.now()
+    if (now - lastPreview < 250) return
+    lastPreview = now
+    flushPreview()
+  }
+  const flushPreview = () => {
+    if (!options.onPreview || !preview) return
     // A credential can span several deltas. Withhold unfinished prefixes.
     let visible = preview
     for (const key of options.secrets ?? []) {
@@ -176,6 +184,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
           block.type === 'tool_use' || !apiError && block.type === 'text' && !!block.text)
       }
       if (event.type === 'result') {
+        flushPreview()
         resultSeen = true
         failed ||= !!event.is_error
         text = typeof event.result === 'string' ? event.result : ''
@@ -194,6 +203,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
       child.once('error', () => reject(routeError('CLI_UNAVAILABLE', '无法启动指定命令行')))
       child.once('close', code => resolve(code ?? 1))
     })
+    if (!resultSeen || options.protocol === 'codex') flushPreview()
     if (stopCode) throw routeError(stopCode, '子代理进程已终止')
     if (code || failed || !resultSeen) {
       const category = classifySubagentFailure(failureDetails)

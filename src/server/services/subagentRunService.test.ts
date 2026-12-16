@@ -161,6 +161,12 @@ describe('subagentRunService helpers', () => {
     expect(result).toEqual({ messages, truncated: false })
   })
 
+  it('retains middle assistant output in long runs', () => {
+    const middle = { id: 'middle', type: 'assistant', content: [{ type: 'text', text: 'middle result' }] }
+    const messages = Array.from({ length: 1200 }, (_, i) => i === 100 ? middle : { id: String(i) })
+    expect(truncateSubagentMessages(messages).messages[50]).toEqual(middle)
+  })
+
   it('truncates long transcripts to first 50 and latest 950 entries', () => {
     const messages = Array.from({ length: 1200 }, (_, index) => ({ id: String(index) }))
 

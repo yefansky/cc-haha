@@ -29,6 +29,7 @@ describe('subagent stream activity', () => {
     expect(updates.at(-1)?.preview).toBe('x'.repeat(4093) + 'end')
     tracker.finish()
     expect(updates.at(-1)?.preview).toBeUndefined()
+    expect(updates.at(-1)?.outputPatch).toEqual({ offset: 0, text: 'x'.repeat(5000) + 'end' })
   })
 
   it('isolates concurrent agents and includes tool input without counting complete blocks twice', () => {
