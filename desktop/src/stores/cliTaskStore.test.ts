@@ -32,6 +32,23 @@ describe('cliTaskStore', () => {
     useCLITaskStore.getState().clearTasks()
   })
 
+  it('isolates a rewound list from stale GET tasks responses and later polls', async () => {
+    const store = useCLITaskStore.getState()
+    const id = 'rewound-list'
+    vi.mocked(cliTasksApi.getTasksForList).mockResolvedValue({ tasks: [makeTask(id)] })
+    const inflight = store.fetchSessionTasks(id)
+    store.followTranscript(id)
+    await inflight
+    await store.fetchSessionTasks(id)
+    await store.refreshTasks(id)
+    expect(useCLITaskStore.getState().tasks).toEqual([])
+    expect(cliTasksApi.getTasksForList).toHaveBeenCalledTimes(1)
+    store.setTasksFromTodos([{ content: 'retained', status: 'pending' }], id)
+    expect(useCLITaskStore.getState().tasks[0]?.subject).toBe('retained')
+    await store.fetchSessionTasks('not-rewound')
+    expect(cliTasksApi.getTasksForList).toHaveBeenCalledTimes(2)
+  })
+
   it('clears stale tasks immediately when switching tracked sessions', async () => {
     let resolveRequest: ((value: { tasks: ReturnType<typeof makeTask>[] }) => void) | null = null
 

@@ -25,6 +25,8 @@ import {
   conversationService,
 } from '../services/conversationService.js'
 import { computerUseApprovalService } from '../services/computerUseApprovalService.js'
+import { ApiError } from '../middleware/errorHandler.js'
+import { RewindProcessGuard } from '../services/rewindProcesses.js'
 import { sessionMutationCoordinator } from '../services/sessionMutationCoordinator.js'
 import {
   sessionService,
@@ -2483,6 +2485,66 @@ async function handleSetRuntimeConfig(
 }
 
 /** Read the authoritative maps, without synchronization/replay or business commands. */
+// Timeline replacement uses the existing SDK task controls and token fencing.
+// Keep runtime/provider/permission preferences intact when clearing old work.
+const rewindProcesses = new RewindProcessGuard()
+export async function stopForHistoryCut(sessionId: string, timeoutMs?: number): Promise<void> {
+  if (sessionStartupPromises.has(sessionId) || sessionClearInProgress.has(sessionId)) {
+    throw ApiError.conflict('会话正在启动或清空，请稍后再撤回。')
+  }
+  const pid = conversationService.getSessionRuntimePid(sessionId)
+  await rewindProcesses.capture(sessionId, pid)
+  let stopped = false
+  try {
+    if (pid !== conversationService.getSessionRuntimePid(sessionId)) throw ApiError.conflict('会话进程已变化，请刷新后重试。')
+    const ids = [...(activeBackgroundTaskIds.get(sessionId) ?? [])]
+    const stops = await Promise.allSettled(ids.map(async taskId => {
+      const agent = activeAgentTasks.get(sessionId)?.get(taskId)
+      if (agent?.taskType === 'remote_agent') {
+        if (!await ensureRemoteAgentArchive(sessionId, agent)) {
+          agent.remoteArchive = undefined
+          throw ApiError.conflict('远端任务尚未确认停止，未执行撤回。')
+        }
+      }
+      try {
+        await conversationService.requestControl(sessionId, { subtype: 'stop_task', task_id: taskId }, 3000)
+      } catch (error) {
+        if (activeBackgroundTaskIds.get(sessionId)?.has(taskId)) throw error
+      }
+    }))
+    if (stops.some(s => s.status === 'rejected') ||
+        [...(activeBackgroundTaskIds.get(sessionId) ?? [])].some(id => !ids.includes(id))) {
+      throw ApiError.conflict('后台任务尚未确认停止，未执行撤回。请先停止任务后再试。')
+    }
+    const turn = activeUserTurns.get(sessionId)
+    if (turn) {
+      turn.cancelled = true
+      clearActiveUserTurn(sessionId, turn)
+      conversationService.sendInterrupt(sessionId)
+    }
+    await conversationService.stopSessionAndWait(sessionId, timeoutMs)
+    stopped = true
+    await rewindProcesses.confirm(sessionId)
+    await Promise.all(taskNotificationPersistence.get(sessionId)?.values() ?? [])
+    if (conversationService.hasSession(sessionId) || sessionStartupPromises.has(sessionId)) {
+      throw ApiError.conflict('撤回期间有新运行启动，未修改历史。')
+    }
+    conversationService.clearOutputCallbacks(sessionId)
+    clearPrewarmState(sessionId)
+    pendingInterruptedTurnResults.delete(sessionId)
+    activeCliRuns.delete(sessionId)
+    sessionStopRequested.delete(sessionId)
+    clearLegacySessionChatState(sessionId)
+    clearAgentRuntimeState(sessionId)
+    cleanupStreamState(sessionId)
+    computerUseApprovalService.cancelSession(sessionId)
+    taskNotificationPersistence.delete(sessionId)
+    sessionTranscriptEpochs.set(sessionId, (sessionTranscriptEpochs.get(sessionId) ?? 0) + 1)
+  } finally {
+    if (!stopped && conversationService.hasSession(sessionId)) rewindProcesses.forget(sessionId)
+  }
+}
+
 export function getSessionRuntimeObservation(sessionId: string) {
   const turn = activeUserTurns.get(sessionId)
   return {
@@ -4942,8 +5004,11 @@ function persistThenForwardCliMessage(
     return
   }
 
+  const epoch = sessionTranscriptEpochs.get(sessionId)
   void persistence
-    .then(forward)
+    .then(() => {
+      if (sessionTranscriptEpochs.get(sessionId) === epoch) forward()
+    })
     .catch((error) => {
       console.warn(
         `[WS] Failed to forward persisted task notification for ${sessionId}: ${

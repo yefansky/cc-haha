@@ -284,6 +284,24 @@ describe('getSubagentRunByTool', () => {
     })
   })
 
+  it('does not reopen another tool via a stale task hint and marks a cut prefix stopped', async () => {
+    const root = await setupTmpConfigDir()
+    const sessionId = 'eeeeeeee-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const projectDir = '-tmp-subagent-cut'
+    await writeSessionFile(projectDir, sessionId, [makeAgentToolUseEntry('tool-1')])
+    await writeSubagentTranscriptFile(projectDir, sessionId, 'abc123', [{
+      type: 'user', message: { role: 'user', content: 'prefix' }, uuid: 'u',
+      timestamp: '2026-01-01T00:00:00.000Z',
+    }])
+    const meta = path.join(root, 'projects', projectDir, sessionId, 'subagents', 'agent-abc123.meta.json')
+    await fs.writeFile(meta, JSON.stringify({ toolUseId: 'other', historyMode: 'interrupted' }))
+    expect((await getSubagentRunByTool(sessionId, 'tool-1', 'abc123'))?.messages).toHaveLength(0)
+    await fs.writeFile(meta, JSON.stringify({ toolUseId: 'tool-1', historyMode: 'interrupted' }))
+    expect(await getSubagentRunByTool(sessionId, 'tool-1', 'abc123')).toMatchObject({
+      status: 'stopped', historyMode: 'interrupted', messages: [{ content: 'prefix' }],
+    })
+  })
+
   it('uses the live task id to resolve a running one-shot SubAgent transcript', async () => {
     await setupTmpConfigDir()
     const sessionId = 'eeeeeeee-bbbb-cccc-dddd-eeeeeeeeeeee'

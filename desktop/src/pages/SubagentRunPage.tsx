@@ -43,13 +43,17 @@ export function SubagentRunPage({
     return liveTask?.taskId ?? session?.agentTaskNotifications?.[toolUseId]?.taskId
   })
   const resolvedTaskId = taskId ?? discoveredTaskId
+  const revision = useChatStore(state => state.sessions[sourceSessionId]?.rewindRevision)
   const liveProgress = useChatStore(state => state.sessions[sourceSessionId]?.subagentProgress?.[toolUseId])
 
+  const childCompactCount = Math.max(liveProgress?.compactCount ?? 0, data?.compactCount ?? 0)
+  const childCompacting = data?.historyMode !== 'interrupted' && liveProgress?.phase !== 'finished' &&
+    (liveProgress?.compacting ?? (data?.status === 'running' && data.compacting))
   const savedText = useMemo(() => data ? mapHistoryMessagesToUiMessages(data.messages, { includeTeammateMessages: true })
     .flatMap(m => m.type === 'assistant_text' ? [m.content] : []).join('') : '', [data])
   const output = liveProgress?.output || liveProgress?.preview || ''
   const pending = output.startsWith(savedText) ? output.slice(savedText.length) : output
-  const liveText = data?.result && data.status !== 'running' ? '' : pending
+  const liveText = data?.historyMode === 'interrupted' || (data?.result && data.status !== 'running') ? '' : pending
   const scroll = useRef<HTMLElement>(null)
   const follow = useRef(true)
   useEffect(() => { follow.current = true }, [sourceSessionId, toolUseId])
@@ -90,7 +94,7 @@ export function SubagentRunPage({
 
   useEffect(() => {
     void load({ resetData: true })
-  }, [load])
+  }, [load, revision])
 
   useEffect(() => {
     if (data?.status !== 'running' || loading) return
@@ -129,6 +133,12 @@ export function SubagentRunPage({
             <p className="mt-1 truncate font-mono text-[11px] text-[var(--color-text-tertiary)]">
               {sourceSessionId} / {toolUseId}
             </p>
+            {(childCompacting || childCompactCount > 0) && (
+              <div role="status" className="mt-1 flex flex-wrap gap-2 text-xs text-[var(--color-text-secondary)]">
+                {childCompacting && <span>{t('chat.compactSummary.compacting')}</span>}
+                {childCompactCount > 0 && <span>{t('chat.compactSummary.title')} × {childCompactCount}</span>}
+              </div>
+            )}
             {liveProgress && <div className="mt-2"><SubagentProgressStatus progress={liveProgress} sessionId={sourceSessionId} /></div>}
           </div>
         </div>
@@ -149,6 +159,11 @@ export function SubagentRunPage({
         onScroll={({ currentTarget: node }) => {
           follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 48
         }}>
+        {(data?.historyMode === 'interrupted' || data?.historyMode === 'output-only') && (
+          <p role="note" className="mx-auto mb-3 max-w-4xl text-sm text-[var(--color-text-secondary)]">
+            {t(data.historyMode === 'interrupted' ? 'chat.rewindInterrupted' : 'chat.outputOnly')}
+          </p>
+        )}
         {loading && !data ? (
           <div role="status" className="text-sm text-[var(--color-text-tertiary)]">{t('subagentRun.loading')}</div>
         ) : null}

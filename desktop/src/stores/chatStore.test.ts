@@ -12362,6 +12362,70 @@ describe('chatStore activity state survival across reload paths', () => {
     })
   })
 
+  it('applies a committed rewind once and rejects stale activity', async () => {
+    const task = { ...runningTask, toolUseId: 'withdrawn' }
+    const progress = { agentId: 'child', toolUseId: 'withdrawn', description: 'future',
+      startedAt: 1, updatedAt: 2, phase: 'responding' as const, outputTokensEstimate: 0 }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'streaming', streamingText: 'stale', compactCount: 3,
+      messages: [{ id: 'target', type: 'user_text', content: 'old', timestamp: 1 }],
+      backgroundAgentTasks: { [task.taskId]: task }, subagentProgress: { withdrawn: progress },
+    }) } })
+    const current = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    const notify = (subtype: string, data: unknown) =>
+      useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'system_notification', subtype, data } as never)
+    const cut = { revision: 4, mode: 'edit', removedMessageIds: ['target'],
+      removedToolUseIds: ['withdrawn'], removedTaskIds: [task.taskId], compactCount: 0 }
+    notify('session_rewound', cut)
+    expect(current().streamingText).toBe('')
+    expect(current().compactCount).toBe(0)
+    expect(current().messages).toEqual([])
+    expect(current().backgroundAgentTasks).toEqual({})
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'replacement')
+    notify('session_rewound', cut)
+    notify('session_rewound', { ...cut, revision: 3 })
+    notify('agent_stream_progress', progress)
+    notify('task_notification', { task_id: task.taskId, tool_use_id: 'withdrawn', status: 'completed' })
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'content_delta', text: 'stale', revision: 3 } as never)
+    await Promise.resolve()
+    expect(current().messages).toMatchObject([{ type: 'user_text', content: 'replacement' }])
+    expect(current().subagentProgress).toEqual({})
+    expect(current().backgroundAgentTasks).toEqual({})
+    expect(current().chatState).toBe('thinking')
+    if (current().elapsedTimer) clearInterval(current().elapsedTimer!)
+  })
+
+  it('replaces a stale cached timeline after missing a rewind broadcast', async () => {
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'idle', rewindRevision: 1,
+      messages: [{ id: 'old', type: 'user_text', content: 'future', timestamp: 1 }],
+    }) } })
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      revision: 2, compactCount: 0, transcriptMessageCount: 1,
+      messages: [{ id: 'saved', type: 'user', content: 'past', timestamp: '2026-12-16T10:00:00Z' }],
+    })
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]).toMatchObject({
+      historyStatus: 'ready', rewindRevision: 2, compactCount: 0, messages: [{ content: 'past' }],
+    })
+  })
+
+  it('preserves stopped cross-cut tasks without bringing future output back', () => {
+    const task = { ...runningTask, toolUseId: 'retained', outputFile: '/future', summary: 'future' }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'idle', backgroundAgentTasks: { [task.taskId]: task },
+      messages: [
+        { id: 'agent-call', type: 'tool_use', toolName: 'Agent', toolUseId: 'retained', input: {}, timestamp: 1 },
+        { id: 'old', type: 'user_text', content: 'future', timestamp: 2 },
+      ],
+    }) } })
+    useChatStore.getState().applyHistoryCut(TEST_SESSION_ID, { revision: 2, removedMessageIds: ['old'] })
+    const stopped = useChatStore.getState().sessions[TEST_SESSION_ID]?.backgroundAgentTasks?.[task.taskId]
+    expect(stopped?.status).toBe('stopped')
+    expect(stopped?.outputFile).toBeUndefined()
+    expect(stopped?.summary).toBeUndefined()
+  })
+
   it('drops withdrawn terminal task cards on edit and rewind without resurrecting them on reload', async () => {
     const task = { ...runningTask, status: 'failed' as const, toolUseId: 'old-tool' }
     const initial = () => makeSession({

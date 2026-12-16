@@ -1,4 +1,4 @@
-import { detachedTaskNotification, transcriptToolIds } from './transcriptTaskLinks.js'
+import { planTranscriptCut } from './transcriptCut.js'
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import * as fs from 'node:fs/promises'
@@ -186,7 +186,7 @@ function extractPromptText(content: unknown): string {
   }).join('\n')
 }
 
-function parseJsonlStrictly(content: Buffer): StrictJsonlLine[] {
+export function parseJsonlStrictly(content: Buffer, allowTruncatedAfter?: string): StrictJsonlLine[] {
   const lines: StrictJsonlLine[] = []
   let offset = 0
   while (offset < content.length) {
@@ -214,6 +214,10 @@ function parseJsonlStrictly(content: Buffer): StrictJsonlLine[] {
       try {
         parsed = JSON.parse(trimmed)
       } catch (error) {
+        // Only an explicit conversation-only rewind may discard an interrupted
+        // final write when its complete, UUID-selected target is already parsed.
+        if (allowTruncatedAfter && end === content.length && trimmed.startsWith('{') &&
+            !trimmed.endsWith('}') && lines.some(line => line.entry?.uuid === allowTruncatedAfter)) break
         throw new ReplaceUserTurnTranscriptError(
           'REPLACE_TRANSCRIPT_INVALID_JSONL',
           'The transcript contains an invalid JSONL entry.',
@@ -270,7 +274,7 @@ async function writeSyncedExclusiveFile(
   }
 }
 
-async function writeSyncedTemporaryFile(
+export async function writeSyncedTemporaryFile(
   filePath: string,
   content: Buffer,
   mode: number,
@@ -299,7 +303,7 @@ async function syncDirectoryBestEffort(directoryPath: string): Promise<void> {
   }
 }
 
-async function readStableTranscriptFile(filePath: string): Promise<{
+export async function readStableTranscriptFile(filePath: string): Promise<{
   content: Buffer
   identity: TranscriptFileIdentity
 }> {
@@ -832,20 +836,17 @@ export async function prepareReplaceUserTurnTranscript(
 
   const startIndex = activeMessages.findIndex(message => message.id === input.targetUserMessageId)
   const removedMessageIds = activeMessages.slice(startIndex).map(message => message.id)
-  const remainingMessageIds = new Set(activeMessages.slice(0, startIndex).map(message => message.id))
-  const removedIds = new Set(removedMessageIds)
-  const retainedTools = transcriptToolIds(lines.map(line => line.entry), remainingMessageIds)
-  const retainedRawLines = lines.flatMap(({ raw, entry }) => {
-    if (entry && detachedTaskNotification(entry, retainedTools)) return []
-    if (!entry || typeof entry.uuid !== 'string') return [raw]
-    if (removedIds.has(entry.uuid)) return []
-    if (
-      entry.message?.role &&
-      (entry.type === 'user' || entry.type === 'assistant' || entry.type === 'system')
-    ) return remainingMessageIds.has(entry.uuid) ? [raw] : []
-    return [raw]
-  })
-  const trimmedContent = Buffer.concat(retainedRawLines)
+  let trimmedContent: Buffer
+  try {
+    trimmedContent = planTranscriptCut(lines, input.targetUserMessageId).content
+  } catch (error) {
+    sourceSnapshot.content.fill(0)
+    throw new ReplaceUserTurnTranscriptError(
+      'REPLACE_TRANSCRIPT_INVALID_JSONL',
+      'The transcript cannot be safely restored at this turn.',
+      'prepared', false, { cause: error },
+    )
+  }
   const sourceDigest = transcriptDigest(sourceSnapshot.content)
   const trimmedDigest = transcriptDigest(trimmedContent)
   const operationHash = createHash('sha256').update(input.operationId).digest('hex')

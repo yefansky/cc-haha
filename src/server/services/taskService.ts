@@ -6,6 +6,7 @@
  */
 
 import * as fs from 'fs/promises'
+import { taskVersionHidden } from '../../utils/taskRewind.js'
 import * as path from 'path'
 import * as os from 'os'
 
@@ -81,6 +82,7 @@ export class TaskService {
         try {
           const raw = await fs.readFile(path.join(listDir, filename), 'utf-8')
           const data = JSON.parse(raw)
+          if (await taskVersionHidden(listDir, taskListId, data)) continue
           const task = this.parseTaskFile(data, taskListId)
           if (task) tasks.push(task)
         } catch {

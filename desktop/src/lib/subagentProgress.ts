@@ -7,6 +7,8 @@ export type SubagentProgress = {
   startedAt: number
   updatedAt: number
   output?: string
+  compacting?: boolean
+  compactCount?: number
   preview?: string
   outputPatch?: { offset: number; text: string }
   outputTokensEstimate: number
@@ -20,6 +22,8 @@ export function parseSubagentProgress(data: unknown): SubagentProgress | null {
     typeof p.description !== 'string' || !['waiting', 'thinking', 'responding', 'tool', 'finished'].includes(p.phase) ||
     ![p.startedAt, p.updatedAt, p.outputTokensEstimate].every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0) ||
     p.updatedAt < p.startedAt) return null
+  if (p.compacting !== undefined && typeof p.compacting !== 'boolean') return null
+  if (p.compactCount !== undefined && (!Number.isSafeInteger(p.compactCount) || p.compactCount < 0)) return null
   if (p.preview !== undefined && typeof p.preview !== 'string') return null
   if (p.output !== undefined || (p.outputPatch !== undefined &&
     (!p.outputPatch || !Number.isSafeInteger(p.outputPatch.offset) || p.outputPatch.offset < 0 ||

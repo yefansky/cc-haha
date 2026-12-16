@@ -499,3 +499,70 @@ test('partial event envelopes do not consume the final output budget', async () 
     ...options(), env: { ...process.env }, protocol: 'native',
   })).toBe('done')
 })
+
+async function historyProbe(events: unknown[], protocol: 'native' | 'cursor' = 'native') {
+  const history: import('./subagentRouting.js').RoutedHistoryEvent[] = []
+  const script = [...events, { type: 'result', result: 'done' }]
+    .map(event => 'console.log(' + JSON.stringify(JSON.stringify(event)) + ')').join(';')
+  const result = await executeRoutedSubagentProcess([process.execPath, '-e', script], {
+    ...options(), env: { ...process.env }, protocol, secrets: ['synthetic-secret'],
+    prompt: JSON.stringify({ system: ['hidden system prompt'] }),
+    onHistory: event => history.push(event),
+  })
+  expect(result).toBe('done')
+  return history
+}
+
+const tool = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'one', name: 'Read', input: { file_path: 'a.md' } }] } }
+const final = { type: 'assistant', message: { content: [{ type: 'text', text: 'done' }] } }
+
+test('native child sends only matched tools, visible text and independent compact state', async () => {
+  const history = await historyProbe([
+    { type: 'system', subtype: 'init', system: 'hidden system prompt' },
+    { type: 'user', isReplay: true, message: { content: 'hidden system prompt' } },
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'not visible' }, { type: 'text', text: 'working' }] } },
+    tool,
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: 'file content' }] } },
+    { type: 'system', subtype: 'status', status: 'compacting' },
+    { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 12000 } },
+    { type: 'user', isSynthetic: true, message: { content: 'This session is being continued from a previous conversation. Summary.' } },
+    final,
+  ])
+  expect(history.map(e => e.type)).toEqual(['assistant', 'assistant', 'result', 'status', 'boundary', 'summary', 'complete'])
+  expect(history.at(-1)).toMatchObject({ verified: true })
+  expect(history[4]).toMatchObject({ preTokens: 12000 })
+  expect(JSON.stringify(history)).not.toContain('hidden system')
+  expect(JSON.stringify(history)).not.toContain('not visible')
+  expect(JSON.stringify(history)).not.toContain('done')
+})
+
+test('incomplete or redacted streams cannot grant continuation, foreign protocols do not export history', async () => {
+  const incomplete = await historyProbe([tool, final])
+  expect(incomplete.at(-1)).toMatchObject({ verified: false })
+  const sensitive = await historyProbe([
+    tool, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: 'hidden system prompt synthetic-secret' }] } }, final,
+  ])
+  expect(sensitive.at(-1)).toMatchObject({ verified: false })
+  expect(JSON.stringify(sensitive)).not.toMatch(/hidden system|synthetic-secret/)
+  expect(await historyProbe([tool, final], 'cursor')).toEqual([])
+})
+
+test('echoed system context stays out of native final text and preview', async () => {
+  const body = 'hidden system prompt'
+  const previews: string[] = []
+  const history: import('./subagentRouting.js').RoutedHistoryEvent[] = []
+  const events = [
+    { type: 'assistant', message: { content: [{ type: 'text', text: body }] } },
+    { type: 'result', result: body },
+  ]
+  const script = events.map(e => 'console.log(' + JSON.stringify(JSON.stringify(e)) + ')').join(';')
+  const result = await executeRoutedSubagentProcess([process.execPath, '-e', script], {
+    ...options(), env: { ...process.env }, protocol: 'native',
+    prompt: JSON.stringify({ system: [body] }),
+    onPreview: text => previews.push(text),
+    onHistory: event => history.push(event),
+  })
+  expect(previews.length).toBeGreaterThan(0)
+  expect(JSON.stringify({ result, previews, history })).not.toContain(body)
+  expect(history.at(-1)).toMatchObject({ verified: false })
+})

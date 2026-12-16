@@ -263,6 +263,12 @@ function getAgentMetadataPath(agentId: AgentId): string {
 }
 
 export type AgentMetadata = {
+  /** A routed child exports its answer, not an internally resumable transcript. */
+  historyMode?: 'output-only' | 'interrupted' | 'structured'
+  routedModel?: string
+  compactCount?: number
+  provider?: string
+  cli?: string
   agentType: string
   /** Per-invocation Agent tool model override. Retained across follow-ups. */
   model?: ModelAlias
@@ -293,6 +299,7 @@ export async function writeAgentMetadata(
   agentId: AgentId,
   metadata: AgentMetadata,
 ): Promise<void> {
+  if (isSessionPersistenceDisabled()) return
   const path = getAgentMetadataPath(agentId)
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, JSON.stringify(metadata))
@@ -584,6 +591,9 @@ class Project {
   private internalEventWriter: InternalEventWriter | null = null
   private internalEventReader: InternalEventReader | null = null
   private internalSubagentEventReader: InternalEventReader | null = null
+  // Forked prompts can carry old timestamps and UUIDs. Associate writes
+  // with the current human input when they enter the common write queue.
+  private readonly rootTurns = new Map<string, string>()
   private pendingWriteCount: number = 0
   private flushResolvers: Array<() => void> = []
   // Per-file write queues. Each entry carries a resolve callback so
@@ -601,6 +611,7 @@ class Project {
 
   /** @internal Reset flush/queue state for testing. */
   _resetFlushState(): void {
+    this.rootTurns.clear()
     this.pendingWriteCount = 0
     this.flushResolvers = []
     if (this.flushTimer) clearTimeout(this.flushTimer)
@@ -1245,7 +1256,9 @@ class Project {
       const targetFile = entry.agentId
         ? getAgentTranscriptPath(entry.agentId)
         : sessionFile
-      void this.enqueueWrite(targetFile, entry)
+      const turn = entry.agentId && this.rootTurns.get(sessionFile)
+      const localEntry = turn ? { ...entry, ccHahaRootTurn: turn } : entry
+      void this.enqueueWrite(targetFile, localEntry)
     } else if (entry.type === 'marble-origami-commit') {
       // Always append. Commit order matters for restore (later commits may
       // reference earlier commits' summary messages), so these must be
@@ -1283,7 +1296,14 @@ class Project {
         const isNewUuid = !messageSet.has(entry.uuid)
         if (isAgentSidechain || isNewUuid) {
           // Enqueue write — appendToFile handles ENOENT by creating directories
-          void this.enqueueWrite(targetFile, entry)
+          if (!isAgentSidechain && entry.type === 'user' && !entry.isMeta &&
+            !entry.isCompactSummary && !entry.isVisibleInTranscriptOnly &&
+            !(Array.isArray(entry.message.content) && entry.message.content.some(b => b.type === 'tool_result'))) {
+            this.rootTurns.set(sessionFile, entry.uuid)
+          }
+          const turn = isAgentSidechain && this.rootTurns.get(sessionFile)
+          const localEntry = turn ? { ...entry, ccHahaRootTurn: turn } : entry
+          void this.enqueueWrite(targetFile, localEntry)
 
           if (!isAgentSidechain) {
             // messageSet is main-file-authoritative. Sidechain entries go to a

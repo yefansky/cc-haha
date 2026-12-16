@@ -1576,6 +1576,7 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
             >
               {!isMemberSession && activeTabId && (
                 <ContextUsageIndicator
+                  key={JSON.stringify([activeTabId, sessionState?.rewindRevision])}
                   sessionId={activeTabId}
                   chatState={chatState}
                   messageCount={messageCount}

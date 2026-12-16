@@ -9,7 +9,7 @@ const sessionTranscriptModule = feature('KAIROS')
 
 import { APIUserAbortError } from '@anthropic-ai/sdk'
 import { markPostCompaction } from 'src/bootstrap/state.js'
-import { getInvokedSkillsForAgent } from '../../bootstrap/state.js'
+import { getInvokedSkillsForAgent, isSessionPersistenceDisabled } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
@@ -74,6 +74,7 @@ import {
 } from '../../utils/sessionActivity.js'
 import { processSessionStartHooks } from '../../utils/sessionStart.js'
 import {
+  getAgentTranscriptPath,
   getTranscriptPath,
   reAppendSessionMetadata,
 } from '../../utils/sessionStorage.js'
@@ -642,7 +643,8 @@ export async function compactConversation(
       ].sort()
     }
 
-    const transcriptPath = getTranscriptPath()
+    const transcriptPath = isSessionPersistenceDisabled() ? undefined
+      : context.agentId ? getAgentTranscriptPath(context.agentId) : getTranscriptPath()
     const summaryMessages: UserMessage[] = [
       createUserMessage({
         content: getCompactUserSummaryMessage(
@@ -1059,7 +1061,8 @@ export async function partialCompactConversation(
       ].sort()
     }
 
-    const transcriptPath = getTranscriptPath()
+    const transcriptPath = isSessionPersistenceDisabled() ? undefined
+      : context.agentId ? getAgentTranscriptPath(context.agentId) : getTranscriptPath()
     const summaryMessages: UserMessage[] = [
       createUserMessage({
         content: getCompactUserSummaryMessage(summary, false, transcriptPath),

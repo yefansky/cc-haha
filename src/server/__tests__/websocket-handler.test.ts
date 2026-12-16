@@ -9,6 +9,7 @@ import {
   __markPrewarmedForTests,
   __resetWebSocketHandlerStateForTests,
   __resolveRuntimeRestartWorkDirForTests,
+  stopForHistoryCut,
   closeSessionConnection,
   getActiveSessionIds,
   handleWebSocket,
@@ -24,6 +25,7 @@ import { computerUseApprovalService } from '../services/computerUseApprovalServi
 import { sessionService } from '../services/sessionService.js'
 import { SettingsService } from '../services/settingsService.js'
 import { ProviderService } from '../services/providerService.js'
+import { activeAgentTasks, activeBackgroundTaskIds } from '../ws/agentTaskState.js'
 import * as teleportApi from '../../utils/teleport/api.js'
 
 function makeClientSocket(sessionId: string, clientKind: 'full' | 'pet' = 'full') {
@@ -251,6 +253,37 @@ describe('WebSocket handler session title lifecycle', () => {
 })
 
 describe('WebSocket handler session isolation', () => {
+  it('drains managed background tasks before rewind without stopping a sibling session', async () => {
+    activeBackgroundTaskIds.set('cut', new Set(['task']))
+    activeBackgroundTaskIds.set('other', new Set(['sibling']))
+    const order: string[] = []
+    const control = spyOn(conversationService, 'requestControl').mockImplementation(async () => {
+      order.push('control')
+      return {}
+    })
+    spyOn(conversationService, 'stopSessionAndWait').mockImplementation(async () => { order.push('drained') })
+    await stopForHistoryCut('cut')
+    expect(order).toEqual(['control', 'drained'])
+    expect(control).toHaveBeenCalledWith('cut', { subtype: 'stop_task', task_id: 'task' }, 3000)
+    expect(activeBackgroundTaskIds.has('cut')).toBe(false)
+    expect(activeBackgroundTaskIds.get('other')?.has('sibling')).toBe(true)
+  })
+
+  it('blocks the cut on refused local stop or unconfirmed remote archive', async () => {
+    activeBackgroundTaskIds.set('cut', new Set(['task']))
+    const control = spyOn(conversationService, 'requestControl').mockRejectedValue(new Error('refused'))
+    const stop = spyOn(conversationService, 'stopSessionAndWait').mockResolvedValue(undefined)
+    await expect(stopForHistoryCut('cut')).rejects.toThrow('未执行撤回')
+    activeAgentTasks.set('cut', new Map([['task', {
+      taskId: 'task', taskType: 'remote_agent', toolUseId: 'tool', stopIntent: false,
+      stopRequested: false, localStopConfirmed: false, bookendPending: false, finalizationRetryCount: 0,
+    }]]))
+    await expect(stopForHistoryCut('cut')).rejects.toThrow('未执行撤回')
+    expect(control).toHaveBeenCalledTimes(1)
+    expect(stop).not.toHaveBeenCalled()
+    expect(activeBackgroundTaskIds.get('cut')?.has('task')).toBe(true)
+  })
+
   afterEach(() => {
     __resetWebSocketHandlerStateForTests()
     __resetDisconnectGraceMsForTests()

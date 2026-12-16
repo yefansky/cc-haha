@@ -35,6 +35,105 @@ export function delegatedReadRules(paths: string[], assignment: string, mode: st
   return rules
 }
 
+export type RoutedHistoryEvent =
+  | { type: 'assistant'; block: { type: 'text'; text: string } | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } }
+  | { type: 'result'; toolId: string; content: string; failed: boolean }
+  | { type: 'boundary'; trigger: 'manual' | 'auto'; preTokens: number }
+  | { type: 'summary'; text: string }
+  | { type: 'status'; compacting: boolean }
+  | { type: 'complete'; provider?: string; verified: boolean }
+
+type RoutedHistorySink = (event: RoutedHistoryEvent) => void
+
+// Only cc-haha's own SDK has a known event contract. Never forward a raw
+// SDK envelope, initial JSON prompt, hidden thinking or diagnostic fields.
+function nativeHistory(sink: RoutedHistorySink, secrets: string[], prompt: string) {
+  const open = new Set<string>()
+  const used = new Set<string>()
+  let waitingForSummary = false
+  let valid = true
+  let lastText = ''
+  const masked = new Set(secrets)
+  masked.add(prompt)
+  try {
+    const input = JSON.parse(prompt)
+    for (const field of [input.system, input.systemContext, input.userContext]) {
+      if (!field) continue
+      for (const text of typeof field === 'string' ? [field] : Object.values(field)) {
+        if (typeof text === 'string' && text.length >= 8) masked.add(text)
+      }
+    }
+  } catch { /* Test and external callers may use a plain prompt. */ }
+  const clean = (s: string) => {
+    const result = redactHeadlessText(s, [...masked].filter(item => item.length <= s.length))
+      .replace(/((?:api[_-]?key|password|authorization|access[_-]?token)\s*[:=]\s*)[^\s,;]+/gi, '$1[已打码]')
+    if (result !== s) valid = false
+    return result
+  }
+  const safeInput = (obj: Record<string, unknown>) => JSON.parse(JSON.stringify(obj, (key, value) => {
+    if (/^(?:api[_-]?key|password|authorization|token|secret|cookie|system(?:prompt|context)?)$/i.test(key)) {
+      valid = false
+      return '[已打码]'
+    }
+    return typeof value === 'string' ? clean(value) : value
+  }))
+  const flushText = () => {
+    if (lastText) sink({ type: 'assistant', block: { type: 'text', text: lastText } })
+    lastText = ''
+  }
+  return {
+    clean,
+    observe(event: any) {
+      if (event.parent_tool_use_id || event.isReplay || event.error || event.message?.isApiErrorMessage) return
+      if (event.type === 'system') {
+        if (event.subtype === 'status') sink({ type: 'status', compacting: event.status === 'compacting' })
+        if (event.subtype === 'compact_boundary') {
+          flushText()
+          if (open.size || waitingForSummary || event.compact_metadata?.preserved_segment) valid = false
+          waitingForSummary = true
+          sink({ type: 'boundary', trigger: event.compact_metadata?.trigger === 'manual' ? 'manual' : 'auto',
+            preTokens: Number.isSafeInteger(event.compact_metadata?.pre_tokens) ? event.compact_metadata.pre_tokens : 0 })
+        }
+        return
+      }
+      if (event.type !== 'assistant' && event.type !== 'user') return
+      const content = event.message?.content
+      const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content
+      if (!Array.isArray(blocks)) { valid = false; return }
+      for (const b of blocks) {
+        if (event.type === 'assistant' && b?.type === 'text' && typeof b.text === 'string') {
+          flushText()
+          lastText = clean(b.text)
+        } else if (event.type === 'assistant' && b?.type === 'tool_use') {
+          flushText()
+          if (typeof b.id !== 'string' || !b.id || typeof b.name !== 'string' || used.has(b.id) ||
+            !b.input || typeof b.input !== 'object' || Array.isArray(b.input)) { valid = false; continue }
+          used.add(b.id)
+          open.add(b.id)
+          sink({ type: 'assistant', block: { type: 'tool_use', id: clean(b.id), name: clean(b.name), input: safeInput(b.input) } })
+        } else if (event.type === 'user' && b?.type === 'tool_result') {
+          if (!open.delete(b.tool_use_id)) { valid = false; continue }
+          if (typeof b.content !== 'string' && (!Array.isArray(b.content) || b.content.some((p: any) => p?.type !== 'text'))) valid = false
+          const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content)
+            ? b.content.flatMap((p: any) => p?.type === 'text' && typeof p.text === 'string' ? [p.text] : []).join('\n') : ''
+          sink({ type: 'result', toolId: clean(b.tool_use_id), content: clean(text), failed: !!b.is_error })
+        } else if (event.type === 'user' && waitingForSummary && event.isSynthetic && b?.type === 'text' &&
+          typeof b.text === 'string' && b.text.startsWith('This session is being continued from a previous conversation')) {
+          waitingForSummary = false
+          sink({ type: 'summary', text: clean(b.text.split('If you need specific details from before compaction')[0]!.trim()) })
+        } else if (b?.type !== 'thinking' && b?.type !== 'redacted_thinking') valid = false
+      }
+    },
+    invalidate() { valid = false },
+    finish(result: string) {
+      // runAgent already records and yields the final answer exactly once.
+      const matched = !!lastText && lastText.trim() === result.trim()
+      if (!matched) flushText()
+      sink({ type: 'complete', verified: valid && matched && !waitingForSummary && !open.size })
+    },
+  }
+}
+
 export type RoutedSubagentOptions = {
   model: string
   effort?: EffortValue
@@ -44,6 +143,7 @@ export type RoutedSubagentOptions = {
   cwd: string
   signal: AbortSignal
   onPreview?: (snapshot: string, length: number) => void
+  onHistory?: RoutedHistorySink
   parentModel: string
   allowedTools?: string[]
   maxTurns?: number
@@ -79,6 +179,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
   prompt: string
   signal: AbortSignal
   onPreview?: (snapshot: string, length: number) => void
+  onHistory?: RoutedHistorySink
   secrets?: string[]
   protocol: 'native' | 'codex' | 'cursor'
   timeoutMs?: number
@@ -88,6 +189,8 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
     cwd: options.cwd, env: options.env, windowsHide: true,
     detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
   })
+  const history = options.onHistory && options.protocol === 'native'
+    ? nativeHistory(options.onHistory, options.secrets ?? [], options.prompt) : undefined
   let stopCode: string | undefined
   let bytes = 0
   let streamBytes = 0
@@ -125,7 +228,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
         }
       }
     }
-    options.onPreview(redactHeadlessText(visible, options.secrets), length)
+    options.onPreview(history?.clean(visible) ?? redactHeadlessText(visible, options.secrets), length)
   }
   let failureDetails = ''
   const stop = (code: string) => {
@@ -154,6 +257,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
     if (stopCode) return
     try {
       const event = JSON.parse(line)
+      try { history?.observe(event) } catch { history?.invalidate() }
       // Partial packets duplicate the final response and include per-delta
       // envelopes. Bound them separately without relaxing the result limit.
       if (event.type === 'stream_event') {
@@ -194,7 +298,7 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
         if (event.type === 'turn.completed') resultSeen = true
         if (event.type === 'turn.failed' || event.type === 'error') failed = true
       }
-    } catch { /* Ignore diagnostics; success requires a terminal protocol event. */ }
+    } catch { history?.invalidate() /* Never expose malformed diagnostics. */ }
   })
   child.stdin.on('error', () => undefined)
   child.stdin.end(options.prompt)
@@ -210,7 +314,9 @@ export async function executeRoutedSubagentProcess(command: string[], options: {
       const errorCode = activitySeen && retryableRouteFailures.has(category) ? 'SUBAGENT_FAILED' : category
       throw routeError(errorCode, `子代理未成功完成（${category}）；未回显可能包含凭据的原始诊断`)
     }
-    return redactHeadlessText(text, options.secrets)
+    const result = history?.clean(text) ?? redactHeadlessText(text, options.secrets)
+    history?.finish(result)
+    return result
   } finally {
     clearTimeout(timer)
     options.signal.removeEventListener('abort', abort)
@@ -295,7 +401,7 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
     }
     const externalEnv = buildExternalSubagentEnv(cli, process.env)
     const result = await executeRoutedSubagentProcess([...resolveExternalSubagentCommand(cli === 'cursor' ? 'cursor-agent' : cli), ...args, ...(cli === 'cursor' ? [options.prompt] : [])], {
-      ...options, prompt: cli === 'cursor' ? '' : options.prompt, env: externalEnv, protocol: cli === 'codex' ? 'codex' : cli === 'cursor' ? 'cursor' : 'native',
+      ...options, onHistory: undefined, prompt: cli === 'cursor' ? '' : options.prompt, env: externalEnv, protocol: cli === 'codex' ? 'codex' : cli === 'cursor' ? 'cursor' : 'native',
     })
     return `${routeHeader(cli, options, `${cli}-config`)}\n[tools=read-only; native_thinking_mode=not-mapped; external_depth=effort-only]\n${result}`
   }
@@ -376,7 +482,10 @@ export async function runRoutedSubagent(options: RoutedSubagentOptions): Promise
         env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = '0'
       }
       const result = await executeRoutedSubagentProcess(buildNativeHeadlessCommand(args, env), {
-        ...options, env, secrets: runtime?.secrets ?? [env.ANTHROPIC_API_KEY ?? '', env.ANTHROPIC_AUTH_TOKEN ?? ''], protocol: 'native',
+        ...options, env,
+        onHistory: options.onHistory && (event => options.onHistory?.(event.type === 'complete'
+          ? { ...event, provider: id } : event)),
+        secrets: runtime?.secrets ?? [env.ANTHROPIC_API_KEY ?? '', env.ANTHROPIC_AUTH_TOKEN ?? ''], protocol: 'native',
       })
       return `${routeHeader('cc-haha', options, id)}\n${attempts.length ? `[previous_attempts=${attempts.join(',')}]\n` : ''}${result}`
     } catch (error) {

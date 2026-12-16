@@ -1457,16 +1457,19 @@ export class ConversationService {
     this.killProcess(sessionId, session)
   }
 
+  getSessionRuntimePid(sessionId: string): number | undefined {
+    return this.sessions.get(sessionId)?.proc.pid
+  }
+
   async stopSessionAndWait(
     sessionId: string,
     timeoutMs = DESKTOP_CLI_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
   ): Promise<void> {
-    const session = this.sessions.get(sessionId)
-    if (!session) return
-
-    this.cancelPendingControlRequests(session)
-    this.sessions.delete(sessionId)
-    await this.stopProcessAndWait(sessionId, session, timeoutMs)
+    const result = await this.stopSessionForReplacementAndConfirm(sessionId, timeoutMs)
+    if (result === 'unconfirmed') {
+      const { ApiError } = await import('../middleware/errorHandler.js')
+      throw ApiError.conflict('无法确认上次运行已退出且输出已写完，本次未撤回。')
+    }
   }
 
   /**

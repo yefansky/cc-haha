@@ -33,12 +33,15 @@ type CLITaskStore = {
   markCompletedAndDismissed: (sessionId?: string) => void
   /** Clear a completed task list locally and remotely so the next cycle starts clean */
   resetCompletedTasks: (sessionId?: string) => Promise<void>
+  /** GET tasks is unversioned. After a cut only transcript-backed updates are authoritative. */
+  followTranscript: (sessionId: string) => void
   /** Clear task tracking state */
   clearTasks: (sessionId?: string) => void
   /** Toggle expanded state */
   toggleExpanded: () => void
 }
 
+const transcriptTaskSessions = new Set<string>()
 let taskRequestSequence = 0
 let taskRequestGeneration = 0
 const latestAppliedTaskRequestBySession = new Map<string, number>()
@@ -57,7 +60,7 @@ function beginTaskRequest(): TaskRequest {
 }
 
 function canApplyTaskResponse(sessionId: string, request: TaskRequest): boolean {
-  return request.generation === taskRequestGeneration
+  return !transcriptTaskSessions.has(sessionId) && request.generation === taskRequestGeneration
     && request.requestId > (latestAppliedTaskRequestBySession.get(sessionId) ?? 0)
 }
 
@@ -131,6 +134,7 @@ export const useCLITaskStore = create<CLITaskStore>((set, get) => ({
       })
     }
 
+    if (transcriptTaskSessions.has(sessionId)) return
     const activePoll = activeTaskPollBySession.get(sessionId)
     if (activePoll) return activePoll
 
@@ -166,7 +170,7 @@ export const useCLITaskStore = create<CLITaskStore>((set, get) => ({
 
   refreshTasks: async (targetSessionId) => {
     const sessionId = targetSessionId ?? get().sessionId
-    if (!sessionId) return
+    if (!sessionId || transcriptTaskSessions.has(sessionId)) return
     const request = beginTaskRequest()
     try {
       const { tasks } = await cliTasksApi.getTasksForList(sessionId)
@@ -227,12 +231,18 @@ export const useCLITaskStore = create<CLITaskStore>((set, get) => ({
     })
 
     try {
-      await cliTasksApi.resetTaskList(sessionId)
+      if (!transcriptTaskSessions.has(sessionId)) await cliTasksApi.resetTaskList(sessionId)
     } finally {
       if (get().sessionId === sessionId) {
         set({ resetting: false })
       }
     }
+  },
+
+  followTranscript: (sessionId) => {
+    if (transcriptTaskSessions.has(sessionId)) return
+    transcriptTaskSessions.add(sessionId)
+    get().setTasksFromTodos([], sessionId)
   },
 
   clearTasks: (targetSessionId) => {

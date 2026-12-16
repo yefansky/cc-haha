@@ -5566,6 +5566,36 @@ describe('Sessions API', () => {
     expect(missingSessionRes.status).toBe(404)
   })
 
+  it('fences conflicting rewind clients, repeated edits and paginated history with a durable revision', async () => {
+    const sessionId = crypto.randomUUID()
+    const alpha = crypto.randomUUID(), beta = crypto.randomUUID()
+    await writeSessionFile('-tmp-api-revision', sessionId, [
+      makeUserEntry('alpha', alpha), makeAssistantEntry('first', alpha),
+      makeUserEntry('beta', beta), makeAssistantEntry('second', beta),
+    ])
+    const url = `${baseUrl}/api/sessions/${sessionId}`
+    const post = (endpoint: string, body: object) => fetch(url + endpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    const op = { targetUserMessageId: beta, operationId: crypto.randomUUID(), expectedRevision: 0 }
+    const edit = await post('/replace-message', op)
+    expect(edit.status).toBe(200)
+    expect(await edit.json()).toMatchObject({ revision: 1, compactCount: 0, mode: 'edit' })
+    expect((await post('/replace-message', op)).status).toBe(409)
+    const older = { targetUserMessageId: alpha, mode: 'conversation', expectedRevision: 0 }
+    expect((await post('/rewind', older)).status).toBe(409)
+    const page = await fetch(url + '/messages?maxBytes=4096')
+    expect(await page.json()).toMatchObject({ revision: 1, compactCount: 0 })
+    const preview = await post('/rewind', { ...older, dryRun: true })
+    const reviewed = await preview.json()
+    expect(reviewed.revision).toBe(1)
+    expect(reviewed.planDigest).toMatch(/^[0-9a-f]{64}$/)
+    const execute = { ...older, expectedRevision: 1, planDigest: reviewed.planDigest }
+    expect((await post('/rewind', { ...execute, planDigest: 'stale' })).status).toBe(409)
+    expect((await post('/rewind', { ...older, expectedRevision: 1, targetUserMessageId: beta, userMessageIndex: 0 })).status).toBe(400)
+    expect(await (await post('/rewind', execute)).json()).toMatchObject({ revision: 2 })
+  })
+
   it('POST /api/sessions/:id/replace-message should wait for the same-session mutation slot', async () => {
     const sessionId = 'aaaaaaaa-bbbb-cccc-dddd-100000000001'
     const userId = crypto.randomUUID()

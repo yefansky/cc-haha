@@ -347,7 +347,7 @@ export function getCompactUserSummaryMessage(
 ${formattedSummary}`
 
   if (transcriptPath) {
-    baseSummary += `\n\nIf you need specific details from before compaction (like exact code snippets, error messages, or content you generated), read the full transcript at: ${transcriptPath}`
+    baseSummary += `\n\nIf you need specific details from before compaction, use HistoryRecall to look up visible excerpts from your own current conversation. If unavailable, ask the user for missing details.`
   }
 
   if (recentMessagesPreserved) {

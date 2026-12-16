@@ -6410,6 +6410,8 @@ describe('MessageList nested tool calls', () => {
 
     await waitFor(() => {
       expect(rewind).toHaveBeenCalledWith(ACTIVE_TAB, {
+        operationId: expect.any(String),
+        expectedRevision: 0,
         targetUserMessageId: 'transcript-user-1',
         userMessageIndex: 0,
         expectedContent: '实时这一轮',
@@ -6510,7 +6512,7 @@ describe('MessageList nested tool calls', () => {
     expect(await screen.findByText('blank-response.ts')).toBeTruthy()
   })
 
-  it('keeps checkpoint evidence while hiding change cards for a running background task', async () => {
+  it('keeps checkpoint evidence visible with a running background task', async () => {
     vi.spyOn(sessionsApi, 'getTurnCheckpoints').mockResolvedValue({
       checkpoints: [
         {
@@ -6577,7 +6579,7 @@ describe('MessageList nested tool calls', () => {
     })
 
     await waitFor(() => {
-      expect(screen.queryByText('first.ts')).toBeNull()
+      expect(screen.getByText('first.ts')).toBeTruthy()
     })
     expect(screen.queryByText('Markdown')).toBeNull()
 
@@ -6608,7 +6610,7 @@ describe('MessageList nested tool calls', () => {
     expect(screen.queryByText('Markdown')).toBeNull()
   })
 
-  it('does not load turn change cards while background tasks are still running', async () => {
+  it('allows rewind preview while background tasks are still running', async () => {
     const getTurnCheckpoints = vi.spyOn(sessionsApi, 'getTurnCheckpoints').mockResolvedValue({
       checkpoints: [
         {
@@ -6665,8 +6667,8 @@ describe('MessageList nested tool calls', () => {
       await Promise.resolve()
     })
 
-    expect(getTurnCheckpoints).not.toHaveBeenCalled()
-    expect(screen.queryByText('first.ts')).toBeNull()
+    expect(getTurnCheckpoints).toHaveBeenCalled()
+    expect(screen.getByText('first.ts')).toBeTruthy()
   })
 
   it('confirms before rewinding to an earlier turn from a historical change card', async () => {
@@ -6794,6 +6796,8 @@ describe('MessageList nested tool calls', () => {
 
     await waitFor(() => {
       expect(sessionsApi.rewind).toHaveBeenLastCalledWith(ACTIVE_TAB, {
+        operationId: expect.any(String),
+        expectedRevision: 0,
         targetUserMessageId: 'user-1',
         userMessageIndex: 0,
         expectedContent: '做一个页面',
@@ -6872,6 +6876,8 @@ describe('MessageList nested tool calls', () => {
 
     await waitFor(() => {
       expect(rewind).toHaveBeenCalledWith(ACTIVE_TAB, {
+        operationId: expect.any(String),
+        expectedRevision: 0,
         targetUserMessageId: 'user-1',
         userMessageIndex: 0,
         expectedContent: '做一个页面',
@@ -6930,16 +6936,41 @@ describe('MessageList nested tool calls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     await waitFor(() => expect(sessionsApi.replaceMessage).toHaveBeenCalledWith(ACTIVE_TAB, {
+        operationId: expect.any(String),
+        expectedRevision: 0,
+        replacementMessageUuid: expect.any(String),
       targetUserMessageId: 'user-1',
       expectedContent: 'first prompt',
     }))
     expect(reloadHistory).not.toHaveBeenCalled()
     expect(queueComposerPrefill).not.toHaveBeenCalled()
     expect(sendMessage).toHaveBeenCalledWith(ACTIVE_TAB, 'edited first prompt', undefined, {
+      messageUuid: expect.any(String),
       displayContent: 'edited first prompt',
       displayAttachments: undefined,
       replaceFromMessageId: 'first-ui',
     })
+  })
+
+  it('restores a draft when the server trimmed history but replacement dispatch failed', async () => {
+    vi.spyOn(sessionsApi, 'replaceMessage').mockResolvedValue({
+      revision: 7, mode: 'edit',
+      target: { targetUserMessageId: 'u', userMessageIndex: 0, userMessageCount: 1 },
+      conversation: { messagesRemoved: 1, removedMessageIds: ['u'] },
+    })
+    const prefill = vi.fn()
+    useChatStore.setState({
+      reloadHistory: vi.fn().mockResolvedValue(undefined),
+      queueComposerPrefill: prefill, sendMessage: vi.fn(() => false as const),
+      sessions: { [ACTIVE_TAB]: makeSessionState({ messages: [
+        { id: 'u', transcriptMessageId: 'u', type: 'user_text', content: 'original', timestamp: 1 },
+      ] }) },
+    })
+    render(<MessageList />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit this prompt' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Edit prompt' }), { target: { value: 'draft' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(prefill).toHaveBeenCalledWith(ACTIVE_TAB, { text: 'draft', attachments: undefined }))
   })
 
   it('retains prompt edits without replacing history while runtime is unconfirmed', async () => {
@@ -6994,11 +7025,15 @@ describe('MessageList nested tool calls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     await waitFor(() => expect(sessionsApi.replaceMessage).toHaveBeenCalledWith(ACTIVE_TAB, {
+        operationId: expect.any(String),
+        expectedRevision: 0,
+        replacementMessageUuid: expect.any(String),
       targetUserMessageId: 'user-2',
       expectedContent: 'latest prompt',
     }))
-    expect(stopGeneration).toHaveBeenCalledWith(ACTIVE_TAB)
+    expect(stopGeneration).not.toHaveBeenCalled()
     expect(sendMessage).toHaveBeenCalledWith(ACTIVE_TAB, 'edited latest prompt', undefined, {
+      messageUuid: expect.any(String),
       displayContent: 'edited latest prompt',
       displayAttachments: undefined,
       replaceFromMessageId: 'latest-ui',

@@ -80,6 +80,20 @@ describe('wsManager reconnect buffering', () => {
     vi.useRealTimers()
   })
 
+  it('discards old turn commands but keeps session configuration after a rewind', () => {
+    wsManager.connect('cut')
+    wsManager.send('cut', { type: 'user_message', content: 'discard' })
+    wsManager.send('cut', { type: 'stop_generation' })
+    wsManager.send('cut', { type: 'sync_state' })
+    wsManager.discardTurnOutbox('cut')
+    wsManager.send('cut', { type: 'user_message', content: 'new' })
+    const socket = FakeWebSocket.instances[0]!
+    socket.open()
+    expect(socket.sent.map(item => JSON.parse(item))).toEqual([
+      { type: 'sync_state' }, { type: 'user_message', content: 'new' },
+    ])
+  })
+
   it('replays queued messages after an unexpected reconnect', async () => {
     wsManager.connect('session-reconnect')
     const states: string[] = []

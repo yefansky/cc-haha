@@ -126,10 +126,14 @@ describe('SubagentRunPage', () => {
       tokenUsage: { input_tokens: 0, output_tokens: 0 }, elapsedSeconds: 0,
       statusVerb: '', slashCommands: [], elapsedTimer: null,
     } satisfies PerSessionState } })
-    const progress = { toolUseId: 'tool-1', agentId: 'abc123', description: 'Review', startedAt: 1, updatedAt: 2, phase: 'thinking', outputTokensEstimate: 40 }
+    const progress = { toolUseId: 'tool-1', agentId: 'abc123', description: 'Review', startedAt: 1, updatedAt: 2, phase: 'thinking', outputTokensEstimate: 40, compacting: true, compactCount: 2 }
     store.handleServerMessage('session-1', { type: 'system_notification', subtype: 'agent_stream_progress', data: progress })
     const view = render(<SubagentRunPage sourceSessionId="session-1" toolUseId="tool-1" title="Review" />)
     expect(await screen.findByText('≈ 40 output tokens')).toBeInTheDocument()
+    expect(screen.getByText('Compacting context')).toBeInTheDocument()
+    expect(screen.getByText('Context compacted × 2')).toBeInTheDocument()
+    expect(useChatStore.getState().sessions['session-1']?.compactCount).toBeUndefined()
+    expect(useChatStore.getState().sessions['session-1']?.chatState).toBe('tool_executing')
     act(() => useChatStore.getState().handleServerMessage('session-1', { type: 'system_notification', subtype: 'agent_stream_progress', data: { ...progress, updatedAt: 3, phase: 'responding', preview: 'Partial draft', outputTokensEstimate: 90 } }))
     expect(screen.getByText('Partial draft')).toBeInTheDocument()
     const long = 'Opening' + '文'.repeat(12000)
@@ -179,6 +183,22 @@ describe('SubagentRunPage', () => {
     vi.mocked(subagentsApi.getRunByTool).mockResolvedValue(subagentRun({ result }))
     render(<SubagentRunPage sourceSessionId="session-1" toolUseId="tool-1" title="Review" />)
     expect(await screen.findByTestId('subagent-conversation')).toHaveTextContent(result)
+  })
+
+  it.each([
+    ['interrupted', 'interrupted by a rewind'],
+    ['output-only', 'Only output was saved'],
+  ] as const)('explains %s history without offering a continuation', async (historyMode, label) => {
+    vi.mocked(subagentsApi.getRunByTool).mockResolvedValue(subagentRun({ historyMode }))
+    render(<SubagentRunPage sourceSessionId="session-1" toolUseId="tool-1" title="Review" />)
+    expect(await screen.findByRole('note')).toHaveTextContent(label)
+  })
+
+  it('restores child compaction counts without displaying the output-only warning', async () => {
+    vi.mocked(subagentsApi.getRunByTool).mockResolvedValue(subagentRun({ historyMode: 'structured', compactCount: 3 }))
+    render(<SubagentRunPage sourceSessionId="session-1" toolUseId="tool-1" title="Review" />)
+    expect(await screen.findByText('Context compacted × 3')).toBeInTheDocument()
+    expect(screen.queryByRole('note')).toBeNull()
   })
 
   it('renders SubAgent run details', async () => {

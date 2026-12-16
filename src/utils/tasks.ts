@@ -1,7 +1,8 @@
 import { mkdir, readdir, readFile, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { z } from 'zod/v4'
-import { getIsNonInteractiveSession, getSessionId } from '../bootstrap/state.js'
+import { getIsNonInteractiveSession, getSessionId, isSessionPersistenceDisabled } from '../bootstrap/state.js'
+import { carryTaskOwnership, ownedTaskFile, taskVersionHidden } from './taskRewind.js'
 import { uniq } from './array.js'
 import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir, getTeamsDir, isEnvTruthy } from './envUtils.js'
@@ -276,6 +277,11 @@ async function findHighestTaskId(taskListId: string): Promise<number> {
   return Math.max(fromFiles, fromMark)
 }
 
+function isStandaloneList(list: string): boolean {
+  return list === getSessionId() && !process.env.CLAUDE_CODE_TASK_LIST_ID &&
+    !getTeammateContext() && !getTeamName() && !leaderTeamName && !isSessionPersistenceDisabled()
+}
+
 /**
  * Creates a new task with a unique ID.
  * Uses file locking to prevent race conditions when multiple processes
@@ -284,6 +290,7 @@ async function findHighestTaskId(taskListId: string): Promise<number> {
 export async function createTask(
   taskListId: string,
   taskData: Omit<Task, 'id'>,
+  creatingToolUseId?: string,
 ): Promise<string> {
   const lockPath = await ensureTaskListLockFile(taskListId)
 
@@ -297,7 +304,10 @@ export async function createTask(
     const id = String(highestId + 1)
     const task: Task = { id, ...taskData }
     const path = getTaskPath(taskListId, id)
-    await writeFile(path, jsonStringify(task, null, 2))
+    const stored = creatingToolUseId && isStandaloneList(taskListId)
+      ? ownedTaskFile(task, taskListId, creatingToolUseId)
+      : task
+    await writeFile(path, jsonStringify(stored, null, 2))
     notifyTasksUpdated()
     return id
   } finally {
@@ -315,6 +325,7 @@ export async function getTask(
   try {
     const content = await readFile(path, 'utf-8')
     const data = jsonParse(content) as { status?: string }
+    if (await taskVersionHidden(getTasksDir(taskListId), taskListId, data as Task)) return null
 
     // TEMPORARY: Migrate old status names for existing sessions (ant-only)
     if (process.env.USER_TYPE === 'ant') {
@@ -362,7 +373,10 @@ async function updateTaskUnsafe(
   }
   const updated: Task = { ...existing, ...updates, id: taskId }
   const path = getTaskPath(taskListId, taskId)
-  await writeFile(path, jsonStringify(updated, null, 2))
+  const stored = isStandaloneList(taskListId)
+    ? carryTaskOwnership(jsonParse(await readFile(path, 'utf8')) as Task, updated, taskListId)
+    : updated
+  await writeFile(path, jsonStringify(stored, null, 2))
   notifyTasksUpdated()
   return updated
 }

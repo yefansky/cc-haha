@@ -73,10 +73,16 @@ import type {
   SessionFileMatch,
 } from './localIndex/sessionIndex.js'
 import type { LocalIndexStatus } from './localIndex/types.js'
+import { maskRewoundTasks } from '../../utils/taskRewind.js'
+import { planTranscriptCut } from './transcriptCut.js'
+import { prepareSubagentRewind } from './subagentRewind.js'
 import { PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE, detachedTaskNotification, transcriptToolIds } from './transcriptTaskLinks.js'
 import { diagnosticsService } from './diagnosticsService.js'
 import { isForkInheritedUsageRecord } from '../../utils/usageAccounting.js'
 import {
+  parseJsonlStrictly,
+  readStableTranscriptFile,
+  writeSyncedTemporaryFile,
   prepareReplaceUserTurnTranscript as prepareReplaceUserTurnTranscriptMutation,
   type PrepareReplaceUserTurnTranscriptInput,
   type PreparedReplaceUserTurnTranscript,
@@ -200,6 +206,9 @@ export type SessionInspectionTranscriptSnapshot = {
 }
 
 export type TrimSessionResult = {
+  compactCount?: number
+  removedToolUseIds?: string[]
+  removedTaskIds?: string[]
   removedCount: number
   removedMessageIds: string[]
 }
@@ -233,6 +242,7 @@ export type SessionMessagesPageOptions = {
 }
 
 export type SessionMessagesWithEvidence = {
+  compactCount?: number
   messages: MessageEntry[]
   transcriptMessageCount?: number
   transcriptEvidenceComplete: boolean
@@ -325,6 +335,7 @@ export type TranscriptContextEstimate = {
 
 /** Raw entry parsed from a single JSONL line */
 type RawEntry = {
+  archivedUsage?: { model?: string; usage?: RawMessageUsage }
   type?: string
   subtype?: string
   content?: unknown
@@ -2858,8 +2869,9 @@ export class SessionService {
     for (const entry of entries) {
       currentRuntimeHint = this.applyRuntimeContextMetadata(currentRuntimeHint, entry)
       if (isForkInheritedUsageRecord(entry)) continue
-      const usage = entry.message?.usage
-      const model = entry.message?.model
+      const billed = entry.type === 'cc-haha-archived-usage' ? entry.archivedUsage : entry.message
+      const usage = billed?.usage
+      const model = billed?.model
       if (!usage || typeof model !== 'string') continue
 
       const inputTokens = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0
@@ -3058,8 +3070,9 @@ export class SessionService {
 
       accumulateTranscriptContext(contextState, entry)
 
-      const usage = entry.message?.usage
-      const model = entry.message?.model
+      const billed = entry.type === 'cc-haha-archived-usage' ? entry.archivedUsage : entry.message
+      const usage = billed?.usage
+      const model = billed?.model
       if (!usage || typeof model !== 'string') return
 
       const inputTokens = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0
@@ -3756,6 +3769,8 @@ export class SessionService {
         }
     return {
       messages: paged.messages,
+      compactCount: rootTranscript.entries.filter(entry =>
+        entry.type === 'system' && entry.subtype === 'compact_boundary').length,
       transcriptMessageCount,
       transcriptEvidenceComplete: rootTranscript.exists &&
         rootTranscript.parseComplete &&
@@ -4391,16 +4406,26 @@ export class SessionService {
     })
   }
 
-  async trimSessionMessagesFrom(
+  // Validate before stopping work, and re-read after the writer drains so a
+  // late reply can never become the source of a stale replacement.
+  async prepareHistoryCut(
     sessionId: string,
     startMessageId: string,
-  ): Promise<TrimSessionResult> {
+    options: { allowTruncatedTail?: boolean } = {},
+  ) {
     const found = await this.findSessionFile(sessionId)
     if (!found) {
       throw ApiError.notFound(`Session not found: ${sessionId}`)
     }
 
-    const entries = await this.readJsonlFile(found.filePath)
+    const source = await readStableTranscriptFile(found.filePath)
+    let lines: ReturnType<typeof parseJsonlStrictly>
+    try {
+      lines = parseJsonlStrictly(source.content, options.allowTruncatedTail ? startMessageId : undefined)
+    } catch {
+      throw ApiError.badRequest('Cannot rewind an incomplete or malformed transcript.')
+    }
+    const entries = lines.flatMap(line => line.entry ? [line.entry as RawEntry] : [])
     const activeMessages = this.entriesToMessages(entries)
     const startIndex = activeMessages.findIndex((message) => message.id === startMessageId)
 
@@ -4411,45 +4436,41 @@ export class SessionService {
     const removedMessageIds = activeMessages
       .slice(startIndex)
       .map((message) => message.id)
-    const remainingMessageIds = new Set(
-      activeMessages
-        .slice(0, startIndex)
-        .map((message) => message.id),
-    )
-
-    if (removedMessageIds.length === 0) {
-      return { removedCount: 0, removedMessageIds: [] }
+    let plan: ReturnType<typeof planTranscriptCut>
+    try {
+      plan = planTranscriptCut(lines, startMessageId)
+    } catch (error) {
+      throw ApiError.badRequest(error instanceof Error ? error.message : 'Invalid transcript.')
     }
+    return { found, source, entries, removedMessageIds, plan }
+  }
 
-    const retainedTools = transcriptToolIds(entries, remainingMessageIds)
-    const removedIds = new Set(removedMessageIds)
-    const filteredEntries = entries.filter(
-      (entry) => {
-        if (detachedTaskNotification(entry, retainedTools)) return false
-        if (typeof entry.uuid !== 'string') return true
-        if (removedIds.has(entry.uuid)) return false
-        if (
-          entry.message?.role &&
-          (entry.type === 'user' || entry.type === 'assistant' || entry.type === 'system')
-        ) {
-          return remainingMessageIds.has(entry.uuid)
-        }
-        return true
-      },
-    )
-
-    const content =
-      filteredEntries.length > 0
-        ? filteredEntries.map((entry) => JSON.stringify(entry)).join('\n') + '\n'
-        : ''
-    const transcriptStats = await fs.stat(found.filePath)
+  async trimSessionMessagesFrom(
+    sessionId: string,
+    startMessageId: string,
+    options: { allowTruncatedTail?: boolean } = {},
+  ): Promise<TrimSessionResult> {
+    const { found, source, entries, removedMessageIds, plan } =
+      await this.prepareHistoryCut(sessionId, startMessageId, options)
     const tempFilePath = `${found.filePath}.rewind-${crypto.randomUUID()}.tmp`
     try {
-      await fs.writeFile(tempFilePath, content, {
-        encoding: 'utf-8',
-        mode: transcriptStats.mode,
-      })
-      await fs.rename(tempFilePath, found.filePath)
+      await writeSyncedTemporaryFile(tempFilePath, plan.content, source.identity.mode)
+      const children = await prepareSubagentRewind(found.filePath, startMessageId, plan.retainedEntries, entries)
+      await children.apply()
+      let undoTasks: (() => Promise<void>) | undefined
+      try {
+        undoTasks = await maskRewoundTasks(this.getConfigDir(), sessionId, plan.removedToolUseIds)
+        const live = await readStableTranscriptFile(found.filePath)
+        if (live.identity.ino !== source.identity.ino || live.identity.dev !== source.identity.dev ||
+            !live.content.equals(source.content)) {
+          throw ApiError.badRequest('Transcript changed while preparing rewind.')
+        }
+        await fs.rename(tempFilePath, found.filePath)
+      } catch (error) {
+        try { await undoTasks?.() } finally { await children.rollback() }
+        throw error
+      }
+      await children.commit()
     } finally {
       await fs.rm(tempFilePath, { force: true })
     }
@@ -4458,6 +4479,9 @@ export class SessionService {
     return {
       removedCount: removedMessageIds.length,
       removedMessageIds,
+      compactCount: plan.compactCount,
+      removedToolUseIds: plan.removedToolUseIds,
+      removedTaskIds: plan.removedTaskIds,
     }
   }
 

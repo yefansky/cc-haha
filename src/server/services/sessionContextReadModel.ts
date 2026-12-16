@@ -154,6 +154,12 @@ export class SessionContextReadModel {
     )
   }
 
+  invalidate(sessionId: string): void {
+    const state = this.states.get(sessionId)
+    this.states.delete(sessionId)
+    state?.inFlight?.controller.abort(new Error('Session timeline changed'))
+  }
+
   getStateCountForTests(): number { return this.states.size }
 
   private estimated<T>(

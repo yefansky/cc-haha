@@ -90,7 +90,7 @@ export const TaskCreateTool = buildTool({
       blocks: [],
       blockedBy: [],
       metadata,
-    })
+    }, context?.toolUseId)
 
     const blockingErrors: string[] = []
     const generator = executeTaskCreatedHooks(

@@ -26,6 +26,9 @@ export type SubagentRunResponse = {
   truncated: boolean
   updatedAt?: string
   source: SubagentRunSource
+  historyMode?: 'interrupted' | 'output-only' | 'structured'
+  compacting?: boolean
+  compactCount?: number
 }
 
 export const subagentsApi = {
