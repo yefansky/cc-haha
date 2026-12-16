@@ -95,6 +95,39 @@ export function planTranscriptCut(lines: Line[], targetId: string) {
     if (entry.uuid) byId.set(entry.uuid, entry)
     if (entry.type === 'system' && entry.subtype === 'compact_boundary') boundaries.push(entry)
   }
+  // Older edits could keep a boundary and its file attachments after deleting
+  // the summary they belonged to. Never reparent them to the user's prompt.
+  // Discard only detached attachment chains, never a missing live ancestor.
+  const detached = new Set<string>()
+  for (const row of prefix) {
+    if (row.type !== 'attachment' || !row.uuid || typeof row.parentUuid !== 'string') continue
+    if (!seen.has(row.parentUuid) || detached.has(row.parentUuid)) detached.add(row.uuid)
+  }
+  const target = lines[cut]!.entry!
+  if (detached.size) {
+    for (const row of [...prefix, target]) {
+      if (row.uuid && detached.has(row.uuid)) continue
+      const segment = field(row.compactMetadata, 'preservedSegment')
+      if ([row.parentUuid, row.logicalParentUuid, field(segment, 'headUuid'), field(segment, 'tailUuid'),
+           field(segment, 'anchorUuid')].some(id => typeof id === 'string' && detached.has(id))) {
+        throw new Error('Cannot restore a transcript with a dangling parent.')
+      }
+    }
+  }
+  const last = boundaries.at(-1)
+  if (last?.uuid && target.parentUuid === last.uuid &&
+      !field(last.compactMetadata, 'preservedSegment')) {
+    const tail = prefix.slice(prefix.lastIndexOf(last) + 1)
+    // The prompt starts directly at an empty boundary. With no surviving
+    // summary or other conversation records, resume the preceding raw log.
+    if (tail.some(row => row.uuid && detached.has(row.uuid)) &&
+        tail.every(row => !row.uuid || detached.has(row.uuid)) &&
+        !prefix.some(row => row.parentUuid === last.uuid || row.logicalParentUuid === last.uuid)) {
+      detached.add(last.uuid)
+      boundaries.pop()
+    }
+  }
+  for (const id of detached) byId.delete(id)
   const boundary = boundaries.at(-1)
   if (boundary) assertPreservedSegment(boundary, byId)
   const retainedTools = transcriptToolIds(prefix)
@@ -116,6 +149,7 @@ export function planTranscriptCut(lines: Line[], targetId: string) {
       }
       continue
     }
+    if (entry.uuid && detached.has(entry.uuid)) continue
     if (entry.type === 'queue-operation' || entry.type === 'last-prompt') continue
     if (detachedTaskNotification(entry, retainedTools)) continue
     if (entry.type === 'file-history-snapshot') {

@@ -630,6 +630,43 @@ describe('rewinding across compaction', () => {
     })
   }
 
+  it('edits a prompt on an empty legacy boundary with five abandoned file attachments', async () => {
+    const f = await compacted()
+    const selected = randomUUID()
+    f.entries.splice(f.entries.findIndex(row => row.uuid === f.summary), 2)
+    f.entries.find(row => row.uuid === f.boundary).logicalParentUuid = randomUUID()
+    let parentUuid = f.summary
+    const stale: string[] = []
+    for (let i = 0; i < 5; i++) {
+      const uuid = randomUUID()
+      f.entries.push({ type: 'attachment', uuid, parentUuid, attachment: { type: 'file' } })
+      stale.push(uuid)
+      parentUuid = uuid
+    }
+    f.entries.push(userEntry(f.sessionId, selected, f.boundary, 'edit after legacy rewind'))
+    await f.write()
+    const { replaceSessionMessage } = await import('./sessionRewindService.js')
+    const result = await replaceSessionMessage(f.sessionId, {
+      targetUserMessageId: selected, expectedContent: 'edit after legacy rewind',
+    }, async () => {})
+    expect(result.compactCount).toBe(0)
+    const text = await fs.readFile(f.transcriptPath, 'utf8')
+    for (const id of [...stale, f.boundary, selected]) expect(text).not.toContain(id)
+    const { loadMessagesFromJsonlPath } = await import('../../utils/conversationRecovery.js')
+    expect((await loadMessagesFromJsonlPath(f.transcriptPath)).messages.at(-1)?.uuid).toBe(f.targetAssistantId)
+  })
+
+  it('never detaches an orphan that the selected prompt still needs', async () => {
+    const f = await compacted()
+    const selected = randomUUID()
+    f.entries.find(row => row.uuid === f.marker).parentUuid = randomUUID()
+    f.entries.push(userEntry(f.sessionId, selected, f.marker, 'still linked'))
+    await f.write()
+    const before = await fs.readFile(f.transcriptPath)
+    await expect(service.trimSessionMessagesFrom(f.sessionId, selected)).rejects.toThrow('dangling parent')
+    expect(await fs.readFile(f.transcriptPath)).toEqual(before)
+  })
+
   it('clears the first turn without leaving an orphan to resume', async () => {
     const f = await compacted()
     await service.trimSessionMessagesFrom(f.sessionId, f.firstUserId)
