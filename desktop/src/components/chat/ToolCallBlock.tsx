@@ -155,8 +155,8 @@ export const ToolCallBlock = memo(function ToolCallBlock({ sessionId, toolName, 
   const liveStatsSummary = liveStats ? formatContentStats(liveStats, t) : ''
 
   const preview = useMemo(
-    () => renderPreview(toolName, obj, result, originId, t),
-    [obj, originId, result, toolName, t],
+    () => renderPreview(toolName, obj, result, originId, t, owningSessionId ?? undefined),
+    [obj, originId, result, toolName, t, owningSessionId],
   )
   const details = useMemo(() => renderDetails(toolName, obj, t, isPending ? partialInput : undefined), [isPending, obj, partialInput, toolName, t])
   const hasResultDetails = Boolean(result && extractTextContent(result.content))
@@ -488,6 +488,7 @@ function renderPreview(
   result?: { content: unknown; isError: boolean } | null,
   originId?: string,
   t?: (key: TranslationKey, params?: Record<string, string | number>) => string,
+  sessionId?: string,
 ) {
   const filePath = typeof obj.file_path === 'string' ? obj.file_path : 'file'
   // Must match the terminal-card condition below exactly. When they diverged, a
@@ -508,6 +509,7 @@ function renderPreview(
           newString={obj.new_string}
           scope="replacement-fragment"
           originId={originId}
+          sessionId={typeof obj.file_path === 'string' && obj.file_path ? sessionId : undefined}
         />
         {resultOutput}
       </>
@@ -522,6 +524,7 @@ function renderPreview(
           newString={obj.content}
           scope="proposed-content"
           originId={originId}
+          sessionId={typeof obj.file_path === 'string' && obj.file_path ? sessionId : undefined}
         />
         {resultOutput}
       </>
