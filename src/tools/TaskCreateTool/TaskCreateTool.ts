@@ -10,6 +10,7 @@ import {
   deleteTask,
   getTaskListId,
   isTodoV2Enabled,
+  withRecordedTaskMutation,
 } from '../../utils/tasks.js'
 import { getAgentName, getTeamName } from '../../utils/teammate.js'
 import { TASK_CREATE_TOOL_NAME } from './constants.js'
@@ -81,7 +82,9 @@ export const TaskCreateTool = buildTool({
     return null
   },
   async call({ subject, description, activeForm, metadata }, context) {
-    const taskId = await createTask(getTaskListId(), {
+    const taskListId = getTaskListId()
+    return withRecordedTaskMutation(taskListId, context?.toolUseId, async () => {
+    const taskId = await createTask(taskListId, {
       subject,
       description,
       activeForm,
@@ -90,7 +93,7 @@ export const TaskCreateTool = buildTool({
       blocks: [],
       blockedBy: [],
       metadata,
-    })
+    }, context?.toolUseId)
 
     const blockingErrors: string[] = []
     const generator = executeTaskCreatedHooks(
@@ -111,7 +114,7 @@ export const TaskCreateTool = buildTool({
     }
 
     if (blockingErrors.length > 0) {
-      await deleteTask(getTaskListId(), taskId)
+      await deleteTask(taskListId, taskId)
       throw new Error(blockingErrors.join('\n'))
     }
 
@@ -129,6 +132,7 @@ export const TaskCreateTool = buildTool({
         },
       },
     }
+    })
   },
   mapToolResultToToolResultBlockParam(content, toolUseID) {
     const { task } = content as Output

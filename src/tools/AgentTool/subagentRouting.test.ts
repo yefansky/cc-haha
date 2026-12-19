@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { buildExternalSubagentArgs, buildExternalSubagentEnv, classifySubagentFailure, executeRoutedSubagentProcess, resolveExternalSubagentCommand, runRoutedSubagent } from './subagentRouting.js'
+import { delegatedReadRules, buildExternalSubagentArgs, buildExternalSubagentEnv, classifySubagentFailure, executeRoutedSubagentProcess, resolveExternalSubagentCommand, runRoutedSubagent } from './subagentRouting.js'
 
 let directory: string
 const saved = { ...process.env }
@@ -20,6 +20,14 @@ beforeAll(async () => {
     await fs.appendFile(process.env.CLAUDE_CONFIG_DIR + '/calls', JSON.stringify({ base: process.env.ANTHROPIC_BASE_URL, args }) + '\\n')
     const failure = process.env.ANTHROPIC_BASE_URL === 'http://broken.invalid'
     if (process.env.FAKE_ACTIVITY === '1') console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'one',name:'Read'}]}}))
+    if (process.env.ANTHROPIC_BASE_URL === 'http://expired.invalid') {
+      console.log(JSON.stringify({type:'result',is_error:true,errors:['API Error: 401 Unauthorized']}))
+      process.exit(1)
+    }
+    if (process.env.ANTHROPIC_BASE_URL === 'http://missing.invalid') {
+      console.log(JSON.stringify({type:'result',is_error:true,errors:['model_not_found']}))
+      process.exit(1)
+    }
     if (process.env.FAKE_API_ERROR === '1') console.log(JSON.stringify({type:'assistant',error:'server_error',message:{content:[{type:'text',text:'API Error: Connection error.'}]}}))
     if (process.env.FAKE_EFFORT_PROBE === '1') {
       const { configureEffortParams } = await import(${JSON.stringify(resolve('src/services/api/claude.ts').replaceAll('\\', '/'))})
@@ -32,7 +40,7 @@ beforeAll(async () => {
       console.log(JSON.stringify({type:'result',result:JSON.stringify({reasoning_effort:body.reasoning_effort}),is_error:false}))
       process.exit(0)
     }
-    console.log(JSON.stringify(failure ? {type:'result',is_error:true,errors:['Connection error ECONNREFUSED']} : {type:'result',result:JSON.stringify({model:args[args.indexOf('--model')+1],effort:process.env.CLAUDE_CODE_EFFORT_LEVEL,subagentModel:process.env.CLAUDE_CODE_SUBAGENT_MODEL,routeIdentity:process.env.CC_HAHA_SUBAGENT_PROVIDER_ID,thinkingBudget:process.env.MAX_THINKING_TOKENS,base:process.env.ANTHROPIC_BASE_URL,key:process.env.ANTHROPIC_API_KEY,args}),is_error:false}))
+    console.log(JSON.stringify(failure ? {type:'result',is_error:true,errors:['Connection error ECONNREFUSED']} : {type:'result',result:JSON.stringify({model:args[args.indexOf('--model')+1],effort:process.env.CLAUDE_CODE_EFFORT_LEVEL,subagentModel:process.env.CLAUDE_CODE_SUBAGENT_MODEL,routeIdentity:process.env.CC_HAHA_SUBAGENT_PROVIDER_ID,oauth:process.env.CC_HAHA_OPENAI_OAUTH_PROVIDER?'openai':process.env.CC_HAHA_GROK_OAUTH_PROVIDER?'grok':'native',thinkingBudget:process.env.MAX_THINKING_TOKENS,base:process.env.ANTHROPIC_BASE_URL,key:process.env.ANTHROPIC_API_KEY,args}),is_error:false}))
   `)
   process.env.CLAUDE_CONFIG_DIR = directory
   process.env.CLAUDE_CLI_PATH = join(directory, 'fake.ts')
@@ -83,7 +91,7 @@ test('fallback after initial connection error uses same model and records actual
   } finally { process.env.ANTHROPIC_BASE_URL = 'http://parent.invalid' }
 })
 
-test('explicit provider is locked and never falls back', async () => {
+test('explicit provider is attempted only once when no alternative exists', async () => {
   const path = join(directory, 'cc-haha/providers.json')
   const before = await readFile(path, 'utf8')
   const config = JSON.parse(before)
@@ -301,4 +309,268 @@ test('Windows app installations are discoverable without PATH and npm wrappers n
   // CreateProcess cannot execute that file; it must reach the native binary.
   await writeFile(join(app, 'npm', 'kscc'), '#!/bin/sh\n')
   expect(resolveExternalSubagentCommand('kscc', { ...env, PATH: join(app, 'npm') })).toEqual([kscc])
+})
+
+test('cc-haha resolves the DeepSeek alias before launching a Flash child', async () => {
+  const path = join(directory, 'cc-haha/providers.json')
+  const before = await readFile(path, 'utf8')
+  const config = JSON.parse(before)
+  const provider = { ...config.providers[0], id: 'saved-id', presetId: 'deepseek', models: { ...config.providers[0].models, main: 'deepseek-flash' } }
+  config.providers.push(provider)
+  const request = { ...options(), cli: 'cc-haha', model: 'deepseek-flash', effort: 'medium' as const, provider: 'deepseek' }
+  try {
+    await writeFile(path, JSON.stringify(config))
+    for (const alias of ['deepseek', 'DeepSeek']) {
+      const result = await runRoutedSubagent({ ...request, provider: alias })
+      expect(result).toContain('"provider":"saved-id"')
+      expect(result).toContain('"--model","deepseek-flash"')
+      expect(result).toContain('"effort":"medium"')
+    }
+    config.providers.push({ ...provider, id: 'second' })
+    await writeFile(path, JSON.stringify(config))
+    await expect(runRoutedSubagent(request)).rejects.toMatchObject({ code: 'AMBIGUOUS_PROVIDER' })
+    await expect(runRoutedSubagent({ ...request, provider: 'default' })).rejects.toMatchObject({ code: 'INVALID_PROVIDER' })
+  } finally {
+    await writeFile(path, before)
+  }
+})
+
+test('routed child can only read the named parent file outside the workspace', async () => {
+  const { getEmptyToolPermissionContext } = await import('../../Tool.js')
+  const { checkReadPermissionForTool } = await import('../../utils/permissions/filesystem.js')
+  const { tmpdir } = await import('node:os')
+  const temp = await mkdtemp(join(tmpdir(), 'outside-read-'))
+  const file = join(temp, '说明书.md')
+  await writeFile(file, 'fixture')
+  const rules = delegatedReadRules([file, join(directory, 'calls')], '只读 ' + file.replaceAll('\\', '/'), 'bypassPermissions')
+  expect(rules).toHaveLength(1)
+  expect(delegatedReadRules([file], file, 'plan')).toEqual([])
+  const result = await runRoutedSubagent({ ...options(), permissions: { deny: [], ask: [], planMode: false, readRules: rules } })
+  const args = JSON.parse(result.split('\n').slice(1).join('\n')).args
+  const allow = JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow
+  const check = (path: string, deny: string[] = []) => checkReadPermissionForTool(
+    { name: 'Read', getPath: () => path } as never, {},
+    { ...getEmptyToolPermissionContext(), mode: 'dontAsk', alwaysAllowRules: { flagSettings: allow },
+      alwaysDenyRules: { flagSettings: deny } },
+  ).behavior
+  const globals = globalThis as typeof globalThis & { MACRO?: { VERSION: string } }
+  const previous = globals.MACRO
+  try {
+    globals.MACRO ??= { VERSION: 'test' }
+    expect(check(join(temp, 'other.md'))).toBe('ask')
+    expect(check(file)).toBe('allow')
+    expect(check(file, rules)).toBe('deny')
+  } finally {
+    if (!previous) delete globals.MACRO
+    await rm(temp, { recursive: true })
+  }
+  expect(allow).toEqual(rules)
+  expect(allow[0]).not.toContain('*')
+})
+
+test('subagents resolve future presets, custom names and built-in identities through one route', async () => {
+  const path = join(directory, 'cc-haha/providers.json')
+  const before = await readFile(path, 'utf8')
+  const config = JSON.parse(before)
+  const { hahaOAuthService } = await import('../../server/services/hahaOAuthService.js')
+  const { hahaOpenAIOAuthService } = await import('../../server/services/hahaOpenAIOAuthService.js')
+  const { hahaGrokOAuthService } = await import('../../server/services/hahaGrokOAuthService.js')
+  const login = { accessToken: 'fake', refreshToken: 'fake', expiresAt: null }
+  const mocks = [
+    spyOn(hahaOAuthService, 'loadTokens').mockResolvedValue(login as never),
+    spyOn(hahaOpenAIOAuthService, 'loadTokens').mockResolvedValue(login as never),
+    spyOn(hahaGrokOAuthService, 'loadTokens').mockResolvedValue(login as never),
+  ]
+  const saved = { ...config.providers[0], id: 'future-id', presetId: 'future-cloud', name: '新的云' }
+  config.providers.push(saved, { ...saved, id: 'personal', presetId: 'custom', name: 'My Gateway' })
+  try {
+    await writeFile(path, JSON.stringify(config))
+    for (const [provider, expected] of [
+      ['Future-Cloud', 'future-id'], ['新的云', 'future-id'], ['my gateway', 'personal'],
+      ['openai-official', 'openai-official'], ['grok-official', 'grok-official'], ['claude-official', 'claude-official'],
+    ] as const) {
+      const result = await runRoutedSubagent({ ...options(), provider, cli: 'cc-haha' })
+      expect(result).toContain('"routeIdentity":"' + expected + '"')
+      if (expected.endsWith('-official')) {
+        expect(result).not.toContain('parent.invalid')
+        expect(result).not.toContain('fallback.invalid')
+        const payload = JSON.parse(result.split('\n').slice(1).join('\n'))
+        expect(payload.oauth).toBe(expected.split('-')[0] === 'claude' ? 'native' : expected.split('-')[0])
+      }
+    }
+    mocks[1]!.mockResolvedValue(null)
+    expect(await runRoutedSubagent({ ...options(), provider: 'openai-official' })).toContain('openai-official:AUTH_REQUIRED')
+    config.providers.push({ ...saved, id: 'other', name: 'MY GATEWAY' })
+    await writeFile(path, JSON.stringify(config))
+    for (const provider of ['future-cloud', 'my gateway', 'custom']) {
+      await expect(runRoutedSubagent({ ...options(), provider })).rejects.toMatchObject({ code: 'AMBIGUOUS_PROVIDER' })
+    }
+    expect(await runRoutedSubagent({ ...options(), provider: 'personal' })).toContain('"routeIdentity":"personal"')
+  } finally {
+    for (const mock of mocks) mock.mockRestore()
+    await writeFile(path, before)
+  }
+})
+
+test('same-model failover skips logged-out and mismatched accounts and prefers the active alternative', async () => {
+  const path = join(directory, 'cc-haha/providers.json')
+  const before = await readFile(path, 'utf8')
+  const config = JSON.parse(before)
+  const first = config.providers[0]
+  const calls = async () => (await readFile(join(directory, 'calls'), 'utf8')).trim().split('\n').map(line => JSON.parse(line).base)
+  config.activeId = 'active'
+  config.providers = [
+    { ...first, id: 'offline', baseUrl: 'http://broken.invalid' },
+    { ...first, id: 'logout', apiKey: '', baseUrl: 'http://logout.invalid' },
+    { ...first, id: 'other', modelCatalog: [{ id: 'different', capabilities: [] }], baseUrl: 'http://other.invalid' },
+    { ...first, id: 'expired', baseUrl: 'http://expired.invalid' },
+    { ...first, id: 'missing', baseUrl: 'http://missing.invalid' },
+    first,
+    { ...first, id: 'active', baseUrl: 'http://active.invalid' },
+  ]
+  try {
+    await writeFile(path, JSON.stringify(config))
+    for (const provider of ['logout', 'other', 'expired', 'offline', 'missing', 'tokenhub']) {
+      const start = (await calls()).length
+      const result = await runRoutedSubagent({ ...options(), provider })
+      expect(result).toContain('"provider":"active"')
+      expect(result).toContain('"model":"target"')
+      const tried = (await calls()).slice(start)
+      expect(tried).toEqual(['logout', 'other', 'tokenhub'].includes(provider) ? ['http://active.invalid'] :
+        [provider === 'offline' ? 'http://broken.invalid' : 'http://' + provider + '.invalid', 'http://active.invalid'])
+    }
+    process.env.FAKE_ACTIVITY = '1'
+    await expect(runRoutedSubagent({ ...options(), provider: 'expired' })).rejects.toThrow('未自动重跑')
+    delete process.env.FAKE_ACTIVITY
+    process.env.CC_HAHA_SUBAGENT_PROVIDER_ID = 'logout'
+    try {
+      const start = (await calls()).length
+      expect(await runRoutedSubagent(options())).toContain('"provider":"active"')
+      expect((await calls()).slice(start)).toEqual(['http://active.invalid'])
+    } finally { delete process.env.CC_HAHA_SUBAGENT_PROVIDER_ID }
+    config.activeId = 'offline'
+    await writeFile(path, JSON.stringify(config))
+    const start = (await calls()).length
+    expect(await runRoutedSubagent({ ...options(), provider: 'offline' })).toContain('"provider":"alternative"')
+    expect((await calls()).slice(start)).toEqual(['http://broken.invalid', 'http://expired.invalid', 'http://missing.invalid', 'http://fallback.invalid'])
+    expect(await readFile(path, 'utf8')).toBe(JSON.stringify(config))
+  } finally {
+    delete process.env.FAKE_ACTIVITY
+    await writeFile(path, before)
+  }
+})
+
+test('routed child keeps dontAsk and receives only its designated edit and read rules', async () => {
+  const readRules = ['Read(//c/Docs/input.md)']
+  const writeRules = ['Edit(//c/Docs/output.md)']
+  for (const [planMode, allowedTools] of [[false, ['Write', 'Read']], [true, ['Write', 'Read']], [false, ['Read']]] as const) {
+    const result = await runRoutedSubagent({ ...options(), allowedTools: [...allowedTools],
+      permissions: { planMode, deny: ['Bash'], ask: [], readRules, writeRules } })
+    const args = JSON.parse(result.split('\n').slice(1).join('\n')).args
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk')
+    const permissions = JSON.parse(args[args.indexOf('--settings') + 1]).permissions
+    expect(permissions.deny).toEqual(['Bash'])
+    expect(permissions.allow).toEqual(planMode ? undefined : allowedTools.length === 2 ? [...readRules, ...writeRules] : readRules)
+  }
+})
+
+test('streams visible text once and redacts credentials split over deltas', async () => {
+  const previews: string[] = []
+  const script = [
+    ...['draft ', 'secret-', 'test-value', ' done'].map(text => ({
+      type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+    })),
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'duplicate' }] } },
+    { type: 'result', result: 'final' },
+  ].map(event => 'console.log(' + JSON.stringify(JSON.stringify(event)) + ')').join(';')
+  const result = await executeRoutedSubagentProcess([process.execPath, '-e', script], {
+    ...options(), env: { ...process.env }, protocol: 'native', secrets: ['secret-test-value'],
+    onPreview: text => previews.push(text),
+  })
+  expect(result).toBe('final')
+  expect(previews[0]).toBe('draft ')
+  expect(previews.join('')).not.toContain('secret-')
+  expect(previews.at(-1)).toBe('draft [已打码] done')
+})
+
+test('partial event envelopes do not consume the final output budget', async () => {
+  const script = "const line=JSON.stringify({type:'stream_event',event:{type:'ping'},padding:'x'.repeat(4096)});for(let i=0;i<1100;i++)console.log(line);console.log(JSON.stringify({type:'result',result:'done'}))"
+  expect(await executeRoutedSubagentProcess([process.execPath, '-e', script], {
+    ...options(), env: { ...process.env }, protocol: 'native',
+  })).toBe('done')
+})
+
+async function historyProbe(events: unknown[], protocol: 'native' | 'cursor' = 'native') {
+  const history: import('./subagentRouting.js').RoutedHistoryEvent[] = []
+  const script = [...events, { type: 'result', result: 'done' }]
+    .map(event => 'console.log(' + JSON.stringify(JSON.stringify(event)) + ')').join(';')
+  const result = await executeRoutedSubagentProcess([process.execPath, '-e', script], {
+    ...options(), env: { ...process.env }, protocol, secrets: ['synthetic-secret'],
+    prompt: JSON.stringify({ system: ['hidden system prompt'] }),
+    onHistory: event => history.push(event),
+  })
+  expect(result).toBe('done')
+  return history
+}
+
+const tool = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'one', name: 'Read', input: { file_path: 'a.md' } }] } }
+const final = { type: 'assistant', message: { content: [{ type: 'text', text: 'done' }] } }
+
+test('native child sends only matched tools, visible text and independent compact state', async () => {
+  const history = await historyProbe([
+    { type: 'system', subtype: 'init', system: 'hidden system prompt' },
+    { type: 'user', isReplay: true, message: { content: 'hidden system prompt' } },
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'not visible' }, { type: 'text', text: 'working' }] } },
+    tool,
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: 'file content' }] } },
+    { type: 'system', subtype: 'status', status: 'compacting' },
+    { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 12000 } },
+    { type: 'user', isSynthetic: true, message: { content: 'This session is being continued from a previous conversation. Summary.' } },
+    final,
+  ])
+  expect(history.map(e => e.type)).toEqual(['assistant', 'assistant', 'result', 'status', 'boundary', 'summary', 'complete'])
+  expect(history.at(-1)).toMatchObject({ verified: true })
+  expect(history[4]).toMatchObject({ preTokens: 12000 })
+  expect(JSON.stringify(history)).not.toContain('hidden system')
+  expect(JSON.stringify(history)).not.toContain('not visible')
+  expect(JSON.stringify(history)).not.toContain('done')
+})
+
+test('incomplete or redacted streams cannot grant continuation, foreign protocols do not export history', async () => {
+  const incomplete = await historyProbe([tool, final])
+  expect(incomplete.at(-1)).toMatchObject({ verified: false })
+  const sensitive = await historyProbe([
+    tool, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: 'hidden system prompt synthetic-secret' }] } }, final,
+  ])
+  expect(sensitive.at(-1)).toMatchObject({ verified: false })
+  expect(JSON.stringify(sensitive)).not.toMatch(/hidden system|synthetic-secret/)
+  expect(await historyProbe([tool, final], 'cursor')).toEqual([])
+})
+
+test('echoed system context stays out of native final text and preview', async () => {
+  const body = 'hidden system prompt'
+  const previews: string[] = []
+  const history: import('./subagentRouting.js').RoutedHistoryEvent[] = []
+  const events = [
+    { type: 'assistant', message: { content: [{ type: 'text', text: body }] } },
+    { type: 'result', result: body },
+  ]
+  const script = events.map(e => 'console.log(' + JSON.stringify(JSON.stringify(e)) + ')').join(';')
+  const result = await executeRoutedSubagentProcess([process.execPath, '-e', script], {
+    ...options(), env: { ...process.env }, protocol: 'native',
+    prompt: JSON.stringify({ system: [body] }),
+    onPreview: text => previews.push(text),
+    onHistory: event => history.push(event),
+  })
+  expect(previews.length).toBeGreaterThan(0)
+  expect(JSON.stringify({ result, previews, history })).not.toContain(body)
+  expect(history.at(-1)).toMatchObject({ verified: false })
+})
+
+test('native child ignores an identical boundary replay but preserves the next boundary', async () => {
+  const boundary = (uuid: string) => ({ type: 'system', subtype: 'compact_boundary', uuid, compact_metadata: { trigger: 'auto', pre_tokens: 100 } })
+  const summary = { type: 'user', isSynthetic: true, message: { content: 'This session is being continued from a previous conversation. Summary.' } }
+  const history = await historyProbe([boundary('one'), boundary('one'), summary, boundary('two'), summary, final])
+  expect(history.filter(e => e.type === 'boundary')).toHaveLength(2)
+  expect(history.at(-1)).toMatchObject({ verified: true })
 })

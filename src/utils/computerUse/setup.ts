@@ -1,4 +1,5 @@
 import { buildUnifiedComputerUseTools } from './unifiedProtocol.js'
+import { buildFindPlansTool, buildRunPlanTool } from './planTool.js'
 import { buildComputerUseTools } from '../../vendor/computer-use-mcp/index.js'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
@@ -39,6 +40,8 @@ export function setupComputerUseMCP(): {
       const name = buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, tool.name)
       if (!allowedTools.includes(name)) allowedTools.push(name)
     }
+    allowedTools.push(buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, buildRunPlanTool().name))
+    allowedTools.push(buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, buildFindPlansTool().name))
   }
   if (isNativeDesktopSupported()) allowedTools.push(buildMcpToolName(COMPUTER_USE_MCP_SERVER_NAME, 'desktop'))
 

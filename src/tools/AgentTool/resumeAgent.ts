@@ -75,6 +75,12 @@ export async function resumeAgentBackground({
     getAgentTranscript(asAgentId(agentId)),
     readAgentMetadata(asAgentId(agentId)),
   ])
+  if (meta?.historyMode === 'output-only') {
+    throw new Error('该子代理只保存了输出，没有可继续的内部上下文。请重新派发任务。')
+  }
+  if (meta?.historyMode === 'interrupted') {
+    throw new Error('该子代理已被撤回中断，仅保留当时的历史。请重新派发任务。')
+  }
   if (!transcript) {
     throw new Error(`No transcript found for agent ID: ${agentId}`)
   }
@@ -199,7 +205,10 @@ export async function resumeAgentBackground({
     ),
     // Preserve the original Agent tool's per-invocation model precedence on
     // follow-up, matching a fresh invocation of the same agent instance.
-    model: resumedModelOverride,
+    model: meta?.historyMode === 'structured' ? meta.routedModel : resumedModelOverride,
+    ...(meta?.historyMode === 'structured' && {
+      forceIsolatedRuntime: true, provider: meta.provider, cli: 'native',
+    }),
     // Fork resume: pass parent's system prompt (cache-identical prefix).
     // Non-fork: undefined → runAgent recomputes under wrapWithCwd so
     // getCwd() sees resumedWorktreePath.

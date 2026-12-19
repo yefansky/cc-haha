@@ -73,9 +73,18 @@ import type {
   SessionFileMatch,
 } from './localIndex/sessionIndex.js'
 import type { LocalIndexStatus } from './localIndex/types.js'
+import { prepareLegacyTaskIsolation, LegacyTaskIsolationConflict, maskRewoundTasks } from '../../utils/taskRewind.js'
+import { HistoryCutPublishedError, recoverHistoryCutState } from './historyCut.js'
+import { prepareTaskLedgerRewind, recoverTaskLedgerRewind, taskLedgerPendingKind, withTaskDirectoryLock } from '../../utils/taskLedger.js'
+import { planTranscriptCut } from './transcriptCut.js'
+import { prepareSubagentRewind } from './subagentRewind.js'
+import { PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE, detachedTaskNotification, transcriptToolIds } from './transcriptTaskLinks.js'
 import { diagnosticsService } from './diagnosticsService.js'
 import { isForkInheritedUsageRecord } from '../../utils/usageAccounting.js'
 import {
+  parseJsonlStrictly,
+  readStableTranscriptFile,
+  writeSyncedTemporaryFile,
   prepareReplaceUserTurnTranscript as prepareReplaceUserTurnTranscriptMutation,
   type PrepareReplaceUserTurnTranscriptInput,
   type PreparedReplaceUserTurnTranscript,
@@ -199,6 +208,9 @@ export type SessionInspectionTranscriptSnapshot = {
 }
 
 export type TrimSessionResult = {
+  compactCount?: number
+  removedToolUseIds?: string[]
+  removedTaskIds?: string[]
   removedCount: number
   removedMessageIds: string[]
 }
@@ -232,6 +244,7 @@ export type SessionMessagesPageOptions = {
 }
 
 export type SessionMessagesWithEvidence = {
+  compactCount?: number
   messages: MessageEntry[]
   transcriptMessageCount?: number
   transcriptEvidenceComplete: boolean
@@ -324,6 +337,7 @@ export type TranscriptContextEstimate = {
 
 /** Raw entry parsed from a single JSONL line */
 type RawEntry = {
+  archivedUsage?: { model?: string; usage?: RawMessageUsage }
   type?: string
   subtype?: string
   content?: unknown
@@ -545,7 +559,6 @@ const USER_INTERRUPTION_TEXTS = new Set([
 const NO_RESPONSE_REQUESTED_TEXT = 'No response requested.'
 const TASK_NOTIFICATION_RE = /^<task-notification>\s*[\s\S]*<\/task-notification>$/i
 const TASK_NOTIFICATION_BLOCK_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/i
-const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'cc-haha-task-notification'
 const PROVIDER_MODEL_ALIAS_SEPARATORS = ['-', '_', ':', '/', '.', ' ']
 
 function normalizeProviderModelAlias(model: string): string {
@@ -2858,8 +2871,9 @@ export class SessionService {
     for (const entry of entries) {
       currentRuntimeHint = this.applyRuntimeContextMetadata(currentRuntimeHint, entry)
       if (isForkInheritedUsageRecord(entry)) continue
-      const usage = entry.message?.usage
-      const model = entry.message?.model
+      const billed = entry.type === 'cc-haha-archived-usage' ? entry.archivedUsage : entry.message
+      const usage = billed?.usage
+      const model = billed?.model
       if (!usage || typeof model !== 'string') continue
 
       const inputTokens = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0
@@ -3058,8 +3072,9 @@ export class SessionService {
 
       accumulateTranscriptContext(contextState, entry)
 
-      const usage = entry.message?.usage
-      const model = entry.message?.model
+      const billed = entry.type === 'cc-haha-archived-usage' ? entry.archivedUsage : entry.message
+      const usage = billed?.usage
+      const model = billed?.model
       if (!usage || typeof model !== 'string') return
 
       const inputTokens = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0
@@ -3730,6 +3745,7 @@ export class SessionService {
     if (!found) {
       throw ApiError.notFound(`Session not found: ${sessionId}`)
     }
+    await this.recoverTaskLedger(sessionId, found.filePath)
 
     const rootTranscript = await this.readJsonlFileWithDiagnostics(found.filePath)
     const transcriptMessageCount = this.countTranscriptMessages(rootTranscript.entries)
@@ -3756,6 +3772,8 @@ export class SessionService {
         }
     return {
       messages: paged.messages,
+      compactCount: rootTranscript.entries.filter(entry =>
+        entry.type === 'system' && entry.subtype === 'compact_boundary').length,
       transcriptMessageCount,
       transcriptEvidenceComplete: rootTranscript.exists &&
         rootTranscript.parseComplete &&
@@ -4391,16 +4409,28 @@ export class SessionService {
     })
   }
 
-  async trimSessionMessagesFrom(
+  // Validate before stopping work, and re-read after the writer drains so a
+  // late reply can never become the source of a stale replacement.
+  async prepareHistoryCut(
     sessionId: string,
     startMessageId: string,
-  ): Promise<TrimSessionResult> {
+    options: { allowTruncatedTail?: boolean } = {},
+  ) {
     const found = await this.findSessionFile(sessionId)
     if (!found) {
       throw ApiError.notFound(`Session not found: ${sessionId}`)
     }
 
-    const entries = await this.readJsonlFile(found.filePath)
+    await this.recoverTaskLedger(sessionId, found.filePath)
+
+    const source = await readStableTranscriptFile(found.filePath)
+    let lines: ReturnType<typeof parseJsonlStrictly>
+    try {
+      lines = parseJsonlStrictly(source.content, options.allowTruncatedTail ? startMessageId : undefined)
+    } catch {
+      throw ApiError.badRequest('Cannot rewind an incomplete or malformed transcript.')
+    }
+    const entries = lines.flatMap(line => line.entry ? [line.entry as RawEntry] : [])
     const activeMessages = this.entriesToMessages(entries)
     const startIndex = activeMessages.findIndex((message) => message.id === startMessageId)
 
@@ -4411,43 +4441,101 @@ export class SessionService {
     const removedMessageIds = activeMessages
       .slice(startIndex)
       .map((message) => message.id)
-    const remainingMessageIds = new Set(
-      activeMessages
-        .slice(0, startIndex)
-        .map((message) => message.id),
-    )
-
-    if (removedMessageIds.length === 0) {
-      return { removedCount: 0, removedMessageIds: [] }
+    let plan: ReturnType<typeof planTranscriptCut>
+    try {
+      plan = planTranscriptCut(lines, startMessageId)
+    } catch (error) {
+      throw ApiError.badRequest(error instanceof Error ? error.message : 'Invalid transcript.')
     }
+    return { found, source, entries, removedMessageIds, plan }
+  }
 
-    const removedIds = new Set(removedMessageIds)
-    const filteredEntries = entries.filter(
-      (entry) => {
-        if (typeof entry.uuid !== 'string') return true
-        if (removedIds.has(entry.uuid)) return false
-        if (
-          entry.message?.role &&
-          (entry.type === 'user' || entry.type === 'assistant' || entry.type === 'system')
-        ) {
-          return remainingMessageIds.has(entry.uuid)
-        }
-        return true
-      },
-    )
+  private async recoverTaskLedger(sessionId: string, transcriptPath: string): Promise<void> {
+    if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw ApiError.badRequest('Invalid session identifier')
+    const root = path.join(this.getConfigDir(), 'tasks')
+    const dir = path.join(root, sessionId)
+    try {
+      if (!(await fs.lstat(root)).isDirectory() || !(await fs.lstat(dir)).isDirectory()) throw new Error('Unsafe task-list directory')
+      await fs.lstat(path.join(dir, '.rewind-ledger'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    await withTaskDirectoryLock(dir, async () => {
+      if (await taskLedgerPendingKind(dir) !== 'rewind') return
+      const transcript = await readStableTranscriptFile(transcriptPath)
+      const result = await recoverTaskLedgerRewind(dir, createHash('sha256').update(transcript.content).digest('hex'))
+      if (result !== 'none') await recoverHistoryCutState(transcriptPath, result === 'published')
+    })
+  }
 
-    const content =
-      filteredEntries.length > 0
-        ? filteredEntries.map((entry) => JSON.stringify(entry)).join('\n') + '\n'
-        : ''
-    const transcriptStats = await fs.stat(found.filePath)
+  async trimSessionMessagesFrom(
+    sessionId: string,
+    startMessageId: string,
+    options: { allowTruncatedTail?: boolean } = {},
+  ): Promise<TrimSessionResult> {
+    const { found, source, entries, removedMessageIds, plan } =
+      await this.prepareHistoryCut(sessionId, startMessageId, options)
     const tempFilePath = `${found.filePath}.rewind-${crypto.randomUUID()}.tmp`
     try {
-      await fs.writeFile(tempFilePath, content, {
-        encoding: 'utf-8',
-        mode: transcriptStats.mode,
+      await writeSyncedTemporaryFile(tempFilePath, plan.content, source.identity.mode)
+      const children = await prepareSubagentRewind(found.filePath, startMessageId, plan.retainedEntries, entries)
+      if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw ApiError.badRequest('Invalid session identifier')
+      const taskRoot = path.join(this.getConfigDir(), 'tasks')
+      const taskDir = path.join(taskRoot, sessionId)
+      const safeDirectory = async (dir: string) => fs.lstat(dir).then(info => {
+        if (!info.isDirectory()) throw new Error('Unsafe task-list directory')
+        return true
+      }, (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false
+        throw error
       })
-      await fs.rename(tempFilePath, found.filePath)
+      const hasTaskDir = await safeDirectory(taskRoot) && await safeDirectory(taskDir)
+      let published = false
+      const applyCut = async () => {
+        let undoTasks: (() => Promise<void>) | undefined
+        let legacy: Awaited<ReturnType<typeof prepareLegacyTaskIsolation>> | undefined
+        const ledger = hasTaskDir ? await prepareTaskLedgerRewind(taskDir, new Set(plan.removedToolUseIds), new Set(plan.ambiguousToolUseIds), {
+          before: createHash('sha256').update(source.content).digest('hex'),
+          after: createHash('sha256').update(plan.content).digest('hex'),
+        }) : undefined
+        try {
+          await ledger?.apply()
+          if (hasTaskDir) legacy = await prepareLegacyTaskIsolation(this.getConfigDir(), sessionId,
+            plan.potentiallyMutatingTaskUpdates, ledger?.recordedToolIds ?? new Set(), new Set(plan.removedToolUseIds))
+          await ledger?.prepareLegacyMarkers(legacy?.markers ?? [])
+          await legacy?.apply()
+          undoTasks = await maskRewoundTasks(this.getConfigDir(), sessionId, plan.removedToolUseIds)
+          const live = await readStableTranscriptFile(found.filePath)
+          if (live.identity.ino !== source.identity.ino || live.identity.dev !== source.identity.dev ||
+              !live.content.equals(source.content)) {
+            throw ApiError.badRequest('Transcript changed while preparing rewind.')
+          }
+          await fs.rename(tempFilePath, found.filePath)
+          published = true
+        } catch (error) {
+          try { await undoTasks?.() } finally {
+            let legacyRestored = false
+            try { await legacy?.rollback(); legacyRestored = true } finally { await ledger?.rollback({ preservePending: !legacyRestored }) }
+          }
+          throw error
+        }
+        try {
+          await ledger?.commit()
+        } catch (error) {
+          throw new HistoryCutPublishedError('Conversation rewind was published, but task ledger finalization failed; recovery is required', { cause: error })
+        }
+      }
+      await children.apply()
+      try {
+        if (hasTaskDir) await withTaskDirectoryLock(taskDir, applyCut)
+        else await applyCut()
+      } catch (error) {
+        if (!published) await children.rollback()
+        if (error instanceof LegacyTaskIsolationConflict) throw ApiError.conflict(error.message)
+        throw error
+      }
+      await children.commit()
     } finally {
       await fs.rm(tempFilePath, { force: true })
     }
@@ -4456,6 +4544,9 @@ export class SessionService {
     return {
       removedCount: removedMessageIds.length,
       removedMessageIds,
+      compactCount: plan.compactCount,
+      removedToolUseIds: plan.removedToolUseIds,
+      removedTaskIds: plan.removedTaskIds,
     }
   }
 
@@ -4564,12 +4655,24 @@ export class SessionService {
       throw ApiError.notFound(`Session not found: ${sessionId}`)
     }
 
-    const entries = await this.readTargetedJsonlEntries(
+    const targeted = await this.readTargetedJsonlEntries(
       found,
       ['user', PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE],
-    ) ?? await this.readJsonlFile(found.filePath)
+    )
+    const entries = targeted ?? await this.readJsonlFile(found.filePath)
+    let toolIds: Set<string> | undefined
+    if (entries.some(entry => entry.type === PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE)) {
+      const assistants = targeted
+        ? await this.readTargetedJsonlEntries(found, ['assistant']) ?? await this.readJsonlFile(found.filePath)
+        : entries
+      // Preserve metadata-only recovery records until a transcript exists.
+      if (entries.some(entry => entry.type === 'user') || assistants.some(entry => entry.type === 'assistant')) {
+        toolIds = transcriptToolIds(assistants)
+      }
+    }
     const notifications = new Map<string, SessionTaskNotification>()
     for (const entry of entries) {
+      if (toolIds && detachedTaskNotification(entry, toolIds)) continue
       const notification = entry.type === PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE
         ? this.parsePersistedTaskNotification(entry.taskNotification, entry.timestamp)
         : entry.message?.role === 'user'

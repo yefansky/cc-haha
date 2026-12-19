@@ -43,7 +43,28 @@ export function SubagentRunPage({
     return liveTask?.taskId ?? session?.agentTaskNotifications?.[toolUseId]?.taskId
   })
   const resolvedTaskId = taskId ?? discoveredTaskId
+  const revision = useChatStore(state => state.sessions[sourceSessionId]?.rewindRevision)
+  const withdrawn = useChatStore(state => {
+    const session = state.sessions[sourceSessionId]
+    return Boolean(session?.withdrawnToolIds?.has(toolUseId) || (taskId && session?.withdrawnTaskIds?.has(taskId)))
+  })
   const liveProgress = useChatStore(state => state.sessions[sourceSessionId]?.subagentProgress?.[toolUseId])
+
+  const childCompactCount = Math.max(liveProgress?.compactCount ?? 0, data?.compactCount ?? 0)
+  const childCompacting = data?.historyMode !== 'interrupted' && liveProgress?.phase !== 'finished' &&
+    (liveProgress?.compacting ?? (data?.status === 'running' && data.compacting))
+  const savedText = useMemo(() => data ? mapHistoryMessagesToUiMessages(data.messages, { includeTeammateMessages: true })
+    .flatMap(m => m.type === 'assistant_text' ? [m.content] : []).join('') : '', [data])
+  const output = liveProgress?.output || liveProgress?.preview || ''
+  const pending = output.startsWith(savedText) ? output.slice(savedText.length) : output
+  const liveText = data?.historyMode === 'interrupted' || (data?.result && data.status !== 'running') ? '' : pending
+  const scroll = useRef<HTMLElement>(null)
+  const follow = useRef(true)
+  useEffect(() => { follow.current = true }, [sourceSessionId, toolUseId])
+  useEffect(() => {
+    const node = scroll.current
+    if (liveText && node && follow.current) node.scrollTop = node.scrollHeight
+  }, [liveText])
 
   const handleReturn = () => {
     const store = useTabStore.getState()
@@ -76,18 +97,33 @@ export function SubagentRunPage({
   }, [resolvedTaskId, sourceSessionId, toolUseId])
 
   useEffect(() => {
+    if (withdrawn) {
+      requestIdRef.current += 1
+      setData(null)
+      return
+    }
     void load({ resetData: true })
-  }, [load])
+    return () => { requestIdRef.current += 1 }
+  }, [load, revision, withdrawn])
 
   useEffect(() => {
-    if (data?.status !== 'running' || loading) return
+    if (withdrawn || data?.status !== 'running' || loading) return
 
     const timer = window.setTimeout(() => {
       void load()
     }, LIVE_RUN_REFRESH_MS)
 
     return () => window.clearTimeout(timer)
-  }, [data?.status, load, loading])
+  }, [data?.status, load, loading, withdrawn])
+
+  if (withdrawn) return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 bg-[var(--color-surface)] p-5 text-[var(--color-text-secondary)]">
+      <Button variant="ghost" size="base" data-mobile-subagent-back onClick={handleReturn} icon={<ArrowLeft size={15} aria-hidden="true" />}>
+        {t('subagentRun.backToParent')}
+      </Button>
+      <p role="status">{t('subagentRun.withdrawn')}</p>
+    </div>
+  )
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--color-surface)] text-[var(--color-text-primary)]">
@@ -116,6 +152,12 @@ export function SubagentRunPage({
             <p className="mt-1 truncate font-mono text-[11px] text-[var(--color-text-tertiary)]">
               {sourceSessionId} / {toolUseId}
             </p>
+            {(childCompacting || childCompactCount > 0) && (
+              <div role="status" className="mt-1 flex flex-wrap gap-2 text-xs text-[var(--color-text-secondary)]">
+                {childCompacting && <span>{t('chat.compactSummary.compacting')}</span>}
+                {childCompactCount > 0 && <span>{t('chat.compactSummary.title')} × {childCompactCount}</span>}
+              </div>
+            )}
             {liveProgress && <div className="mt-2"><SubagentProgressStatus progress={liveProgress} sessionId={sourceSessionId} /></div>}
           </div>
         </div>
@@ -132,7 +174,15 @@ export function SubagentRunPage({
         />
       </header>
 
-      <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4" ref={scroll}
+        onScroll={({ currentTarget: node }) => {
+          follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 48
+        }}>
+        {(data?.historyMode === 'interrupted' || data?.historyMode === 'output-only') && (
+          <p role="note" className="mx-auto mb-3 max-w-4xl text-sm text-[var(--color-text-secondary)]">
+            {t(data.historyMode === 'interrupted' ? 'chat.rewindInterrupted' : 'chat.outputOnly')}
+          </p>
+        )}
         {loading && !data ? (
           <div role="status" className="text-sm text-[var(--color-text-tertiary)]">{t('subagentRun.loading')}</div>
         ) : null}
@@ -144,6 +194,11 @@ export function SubagentRunPage({
         {data ? (
           <SubagentRunDetails data={data} />
         ) : null}
+        {liveText && (
+          <div data-testid="subagent-live-output" className="mx-auto mt-4 max-w-4xl whitespace-pre-wrap break-words text-sm" dir="auto">
+            {liveText}
+          </div>
+        )}
       </main>
     </div>
   )
@@ -362,7 +417,9 @@ function buildSubagentConversationMessages(data: SubagentRunResponse): UIMessage
   }
 
   const resultText = (data.result || data.summary)?.trim()
-  if (transcriptMessages.length === 0 && resultText) {
+  const hasResult = transcriptMessages.some(message =>
+    message.type === 'assistant_text' && message.content.trim() === resultText)
+  if (resultText && !hasResult && (data.result || transcriptMessages.length === 0)) {
     messages.push({
       id: `subagent-result-message-${data.toolUseId}`,
       type: 'assistant_text',

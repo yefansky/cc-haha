@@ -30,6 +30,8 @@ export type SessionChatStatusResponse = {
   activityState: PetSessionRuntimeStatus
 }
 type MessagesResponse = {
+  revision?: number
+  compactCount?: number
   messages: MessageEntry[]
   taskNotifications?: AgentTaskNotification[]
   /** Number of parseable root transcript entries before the UI projection filters. */
@@ -124,7 +126,14 @@ export type CreateRepositoryBranchResult = {
   baseRef: string
   context: RepositoryContextResult
 }
-export type SessionRewindResponse = {
+export type HistoryCutMetadata = {
+  revision?: number
+  compactCount?: number
+  removedToolUseIds?: string[]
+  removedTaskIds?: string[]
+}
+
+export type SessionRewindResponse = HistoryCutMetadata & {
   target: {
     targetUserMessageId: string
     userMessageIndex: number
@@ -153,7 +162,7 @@ export type SessionRewindResponse = {
 }
 
 /** Response for editing a sent prompt; it never restores or inspects files. */
-export type SessionMessageReplacementResponse = {
+export type SessionMessageReplacementResponse = HistoryCutMetadata & {
   target: {
     targetUserMessageId: string
     userMessageIndex: number
@@ -682,6 +691,8 @@ export const sessionsApi = {
   },
 
   rewind(sessionId: string, body: {
+    operationId?: string
+    expectedRevision?: number
     targetUserMessageId?: string
     userMessageIndex?: number
     expectedContent?: string
@@ -695,13 +706,16 @@ export const sessionsApi = {
   },
 
   replaceMessage(sessionId: string, body: {
+    operationId?: string
+    expectedRevision?: number
+    replacementMessageUuid?: string
     targetUserMessageId: string
     expectedContent?: string
   }) {
     return api.post<SessionMessageReplacementResponse>(
       `/api/sessions/${sessionId}/replace-message`,
       body,
-      { timeout: 2_000 },
+      { timeout: 60_000 },
     )
   },
 }

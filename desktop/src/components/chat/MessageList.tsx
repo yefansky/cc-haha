@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom'
 import { ArrowDown, BookMarked, Bot, CheckCircle2, ChevronDown, ChevronRight, CircleStop, FileStack, LoaderCircle, MessageCircle, Settings, Target, XCircle } from 'lucide-react'
 import { parseFilePathRef } from '../../lib/filePathBoundary'
 import { ApiError } from '../../api/client'
+import { createMessageUuid } from '../../lib/messageUuid'
 import { sessionsApi, type SessionRewindMode, type SessionTurnCheckpoint } from '../../api/sessions'
 import { loadSessionTurnCheckpoints } from '../../lib/sessionTurnCheckpoints'
 import {
@@ -119,7 +120,6 @@ type TurnChangeCardModel = {
   isLatest: boolean
 }
 
-const EMPTY_TURN_CHANGE_CARDS: TurnChangeCardModel[] = []
 
 type ChatMessageRole = 'user' | 'assistant'
 
@@ -2076,7 +2076,6 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
       ? s.sessions.find((session) => session.id === resolvedSessionId)?.workDir ?? null
       : null
   ))
-  const stopGeneration = useChatStore((s) => s.stopGeneration)
   const sendMessage = useChatStore((s) => s.sendMessage)
   const reloadHistory = useChatStore((s) => s.reloadHistory)
   const loadOlderHistory = useChatStore((s) => s.loadOlderHistory)
@@ -2752,7 +2751,7 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
     completedTurnTargets.length > 0
       ? completedTurnTargets[completedTurnTargets.length - 1]?.uiMessageId ?? null
       : null
-  const visibleTurnChangeCards = hasRunningBackgroundTasks ? EMPTY_TURN_CHANGE_CARDS : turnChangeCards
+  const visibleTurnChangeCards = turnChangeCards
   const turnCardsByRenderIndex = useMemo(
     () => buildTurnCardInsertionMap(renderItems, visibleTurnChangeCards),
     [renderItems, visibleTurnChangeCards],
@@ -2810,8 +2809,8 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
   const readingSessionTitle = useSessionStore((store) => store.sessions.find((session) => session.id === resolvedSessionId)?.title)
   const readingTitle = readingSessionTitle || readingTabTitle
   const canCacheReading = Boolean(readingBridge && readingTitle && resolvedSessionId === activeTabId)
-  const readingState = useRef({ messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus })
-  readingState.current = { messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus }
+  const readingState = useRef({ messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus, historyHasMoreBefore: sessionState?.historyHasMoreBefore })
+  readingState.current = { messages, streamingText, readingTitle, historyStatus: sessionState?.historyStatus, historyHasMoreBefore: sessionState?.historyHasMoreBefore }
 
   useEffect(() => {
     if (!readingBridge || !canCacheReading || !resolvedSessionId) return
@@ -2835,8 +2834,12 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
         const position = readMobilePosition(container, keys)
         const view = captureMobileReadingView(container, keys)
         if (!view) return
+        const readableRows = mobileReadingRows(state.messages, buildTurnReferencedFilesByMessageId(state.messages),
+          state.streamingText, STREAMING_ASSISTANT_NAVIGATION_KEY, keys)
+        const textSnapshot = boundReadingRows(readableRows, position, 2_000_000)
         visualBridge.postMessage(JSON.stringify({
           type: 'snapshot', sessionId: resolvedSessionId, title: state.readingTitle, position, view,
+          rows: textSnapshot.rows, clipped: textSnapshot.clipped || Boolean(state.historyHasMoreBefore),
         }))
         dirty = false
       }
@@ -3092,12 +3095,6 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
       return
     }
 
-    if (hasRunningBackgroundTasks) {
-      setTurnChangeLoadError(null)
-      setIsLoadingTurnChangeCards(false)
-      return
-    }
-
     if (chatState !== 'idle') {
       setTurnChangeLoadError(null)
       setIsLoadingTurnChangeCards(false)
@@ -3155,7 +3152,7 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
   }, [chatState, completedTurnTargets, hasRunningBackgroundTasks, historyMutationEpoch, isMemberSession, latestCompletedTurnId, resolvedSessionId, sessionWorkDir])
 
   const handleUndoCurrentTurn = useCallback(async (mode: SessionRewindMode = 'both') => {
-    if (!resolvedSessionId || !confirmTurnCard || rewindingTurnId || hasRunningBackgroundTasks) return
+    if (!resolvedSessionId || !confirmTurnCard || rewindingTurnId) return
 
     const target = confirmTurnCard.target
     setRewindingTurnId(target.uiMessageId)
@@ -3167,19 +3164,28 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
     })
 
     try {
-      if (chatState !== 'idle') {
-        stopGeneration(resolvedSessionId)
-      }
-
       const checkpointTarget = confirmTurnCard.checkpoint.target
       const result = await sessionsApi.rewind(resolvedSessionId, {
+        operationId: createMessageUuid(),
+        expectedRevision: useChatStore.getState().sessions[resolvedSessionId]?.rewindRevision ?? 0,
         targetUserMessageId: checkpointTarget.targetUserMessageId,
         userMessageIndex: checkpointTarget.userMessageIndex,
         expectedContent: target.expectedContent,
         mode,
       })
 
-      await reloadHistory(resolvedSessionId)
+      const store = useChatStore.getState()
+      if (mode !== 'files' && result.revision !== undefined) {
+        if ((store.sessions[resolvedSessionId]?.rewindRevision ?? -1) > result.revision) return
+        if (store.applyHistoryCut(resolvedSessionId, {
+          ...result, removedMessageIds: result.conversation.removedMessageIds,
+          uiMessageId: target.uiMessageId, targetUserMessageId: checkpointTarget.targetUserMessageId,
+        })) {
+          await reloadHistory(resolvedSessionId, { messages: useChatStore.getState().sessions[resolvedSessionId]?.messages ?? [] })
+        }
+      } else {
+        await reloadHistory(resolvedSessionId)
+      }
       queueComposerPrefill(resolvedSessionId, {
         text: target.content,
         attachments: target.attachments,
@@ -3216,14 +3222,11 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
     }
   }, [
     addToast,
-    chatState,
     confirmTurnCard,
-    hasRunningBackgroundTasks,
     queueComposerPrefill,
     reloadHistory,
     resolvedSessionId,
     rewindingTurnId,
-    stopGeneration,
     t,
   ])
 
@@ -3301,19 +3304,40 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
 
     setRewindingTurnId(target.uiMessageId)
     try {
-      if (editRequiresActiveTurnStop) {
-        stopGeneration(resolvedSessionId)
-      }
+      const replacementMessageUuid = createMessageUuid()
       const result = await sessionsApi.replaceMessage(resolvedSessionId, {
+        operationId: createMessageUuid(),
+        replacementMessageUuid,
+        expectedRevision: runtime?.rewindRevision ?? 0,
         targetUserMessageId: target.targetUserMessageId,
         expectedContent: target.expectedContent,
       })
-      const sent = sendMessage(resolvedSessionId, content, target.attachments, {
-        displayContent: content,
-        displayAttachments: target.attachments,
-        replaceFromMessageId: target.uiMessageId,
-      })
-      if (sent === false) return
+      const store = useChatStore.getState()
+      const superseded = result.revision !== undefined &&
+        (store.sessions[resolvedSessionId]?.rewindRevision ?? -1) > result.revision
+      if (result.revision !== undefined && !superseded) {
+        store.applyHistoryCut(resolvedSessionId, {
+          ...result, removedMessageIds: result.conversation.removedMessageIds,
+          uiMessageId: target.uiMessageId, targetUserMessageId: target.targetUserMessageId,
+        })
+      }
+      let dispatched = false
+      try {
+        dispatched = !superseded && sendMessage(resolvedSessionId, content, target.attachments, {
+          messageUuid: replacementMessageUuid,
+          displayContent: content,
+          displayAttachments: target.attachments,
+          replaceFromMessageId: target.uiMessageId,
+        }) !== false
+      } finally {
+        if (!dispatched) {
+          setEditingTurn(null)
+          queueComposerPrefill(resolvedSessionId, { text: content, attachments: target.attachments })
+          addToast({ type: 'warning', message: t('chat.editRetryDraft') })
+          if (!superseded) void reloadHistory(resolvedSessionId)
+        }
+      }
+      if (!dispatched) return
       setEditingTurn(null)
       addToast({
         type: 'success',
@@ -3327,7 +3351,7 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
     } finally {
       setRewindingTurnId(null)
     }
-  }, [addToast, editRequiresActiveTurnStop, editingTurn, isMemberSession, resolvedSessionId, rewindingTurnId, sendMessage, stopGeneration, t])
+  }, [addToast, editingTurn, isMemberSession, queueComposerPrefill, reloadHistory, resolvedSessionId, rewindingTurnId, sendMessage, t])
 
   // Pre-compute per-message branchAction + toolResult lookups so MessageBlock's
   // memo barrier is not broken by inline object literals on every render.
@@ -3827,7 +3851,9 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
         title={confirmTurnCard?.isLatest
           ? t('chat.turnChangesLatestConfirmTitle')
           : t('chat.turnChangesHistoricalConfirmTitle')}
-        body={confirmBody}
+        body={hasRunningBackgroundTasks ? (
+          <div>{confirmBody}<p className="mt-2 text-[var(--color-warning)]">{t('chat.rewindStopsTasks')}</p></div>
+        ) : confirmBody}
         actions={confirmActions}
         width={520}
         loading={Boolean(rewindingTurnId)}

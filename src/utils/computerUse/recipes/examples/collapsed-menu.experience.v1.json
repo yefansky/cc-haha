@@ -1,0 +1,16 @@
+{
+  "formatVersion": 1,
+  "kind": "experience",
+  "id": "personal.drawing.collapsed-menu",
+  "revision": 1,
+  "appliesTo": {
+    "app": "drawing-demo",
+    "treeId": "personal.drawing.open-image-settings",
+    "treeRevision": 3,
+    "nodeId": "find-export"
+  },
+  "when": { "toolbarLayout": "collapsed" },
+  "preferExistingBranch": "via-more",
+  "reason": "窄窗口里导出入口收在更多菜单中。",
+  "evidence": { "environment": "narrow-window", "result": "observed-at-source" }
+}

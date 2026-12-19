@@ -1,7 +1,10 @@
-import { mkdir, readdir, readFile, unlink, writeFile } from 'fs/promises'
+import { lstat, mkdir, readdir, readFile, unlink, writeFile } from 'fs/promises'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'path'
 import { z } from 'zod/v4'
-import { getIsNonInteractiveSession, getSessionId } from '../bootstrap/state.js'
+import { getIsNonInteractiveSession, getSessionId, isSessionPersistenceDisabled } from '../bootstrap/state.js'
+import { carryTaskOwnership, ownedTaskFile, taskVersionHidden, verifiedTaskOriginToolUseId } from './taskRewind.js'
+import { recordTaskMutation, taskLedgerPending } from './taskLedger.js'
 import { uniq } from './array.js'
 import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir, getTeamsDir, isEnvTruthy } from './envUtils.js'
@@ -114,11 +117,14 @@ function getHighWaterMarkPath(taskListId: string): string {
 async function readHighWaterMark(taskListId: string): Promise<number> {
   const path = getHighWaterMarkPath(taskListId)
   try {
+    const info = await lstat(path)
+    if (!info.isFile() || info.nlink !== 1) throw new Error('Unsafe task high water mark')
     const content = (await readFile(path, 'utf-8')).trim()
     const value = parseInt(content, 10)
     return isNaN(value) ? 0 : value
-  } catch {
-    return 0
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0
+    throw error
   }
 }
 
@@ -127,6 +133,12 @@ async function writeHighWaterMark(
   value: number,
 ): Promise<void> {
   const path = getHighWaterMarkPath(taskListId)
+  try {
+    const info = await lstat(path)
+    if (!info.isFile() || info.nlink !== 1) throw new Error('Unsafe task high water mark')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
   await writeFile(path, String(value))
 }
 
@@ -276,6 +288,11 @@ async function findHighestTaskId(taskListId: string): Promise<number> {
   return Math.max(fromFiles, fromMark)
 }
 
+function isStandaloneList(list: string): boolean {
+  return list === getSessionId() && !process.env.CLAUDE_CODE_TASK_LIST_ID &&
+    !getTeammateContext() && !getTeamName() && !leaderTeamName && !isSessionPersistenceDisabled()
+}
+
 /**
  * Creates a new task with a unique ID.
  * Uses file locking to prevent race conditions when multiple processes
@@ -284,37 +301,42 @@ async function findHighestTaskId(taskListId: string): Promise<number> {
 export async function createTask(
   taskListId: string,
   taskData: Omit<Task, 'id'>,
+  creatingToolUseId?: string,
 ): Promise<string> {
-  const lockPath = await ensureTaskListLockFile(taskListId)
-
-  let release: (() => Promise<void>) | undefined
-  try {
-    // Acquire exclusive lock on the task list
-    release = await lockfile.lock(lockPath, LOCK_OPTIONS)
-
+  const create = async () => {
     // Read highest ID from disk while holding the lock
     const highestId = await findHighestTaskId(taskListId)
     const id = String(highestId + 1)
     const task: Task = { id, ...taskData }
     const path = getTaskPath(taskListId, id)
-    await writeFile(path, jsonStringify(task, null, 2))
+    const stored = creatingToolUseId && isStandaloneList(taskListId)
+      ? ownedTaskFile(task, taskListId, creatingToolUseId)
+      : task
+    await writeFile(path, jsonStringify(stored, null, 2))
+    if (isStandaloneList(taskListId)) await writeHighWaterMark(taskListId, highestId + 1)
     notifyTasksUpdated()
     return id
-  } finally {
-    if (release) {
-      await release()
-    }
   }
+  // Shared lists keep their existing list-level lock and are never journaled.
+  if (!isStandaloneList(taskListId)) {
+    const lockPath = await ensureTaskListLockFile(taskListId)
+    const release = await lockfile.lock(lockPath, LOCK_OPTIONS)
+    try { return await create() } finally { await release() }
+  }
+  return withRecordedTaskMutation(taskListId, creatingToolUseId, create)
 }
 
-export async function getTask(
+async function getTaskUnlocked(
   taskListId: string,
   taskId: string,
+  allowPending: boolean,
 ): Promise<Task | null> {
   const path = getTaskPath(taskListId, taskId)
   try {
+    if (!allowPending && await taskLedgerPending(getTasksDir(taskListId))) return null
     const content = await readFile(path, 'utf-8')
     const data = jsonParse(content) as { status?: string }
+    if (await taskVersionHidden(getTasksDir(taskListId), taskListId, data as Task, { raw: content, sessionOwned: isStandaloneList(taskListId) })) return null
 
     // TEMPORARY: Migrate old status names for existing sessions (ant-only)
     if (process.env.USER_TYPE === 'ant') {
@@ -349,6 +371,15 @@ export async function getTask(
   }
 }
 
+export async function getTask(taskListId: string, taskId: string): Promise<Task | null> {
+  try { await lstat(getTasksDir(taskListId)) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  const nested = heldTaskListLock.getStore() === taskListId
+  return withTaskListMutation(taskListId, () => getTaskUnlocked(taskListId, taskId, nested))
+}
+
 // Internal: no lock. Callers already holding a lock on taskPath must use this
 // to avoid deadlock (claimTask, deleteTask cascade, etc.).
 async function updateTaskUnsafe(
@@ -362,12 +393,15 @@ async function updateTaskUnsafe(
   }
   const updated: Task = { ...existing, ...updates, id: taskId }
   const path = getTaskPath(taskListId, taskId)
-  await writeFile(path, jsonStringify(updated, null, 2))
+  const stored = isStandaloneList(taskListId)
+    ? carryTaskOwnership(jsonParse(await readFile(path, 'utf8')) as Task, updated, taskListId)
+    : updated
+  await writeFile(path, jsonStringify(stored, null, 2))
   notifyTasksUpdated()
   return updated
 }
 
-export async function updateTask(
+async function updateTaskLocked(
   taskListId: string,
   taskId: string,
   updates: Partial<Omit<Task, 'id'>>,
@@ -390,13 +424,23 @@ export async function updateTask(
   }
 }
 
-export async function deleteTask(
+export async function updateTask(
+  taskListId: string,
+  taskId: string,
+  updates: Partial<Omit<Task, 'id'>>,
+): Promise<Task | null> {
+  return withTaskListMutation(taskListId, () => updateTaskLocked(taskListId, taskId, updates))
+}
+
+async function deleteTaskLocked(
   taskListId: string,
   taskId: string,
 ): Promise<boolean> {
   const path = getTaskPath(taskListId, taskId)
 
   try {
+    // A masked task must not be removable by bypassing TaskUpdateTool.
+    if (!(await getTask(taskListId, taskId))) return false
     // Update high water mark before deleting to prevent ID reuse
     const numericId = parseInt(taskId, 10)
     if (!isNaN(numericId)) {
@@ -440,7 +484,11 @@ export async function deleteTask(
   }
 }
 
-export async function listTasks(taskListId: string): Promise<Task[]> {
+export async function deleteTask(taskListId: string, taskId: string): Promise<boolean> {
+  return withTaskListMutation(taskListId, () => deleteTaskLocked(taskListId, taskId))
+}
+
+async function listTasksUnlocked(taskListId: string): Promise<Task[]> {
   const dir = getTasksDir(taskListId)
   let files: string[]
   try {
@@ -455,7 +503,35 @@ export async function listTasks(taskListId: string): Promise<Task[]> {
   return results.filter((t): t is Task => t !== null)
 }
 
-export async function blockTask(
+export async function listTasks(taskListId: string): Promise<Task[]> {
+  try { await lstat(getTasksDir(taskListId)) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  const nested = heldTaskListLock.getStore() === taskListId
+  return withTaskListMutation(taskListId, async () => {
+    if (!nested && await taskLedgerPending(getTasksDir(taskListId))) return []
+    return listTasksUnlocked(taskListId)
+  })
+}
+
+/** Reminders for an independent session need an evidenced creation in this turn. */
+export async function listTasksForReminder(taskListId: string, currentToolIds: ReadonlySet<string>): Promise<Task[]> {
+  return withTaskListMutation(taskListId, async () => {
+    if (await taskLedgerPending(getTasksDir(taskListId))) return []
+    const all = (await listTasks(taskListId)).filter(task => !task.metadata?._internal && task.status !== 'completed')
+    if (!isStandaloneList(taskListId)) return all
+    const result: Task[] = []
+    for (const task of all) {
+      const raw = jsonParse(await readFile(getTaskPath(taskListId, task.id), 'utf8')) as Task
+      const origin = verifiedTaskOriginToolUseId(raw, taskListId)
+      if (origin && currentToolIds.has(origin)) result.push(task)
+    }
+    return result
+  })
+}
+
+async function blockTaskLocked(
   taskListId: string,
   fromTaskId: string,
   toTaskId: string,
@@ -483,6 +559,10 @@ export async function blockTask(
   }
 
   return true
+}
+
+export async function blockTask(taskListId: string, fromTaskId: string, toTaskId: string): Promise<boolean> {
+  return withTaskListMutation(taskListId, () => blockTaskLocked(taskListId, fromTaskId, toTaskId))
 }
 
 export type ClaimTaskResult = {
@@ -516,10 +596,36 @@ async function ensureTaskListLockFile(taskListId: string): Promise<string> {
   // and the first one to create wins silently.
   try {
     await writeFile(lockPath, '', { flag: 'wx' })
-  } catch {
-    // EEXIST or other — file already exists, which is fine.
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
   }
+  const info = await lstat(lockPath)
+  if (!info.isFile() || info.nlink !== 1) throw new Error('Unsafe task-list lock')
   return lockPath
+}
+
+const heldTaskListLock = new AsyncLocalStorage<string>()
+
+/** Serialize multi-file mutations with create/reset; nested operations share the lock. */
+export async function withTaskListMutation<T>(taskListId: string, action: () => Promise<T>): Promise<T> {
+  if (!isStandaloneList(taskListId)) return action()
+  if (heldTaskListLock.getStore() === taskListId) return action()
+  const lockPath = await ensureTaskListLockFile(taskListId)
+  const release = await lockfile.lock(lockPath, LOCK_OPTIONS)
+  try {
+    return await heldTaskListLock.run(taskListId, action)
+  } finally {
+    await release()
+  }
+}
+
+/** Record tool-scoped changes only for a session-owned list. */
+export async function withRecordedTaskMutation<T>(taskListId: string, toolUseId: string | undefined, action: () => Promise<T>): Promise<T> {
+  if (heldTaskListLock.getStore() === taskListId) return action()
+  return withTaskListMutation(taskListId, async () => {
+    if (!isStandaloneList(taskListId) || !toolUseId) return action()
+    return recordTaskMutation(getTasksDir(taskListId), toolUseId, action)
+  })
 }
 
 export type ClaimTaskOptions = {
@@ -538,7 +644,7 @@ export type ClaimTaskOptions = {
  * When checkAgentBusy is true, uses a task-list-level lock to atomically check
  * if the agent owns any other open tasks before claiming.
  */
-export async function claimTask(
+async function claimTaskLocked(
   taskListId: string,
   taskId: string,
   claimantAgentId: string,
@@ -611,6 +717,16 @@ export async function claimTask(
   }
 }
 
+export async function claimTask(
+  taskListId: string,
+  taskId: string,
+  claimantAgentId: string,
+  options: ClaimTaskOptions = {},
+): Promise<ClaimTaskResult> {
+  if (options.checkAgentBusy) return claimTaskLocked(taskListId, taskId, claimantAgentId, options)
+  return withTaskListMutation(taskListId, () => claimTaskLocked(taskListId, taskId, claimantAgentId, options))
+}
+
 /**
  * Claims a task with an atomic check for agent busy status.
  * Uses a task-list-level lock to ensure the busy check and claim are atomic.
@@ -627,6 +743,7 @@ async function claimTaskWithBusyCheck(
     // Acquire exclusive lock on the task list
     release = await lockfile.lock(lockPath, LOCK_OPTIONS)
 
+    return await heldTaskListLock.run(taskListId, async () => {
     // Read all tasks to check agent status and task state atomically
     const allTasks = await listTasks(taskListId)
 
@@ -678,6 +795,7 @@ async function claimTaskWithBusyCheck(
       owner: claimantAgentId,
     })
     return { success: true, task: updated! }
+    })
   } catch (error) {
     logForDebugging(
       `[Tasks] Failed to claim task ${taskId} with busy check: ${errorMessage(error)}`,

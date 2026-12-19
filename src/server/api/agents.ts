@@ -23,6 +23,7 @@ import {
   type AgentScope,
 } from '../services/agentService.js'
 import { taskService } from '../services/taskService.js'
+import { sessionService } from '../services/sessionService.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { resetTaskList } from '../../utils/tasks.js'
 import {
@@ -197,6 +198,13 @@ async function handleTasksApi(
   if (sub === 'lists') {
     const taskListId = segments[3]
     const taskId = segments[4]
+    const sessionId = new URL(req.url).searchParams.get('sessionId') ?? undefined
+    if (sessionId && (sessionId !== taskListId || !/^[a-zA-Z0-9_-]+$/.test(sessionId))) {
+      throw ApiError.badRequest('会话任务视图的会话编号与任务清单不匹配。')
+    }
+    if (sessionId && !(await sessionService.findSessionFile(sessionId))) {
+      throw ApiError.notFound('会话不存在。')
+    }
 
     if (req.method === 'POST' && taskListId && taskId === 'reset') {
       await resetTaskList(taskListId)
@@ -213,14 +221,14 @@ async function handleTasksApi(
 
     if (taskListId && taskId) {
       // GET /api/tasks/lists/:taskListId/:taskId
-      const task = await taskService.getTask(taskListId, taskId)
+      const task = await taskService.getTask(taskListId, taskId, sessionId)
       if (!task) throw ApiError.notFound(`Task not found: ${taskListId}/${taskId}`)
       return Response.json({ task })
     }
 
     if (taskListId) {
       // GET /api/tasks/lists/:taskListId
-      const tasks = await taskService.getTasksForList(taskListId)
+      const tasks = await taskService.getTasksForList(taskListId, sessionId)
       return Response.json({ tasks })
     }
 

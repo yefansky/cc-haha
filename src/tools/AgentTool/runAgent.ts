@@ -57,7 +57,7 @@ import {
 import { registerFrontmatterHooks } from '../../utils/hooks/registerFrontmatterHooks.js'
 import { clearSessionHooks } from '../../utils/hooks/sessionHooks.js'
 import { executeSubagentStartHooks } from '../../utils/hooks.js'
-import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
+import { createAssistantMessage, createUserMessage, createCompactBoundaryMessage } from '../../utils/messages.js'
 import type { EffortValue } from '../../utils/effort.js'
 import { getCwd } from '../../utils/cwd.js'
 import { getAgentModel } from '../../utils/model/agent.js'
@@ -773,25 +773,53 @@ export async function* runAgent({
     })
   }
 
-  // Record initial messages before the query loop starts, plus the agentType
-  // so resume can route correctly when subagent_type is omitted. Both writes
-  // are fire-and-forget — persistence failure shouldn't block the agent.
-  void recordSidechainTranscript(initialMessages, agentId).catch(_err =>
-    logForDebugging(`Failed to record sidechain transcript: ${_err}`),
-  )
-  void writeAgentMetadata(agentId, {
+  const routed = forceIsolatedRuntime || provider !== undefined || cli !== undefined ||
+    (model !== undefined && resolvedAgentModel !== toolUseContext.options.mainLoopModel)
+  // Treat routed transcripts as output-only until the complete structured
+  // stream and final result have been checked and recorded.
+  let historyHealthy = true
+  let structured = false
+  let actualProvider: string | undefined
+  let compacting = false
+  const compactBoundaries = new Set(initialMessages.filter(m => m.type === 'system' && m.subtype === 'compact_boundary').map(m => m.uuid))
+  let compactCount = compactBoundaries.size
+  let historyWrites = Promise.resolve()
+  const historyFailure = () => {
+    historyHealthy = false
+    logForDebugging('Subagent history incomplete, continuation disabled')
+  }
+  await recordSidechainTranscript(initialMessages, agentId).catch(historyFailure)
+  const historyMetadata = {
+    ...(routed && { historyMode: 'output-only' as const, provider, cli }),
     agentType: agentDefinition.agentType,
     ...(model && { model }),
     ...(worktreePath && { worktreePath }),
     ...(description && { description }),
     ...(spawningToolUseId && { toolUseId: spawningToolUseId }),
-  }).catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
+  }
+  await writeAgentMetadata(agentId, historyMetadata).catch(historyFailure)
 
   // Streaming messages are intentionally not yielded into the parent transcript.
   // Publish bounded activity metadata before that filter so long thinking stays visible.
+  let lastProgress: import('./agentStreamProgress.js').AgentStreamProgress | undefined
+  function sendProgress(progress: import('./agentStreamProgress.js').AgentStreamProgress) {
+    lastProgress = progress
+    const snapshot = { ...progress, compacting: progress.phase !== 'finished' && compacting, compactCount }
+    enqueueSdkEvent({ type: 'system', subtype: 'agent_stream_progress', progress: snapshot })
+  }
+  function updateCompact(active: boolean, boundary = false) {
+    if (compacting === active && !boundary) return
+    compacting = active
+    if (boundary) compactCount++
+    if (lastProgress) sendProgress({ ...lastProgress, updatedAt: Date.now(), outputPatch: undefined })
+  }
   const streamProgress = spawningToolUseId ? createAgentStreamProgress({
     toolUseId: spawningToolUseId, agentId, description: description ?? agentDefinition.agentType,
-  }, progress => enqueueSdkEvent({ type: 'system', subtype: 'agent_stream_progress', progress })) : undefined
+  }, sendProgress) : undefined
+
+  // createSubagentContext clears the parent SDK status callback. Publish
+  // local compaction exclusively on this child's progress channel.
+  if (!routed) agentToolUseContext.setSDKStatus = status => updateCompact(status === 'compacting')
 
   // Track the last recorded message UUID for parent chain continuity
   let lastRecordedUuid: UUID | null = initialMessages.at(-1)?.uuid ?? null
@@ -799,11 +827,30 @@ export async function* runAgent({
   try {
     // Provider configuration is process-scoped. Explicit routes use the existing
     // headless runtime in a child process rather than mutating the parent's env.
-    const routed = forceIsolatedRuntime || provider !== undefined || cli !== undefined ||
-      (model !== undefined && resolvedAgentModel !== toolUseContext.options.mainLoopModel)
     const messages = routed ? (async function* () {
       const { runRoutedSubagent } = await import('./subagentRouting.js')
+      const { assignmentReadRules, assignmentWriteRules } = await import('./assignmentReadRules.js')
       const content = await runRoutedSubagent({
+        onPreview: streamProgress?.routedText,
+        onHistory(event) {
+          if (event.type === 'status') return updateCompact(event.compacting)
+          if (event.type === 'complete') {
+            structured = event.verified
+            actualProvider = event.provider
+            return
+          }
+          if (event.type === 'boundary') updateCompact(false, true)
+          const entry = event.type === 'assistant'
+            ? createAssistantMessage({ content: [event.block] as Parameters<typeof createAssistantMessage>[0]['content'] })
+            : event.type === 'boundary' ? createCompactBoundaryMessage(event.trigger, event.preTokens)
+            : event.type === 'summary' ? createUserMessage({ content: event.text, isCompactSummary: true, isVisibleInTranscriptOnly: true })
+            : createUserMessage({ content: [{ type: 'tool_result', tool_use_id: event.toolId, content: event.content, is_error: event.failed }] })
+          const parent = lastRecordedUuid
+          lastRecordedUuid = entry.uuid
+          // A child tool/summary belongs only to its sidechain. Do not yield it
+          // to the parent query, which consumes the ordinary final result once.
+          historyWrites = historyWrites.then(() => recordSidechainTranscript([entry], agentId, parent)).catch(historyFailure)
+        },
         model: resolvedAgentModel,
         parentModel: toolUseContext.options.mainLoopModel,
         effort: agentGetAppState().effortValue,
@@ -824,8 +871,21 @@ export async function* runAgent({
           deny: Object.values(agentGetAppState().toolPermissionContext.alwaysDenyRules).flat(),
           ask: Object.values(agentGetAppState().toolPermissionContext.alwaysAskRules).flat(),
           planMode: agentGetAppState().toolPermissionContext.mode === 'plan',
+          writeRules: toolUseContext.agentId || process.env.CC_HAHA_SUBAGENT_PROVIDER_ID ? [] : assignmentWriteRules(
+            toolUseContext.messages,
+            promptMessages,
+            toolUseContext.getAppState().toolPermissionContext.mode,
+            forkContextMessages !== undefined && !!worktreePath,
+          ),
+          readRules: assignmentReadRules(
+            toolUseContext.readFileState,
+            promptMessages,
+            toolUseContext.getAppState().toolPermissionContext.mode,
+            forkContextMessages !== undefined && !!worktreePath,
+          ),
         },
       })
+      await historyWrites
       yield createAssistantMessage({ content })
     })() : query({
       messages: initialMessages,
@@ -851,7 +911,7 @@ export async function* runAgent({
         continue
       }
 
-      // Yield attachment messages (e.g., structured_output) without recording them
+      // Persist model-visible post-compaction file attachments, not control signals.
       if (message.type === 'attachment') {
         // Handle max turns reached signal from query.ts
         if (message.attachment.type === 'max_turns_reached') {
@@ -869,21 +929,40 @@ export async function* runAgent({
           )
           break
         }
+        if (message.attachment.type === 'file') {
+          await recordSidechainTranscript([message], agentId, lastRecordedUuid).catch(err =>
+            logForDebugging('Failed to record subagent file attachment: ' + err),
+          )
+          lastRecordedUuid = message.uuid
+        }
         yield message
         continue
       }
 
       if (isRecordableMessage(message)) {
+        if (message.type === 'system' && message.subtype === 'compact_boundary') {
+          if (compactBoundaries.has(message.uuid)) continue
+          compactBoundaries.add(message.uuid)
+          updateCompact(false, true)
+        }
         // Record only the new message with correct parent (O(1) per message)
         await recordSidechainTranscript(
           [message],
           agentId,
           lastRecordedUuid,
-        ).catch(err =>
-          logForDebugging(`Failed to record sidechain transcript: ${err}`),
-        )
+        ).catch(historyFailure)
         if (message.type !== 'progress') {
           lastRecordedUuid = message.uuid
+        }
+        if (routed || message.type === 'system') {
+          await writeAgentMetadata(agentId, {
+            ...historyMetadata, compactCount,
+            ...(routed && structured && historyHealthy && {
+              historyMode: 'structured' as const,
+              routedModel: resolvedAgentModel,
+              provider: actualProvider === 'inherited' ? undefined : actualProvider,
+            }),
+          }).catch(historyFailure)
         }
         yield message
       }
@@ -899,6 +978,7 @@ export async function* runAgent({
     }
   } finally {
     // Clean up agent-specific MCP servers (runs on normal completion, abort, or error)
+    await historyWrites
     streamProgress?.finish()
     await mcpCleanup()
     // Clean up agent's session hooks

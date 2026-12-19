@@ -451,7 +451,7 @@ describe('buildSessionActivityModel', () => {
     expect(model.badgeCount).toBe(1)
   })
 
-  it('deduplicates repeated live task rows by title for compact activity display', () => {
+  it('keeps live tasks with distinct IDs despite matching titles', () => {
     const model = buildSessionActivityModel({
       sessionId: 'session-1',
       tasks: [
@@ -468,12 +468,13 @@ describe('buildSessionActivityModel', () => {
       expect.objectContaining({
         id: 'security-1',
         label: 'Security review',
-        description: 'Longer security review details',
-        status: 'in_progress',
+        description: 'Short',
+        status: 'pending',
       }),
+      expect.objectContaining({ id: 'security-2', status: 'in_progress' }),
       expect.objectContaining({ id: 'performance-1', label: 'Performance review', status: 'completed' }),
     ])
-    expect(model.badgeCount).toBe(1)
+    expect(model.badgeCount).toBe(2)
   })
 
   it('restores task rows from TaskCreate results and TaskUpdate messages', () => {
@@ -1204,12 +1205,12 @@ describe('buildSessionActivityModel', () => {
 
     expect(model.sections.tasks.rows).toEqual([
       expect.objectContaining({ id: '3', label: '实现活动面板', status: 'pending' }),
-      expect.objectContaining({
+    ])
+    expect(model.taskHistory).toEqual(expect.objectContaining({
         label: 'Earlier tasks',
         status: 'completed',
         taskHistory: { completed: 1, total: 1, turnCount: 1 },
-      }),
-    ])
+    }))
     expect(model.badgeCount).toBe(1)
   })
 
@@ -1305,7 +1306,7 @@ describe('buildSessionActivityModel', () => {
     expect(model.badgeCount).toBe(1)
   })
 
-  it('uses message order when TodoWrite and a successful TaskUpdate share a timestamp', () => {
+  it('does not replace a TodoWrite list with an unrelated TaskUpdate', () => {
     const model = buildSessionActivityModel({
       sessionId: 'session-1',
       messages: [
@@ -1336,9 +1337,9 @@ describe('buildSessionActivityModel', () => {
     })
 
     expect(model.sections.tasks.rows).toEqual([
-      expect.objectContaining({ id: '1', label: '完成历史兼容验证', status: 'completed' }),
+      expect.objectContaining({ label: '完成历史兼容验证', status: 'in_progress' }),
     ])
-    expect(model.badgeCount).toBe(0)
+    expect(model.badgeCount).toBe(1)
   })
 
   it('prefers task summary rows over earlier TodoWrite rows', () => {
@@ -1433,13 +1434,13 @@ describe('buildSessionActivityModel', () => {
     expect(model.sections.tasks.rows).toEqual([
       expect.objectContaining({ label: '实现', description: '实现活动面板', status: 'in_progress' }),
       expect.objectContaining({ label: '截图验证', status: 'pending' }),
-      expect.objectContaining({
+    ])
+    expect(model.taskHistory).toEqual(expect.objectContaining({
         id: expect.stringContaining('task-history-'),
         label: 'Earlier tasks',
         status: 'completed',
         taskHistory: { completed: 2, total: 2, turnCount: 1 },
-      }),
-    ])
+    }))
     expect(model.badgeCount).toBe(2)
   })
 
@@ -1491,12 +1492,12 @@ describe('buildSessionActivityModel', () => {
 
     expect(model.sections.tasks.rows).toEqual([
       expect.objectContaining({ label: '新轮次任务', status: 'completed' }),
-      expect.objectContaining({
+    ])
+    expect(model.taskHistory).toEqual(expect.objectContaining({
         label: 'Earlier tasks',
         status: 'unconfirmed',
         taskHistory: { completed: 1, total: 2, turnCount: 1 },
-      }),
-    ])
+    }))
     expect(model.badgeCount).toBe(0)
   })
 
@@ -1764,4 +1765,145 @@ it('restores a notification summary when the known agent previously had only a t
     backgroundTasks:[background({taskId:'technical-id',description:undefined,toolUseId:'tool-1'})],
     agentNotifications:[notification({taskId:'technical-id',summary:'核实攻略窗口入口'})]})
   expect(model.sections.subagents.rows[0]?.label).toBe('核实攻略窗口入口')
+})
+
+describe('current activity ownership', () => {
+  const base = { sessionId: 'session-1', tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [], isForegroundTurnActive: true }
+  it('does not carry a previous checklist into a newly consumed empty turn', () => {
+    const messages: UIMessage[] = [
+      { id: 'u1', type: 'user_text', content: 'old', timestamp: 1 },
+      { id: 'todo', type: 'tool_use', toolUseId: 'todo', toolName: 'TodoWrite', input: { todos: [{ content: 'old task', status: 'in_progress' }] }, timestamp: 2 },
+      { id: 'u2', type: 'user_text', content: 'new', timestamp: 3 },
+    ]
+    expect(buildSessionActivityModel({ ...base, messages }).sections.tasks.rows).toEqual([])
+  })
+  it('preserves distinct live task instances with identical subjects', () => {
+    const model = buildSessionActivityModel({ ...base, tasks: [task({ id: '1' }), task({ id: '2' })] })
+    expect(model.sections.tasks.rows.map(row => row.id)).toEqual(['1', '2'])
+  })
+})
+
+describe('checklist updates require evidence', () => {
+  const base = { sessionId: 'session-1', tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [], isForegroundTurnActive: true }
+  const old: UIMessage[] = [
+    { id: 'u1', type: 'user_text', content: 'first', timestamp: 1 },
+    { id: 'todo1', type: 'tool_use', toolUseId: 'todo1', toolName: 'TodoWrite', input: { todos: [{ content: 'first item', status: 'pending' }] }, timestamp: 2 },
+  ]
+  it.each([false, true])('only applies empty TodoWrite after a successful result (error=%s)', (isError) => {
+    const messages: UIMessage[] = [...old,
+      { id: 'todo2', type: 'tool_use', toolUseId: 'todo2', toolName: 'TodoWrite', input: { todos: [] }, timestamp: 3 },
+      { id: 'result2', type: 'tool_result', toolUseId: 'todo2', content: isError ? 'failed' : 'ok', isError, timestamp: 4 },
+    ]
+    expect(buildSessionActivityModel({ ...base, messages }).sections.tasks.rows.map(row => row.label)).toEqual(isError ? ['first item'] : [])
+  })
+  it('lets a later successful empty checklist supersede an earlier summary', () => {
+    const messages: UIMessage[] = [
+      { id: 'u', type: 'user_text', content: 'work', timestamp: 1 },
+      { id: 's', type: 'task_summary', tasks: [{ id: '1', subject: 'old', status: 'completed' }], timestamp: 2 },
+      { id: 't', type: 'tool_use', toolUseId: 't', toolName: 'TodoWrite', input: { todos: [] }, timestamp: 3 },
+      { id: 'r', type: 'tool_result', toolUseId: 't', content: 'ok', isError: false, timestamp: 4 },
+    ]
+    expect(buildSessionActivityModel({ ...base, messages }).sections.tasks.rows).toEqual([])
+  })
+  it('does not turn an update to an older task into a new current task', () => {
+    const messages: UIMessage[] = [...old,
+      { id: 'u2', type: 'user_text', content: 'second', timestamp: 3 },
+      { id: 'update', type: 'tool_use', toolUseId: 'update', toolName: 'TaskUpdate', input: { taskId: '19', status: 'completed' }, timestamp: 4 },
+      successfulTaskUpdateResult('update', '19', 5),
+    ]
+    const model = buildSessionActivityModel({ ...base, messages })
+    expect(model.sections.tasks.rows).toEqual([])
+    expect(model.historicalTasks.map(row => row.label)).toEqual(['first item'])
+  })
+})
+
+describe('subagent turn ownership', () => {
+  it('does not merge same-ID agent calls from different turns', () => {
+    const messages: UIMessage[] = [
+      { id: 'old', type: 'user_text', content: 'old', timestamp: 1 },
+      { id: 'old-call', type: 'tool_use', toolUseId: 'same', toolName: 'Agent', input: {}, timestamp: 2 },
+      { id: 'old-result', type: 'tool_result', toolUseId: 'same', content: 'old result', isError: false, timestamp: 3 },
+      { id: 'new', type: 'user_text', content: 'new', timestamp: 4 },
+      { id: 'new-call', type: 'tool_use', toolUseId: 'same', toolName: 'Agent', input: {}, timestamp: 5 },
+    ]
+    const model = buildSessionActivityModel({ sessionId: 's', messages, tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [], isForegroundTurnActive: true })
+    expect(model.sections.subagents.rows).toEqual([expect.objectContaining({ status: 'unconfirmed', openable: false, summary: undefined })])
+    expect(model.badgeCount).toBe(0)
+  })
+  it('keeps a reused withdrawn tool ID unconfirmed and non-openable without instance evidence', () => {
+    const messages: UIMessage[] = [
+      { id: 'new-user', type: 'user_text', content: 'retry', timestamp: 1 },
+      { id: 'new-agent', type: 'tool_use', toolUseId: 'tool-1', toolName: 'Agent', input: {}, timestamp: 2 },
+    ]
+    const model = buildSessionActivityModel({ sessionId: 's', messages, tasks: [], completedAndDismissed: false, backgroundTasks: [background({ outputFile: '/old' })], agentNotifications: [], isForegroundTurnActive: true, withdrawnToolIds: new Set(['tool-1']) })
+    expect(model.sections.subagents.rows).toEqual([expect.objectContaining({ status: 'unconfirmed', openable: false })])
+    expect(model.sections.output.rows).toEqual([])
+    expect(model.badgeCount).toBe(0)
+  })
+  it('places a confirmed older running instance in the continuing group', () => {
+    const messages: UIMessage[] = [
+      { id: 'u1', type: 'user_text', content: 'old', timestamp: 1 },
+      { id: 'a', type: 'tool_use', toolUseId: 'tool-1', toolName: 'Agent', input: {}, timestamp: 2 },
+      { id: 'u2', type: 'user_text', content: 'new', timestamp: 3 },
+    ]
+    const model = buildSessionActivityModel({ sessionId: 's', messages, tasks: [], completedAndDismissed: false, backgroundTasks: [background({})], agentNotifications: [], isForegroundTurnActive: true })
+    expect(model.sections.subagents.rows).toEqual([])
+    expect(model.continuingSubagents).toEqual([expect.objectContaining({ toolUseId: 'tool-1', status: 'running' })])
+    expect(model.historicalSubagents).toEqual([])
+    expect(model.badgeCount).toBe(1)
+    expect(model.shouldAutoOpen).toBe(false)
+  })
+  it('keeps older completed runs in history and counts only the new run', () => {
+    const messages: UIMessage[] = [{ id: 'u1', type: 'user_text', content: 'old', timestamp: 1 }]
+    for (let i = 0; i < 21; i++) {
+      messages.push({ id: `a${i}`, type: 'tool_use', toolUseId: `a${i}`, toolName: 'Agent', input: { description: `old ${i}` }, timestamp: 2 })
+      messages.push({ id: `r${i}`, type: 'tool_result', toolUseId: `a${i}`, content: 'done', isError: false, timestamp: 3 })
+    }
+    messages.push({ id: 'u2', type: 'user_text', content: 'new', timestamp: 4 })
+    messages.push({ id: 'a-new', type: 'tool_use', toolUseId: 'a-new', toolName: 'Agent', input: { description: 'new' }, timestamp: 5 })
+    const model = buildSessionActivityModel({ sessionId: 's', messages, tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [], isForegroundTurnActive: true })
+    expect(model.sections.subagents.rows.map(row => row.id)).toEqual(['a-new'])
+    expect(model.historicalSubagents).toHaveLength(21)
+    expect(model.historicalSubagents.every(row => row.status === 'completed')).toBe(true)
+    expect(model.badgeCount).toBe(1)
+  })
+  it('does not treat an asynchronous launch receipt as completion or running evidence', () => {
+    const messages: UIMessage[] = [
+      { id: 'u', type: 'user_text', content: 'new', timestamp: 1 },
+      { id: 'a', type: 'tool_use', toolUseId: 'a', toolName: 'Agent', input: {}, timestamp: 2 },
+      { id: 'r', type: 'tool_result', toolUseId: 'a', content: 'Async agent launched successfully.\nThe agent is working in the background.', isError: false, timestamp: 3 },
+    ]
+    const model = buildSessionActivityModel({ sessionId: 's', messages, tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [], isForegroundTurnActive: true })
+    expect(model.sections.subagents.rows[0]?.status).toBe('unconfirmed')
+    expect(model.badgeCount).toBe(0)
+  })
+})
+
+it('replays an older task update across later turns without claiming it for the current turn', () => {
+  const messages: UIMessage[] = [
+    { id: 'u1', type: 'user_text', content: 'first', timestamp: 1 },
+    { id: 'c', type: 'tool_use', toolUseId: 'c', toolName: 'TaskCreate', input: { subject: 'original' }, timestamp: 2 },
+    { id: 'cr', type: 'tool_result', toolUseId: 'c', content: 'Task #19 created successfully: original', isError: false, timestamp: 3 },
+    { id: 'u2', type: 'user_text', content: 'second', timestamp: 4 },
+    { id: 'up', type: 'tool_use', toolUseId: 'up', toolName: 'TaskUpdate', input: { taskId: '19', status: 'completed' }, timestamp: 5 },
+    successfulTaskUpdateResult('up', '19', 6),
+    { id: 'u3', type: 'user_text', content: 'third', timestamp: 7 },
+  ]
+  const model = buildSessionActivityModel({ sessionId: 's', messages, tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [] })
+  expect(model.sections.tasks.rows).toEqual([])
+  expect(model.historicalTasks).toEqual([expect.objectContaining({ taskId: '19', status: 'completed' })])
+  expect(model.taskHistory?.taskHistory?.completed).toBe(1)
+})
+
+it('claims a uniquely created earlier task only after a successful in-progress update', () => {
+  const messages: UIMessage[] = [
+    { id: 'u1', type: 'user_text', content: 'first', timestamp: 1 },
+    { id: 'c', type: 'tool_use', toolUseId: 'c', toolName: 'TaskCreate', input: { subject: 'original' }, timestamp: 2 },
+    { id: 'cr', type: 'tool_result', toolUseId: 'c', content: 'Task #19 created successfully: original', isError: false, timestamp: 3 },
+    { id: 'u2', type: 'user_text', content: 'continue', timestamp: 4 },
+    { id: 'up', type: 'tool_use', toolUseId: 'up', toolName: 'TaskUpdate', input: { taskId: '19', status: 'in_progress' }, timestamp: 5 },
+    successfulTaskUpdateResult('up', '19', 6),
+  ]
+  const model = buildSessionActivityModel({ sessionId: 's', messages, tasks: [], completedAndDismissed: false, backgroundTasks: [], agentNotifications: [], isForegroundTurnActive: true })
+  expect(model.sections.tasks.rows).toEqual([expect.objectContaining({ taskId: '19', label: 'original', status: 'in_progress' })])
 })

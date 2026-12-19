@@ -129,7 +129,9 @@ export type SessionRewindPreview = {
   unverifiedChangeSources: string[]
 }
 
-export type SessionRewindExecuteResult = SessionRewindPreview & {
+export type HistoryStop = (sessionId: string, timeoutMs?: number) => Promise<void>
+type HistoryCutFields = import('./historyCut.js').HistoryCutFields
+export type SessionRewindExecuteResult = SessionRewindPreview & HistoryCutFields & {
   conversation: SessionRewindPreview['conversation'] & {
     removedMessageIds: string[]
   }
@@ -144,7 +146,7 @@ export type SessionRewindExecuteResult = SessionRewindPreview & {
  * restoring workspace state would only make that interaction wait behind
  * unrelated filesystem work.
  */
-export type SessionMessageReplacementResult = {
+export type SessionMessageReplacementResult = HistoryCutFields & {
   target: {
     targetUserMessageId: string
     userMessageIndex: number
@@ -262,7 +264,7 @@ async function resolveRewindTarget(
     }
   }
 
-  if (!targetUserMessage && Number.isInteger(selector.userMessageIndex)) {
+  if (!selector.targetUserMessageId && Number.isInteger(selector.userMessageIndex)) {
     userMessageIndex = selector.userMessageIndex!
     if (userMessageIndex >= 0 && userMessageIndex < userMessages.length) {
       targetUserMessage = userMessages[userMessageIndex]!
@@ -309,6 +311,7 @@ async function resolveRewindTarget(
 export async function replaceSessionMessage(
   sessionId: string,
   selector: SessionMessageReplacementSelector,
+  stop: HistoryStop = (id, timeout) => conversationService.stopSessionAndWait(id, timeout),
 ): Promise<SessionMessageReplacementResult> {
   if (!selector.targetUserMessageId.trim()) {
     throw ApiError.badRequest('targetUserMessageId must be a non-empty string')
@@ -319,7 +322,8 @@ export async function replaceSessionMessage(
     expectedContent: selector.expectedContent,
   })
 
-  await conversationService.stopSessionAndWait(
+  await sessionService.prepareHistoryCut(sessionId, selectedTarget.targetUserMessageId)
+  await stop(
     sessionId,
     MESSAGE_REPLACEMENT_STOP_TIMEOUT_MS,
   )
@@ -328,6 +332,9 @@ export async function replaceSessionMessage(
     targetUserMessageId: selectedTarget.targetUserMessageId,
     expectedContent: selector.expectedContent,
   })
+  if (target.userMessageCount !== selectedTarget.userMessageCount) {
+    throw ApiError.conflict('A new prompt arrived during the edit. Refresh and retry.')
+  }
   const trimResult = await sessionService.trimSessionMessagesFrom(
     sessionId,
     target.targetUserMessageId,
@@ -343,6 +350,9 @@ export async function replaceSessionMessage(
       messagesRemoved: trimResult.removedCount,
       removedMessageIds: trimResult.removedMessageIds,
     },
+    compactCount: trimResult.compactCount,
+    removedToolUseIds: trimResult.removedToolUseIds,
+    removedTaskIds: trimResult.removedTaskIds,
     mode: 'edit',
   }
 }
@@ -2006,19 +2016,28 @@ export async function executeSessionRewind(
   selector: RewindTargetSelector,
   mode: SessionRewindMode = 'both',
   requestedPaths?: string[],
+  stop: HistoryStop = id => conversationService.stopSessionAndWait(id),
 ): Promise<SessionRewindExecuteResult> {
   const restoreFiles = mode !== 'conversation'
   const trimConversation = mode !== 'files'
   const selectedTarget = await resolveRewindTarget(sessionId, selector)
 
+  if (trimConversation) {
+    await sessionService.prepareHistoryCut(sessionId, selectedTarget.targetUserMessageId, {
+      allowTruncatedTail: mode === 'conversation',
+    })
+  }
   // Stop and drain the runtime before the final completeness check. Otherwise
   // a late tool result or snapshot can land between validation and restore.
-  await conversationService.stopSessionAndWait(sessionId)
+  await stop(sessionId)
 
   const target = await resolveRewindTarget(sessionId, {
     targetUserMessageId: selectedTarget.targetUserMessageId,
     expectedContent: selector.expectedContent,
   })
+  if (target.userMessageCount !== selectedTarget.userMessageCount) {
+    throw ApiError.conflict('A new prompt arrived during rewind. Refresh and retry.')
+  }
   const {
     messages: activeMessages,
     transcriptEvidenceComplete,
@@ -2109,6 +2128,7 @@ export async function executeSessionRewind(
       trimResult = await sessionService.trimSessionMessagesFrom(
         sessionId,
         target.targetUserMessageId,
+        { allowTruncatedTail: mode === 'conversation' },
       )
     } catch (error) {
       const rollbackErrors = await rollbackRestorePlan(
@@ -2144,6 +2164,9 @@ export async function executeSessionRewind(
       messagesRemoved: trimResult.removedCount,
       removedMessageIds: trimResult.removedMessageIds,
     },
+    compactCount: trimResult.compactCount,
+    removedToolUseIds: trimResult.removedToolUseIds,
+    removedTaskIds: trimResult.removedTaskIds,
     code: executedPreview,
     // For `both` and `files` this is necessarily true — we threw above
     // otherwise. For `conversation` it reports whether the files *could* have

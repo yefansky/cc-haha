@@ -1,0 +1,287 @@
+{
+  "formatVersion": 1,
+  "id": "demo.external.branch",
+  "revision": 1,
+  "title": "外部条件控制跳步",
+  "appliesTo": {
+    "app": "自有示例",
+    "page": "步骤"
+  },
+  "requires": [
+    "controls.observe",
+    "controls.click",
+    "controls.read"
+  ],
+  "limits": {
+    "maxExpandedNodes": 30,
+    "maxActions": 10,
+    "totalMs": 30000
+  },
+  "subplans": {},
+  "root": {
+    "inputs": {},
+    "outputs": {
+      "result": "string"
+    },
+    "targets": {
+      "initial": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "textfield",
+        "name": "初始状态"
+      },
+      "result": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "textfield",
+        "name": "结果"
+      },
+      "step0": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 1"
+      },
+      "step1": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 2"
+      },
+      "step2": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 3"
+      },
+      "step3": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 4"
+      },
+      "step4": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 5"
+      },
+      "step5": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 6"
+      },
+      "step6": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 7"
+      },
+      "step7": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 8"
+      },
+      "step8": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 9"
+      },
+      "step9": {
+        "within": {
+          "role": "group",
+          "name": "步骤"
+        },
+        "role": "button",
+        "name": "步骤 10"
+      }
+    },
+    "entry": "start",
+    "nodes": {
+      "n0": {
+        "kind": "click",
+        "target": "step0",
+        "effect": {
+          "target": "step0",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n1"
+      },
+      "n1": {
+        "kind": "click",
+        "target": "step1",
+        "effect": {
+          "target": "step1",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n2"
+      },
+      "n2": {
+        "kind": "click",
+        "target": "step2",
+        "effect": {
+          "target": "step2",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n3"
+      },
+      "n3": {
+        "kind": "click",
+        "target": "step3",
+        "effect": {
+          "target": "step3",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n4"
+      },
+      "n4": {
+        "kind": "click",
+        "target": "step4",
+        "effect": {
+          "target": "step4",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n5"
+      },
+      "n5": {
+        "kind": "click",
+        "target": "step5",
+        "effect": {
+          "target": "step5",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n6"
+      },
+      "n6": {
+        "kind": "click",
+        "target": "step6",
+        "effect": {
+          "target": "step6",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n7"
+      },
+      "n7": {
+        "kind": "click",
+        "target": "step7",
+        "effect": {
+          "target": "step7",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n8"
+      },
+      "n8": {
+        "kind": "click",
+        "target": "step8",
+        "effect": {
+          "target": "step8",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "n9"
+      },
+      "n9": {
+        "kind": "click",
+        "target": "step9",
+        "effect": {
+          "target": "step9",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "read"
+      },
+      "start": {
+        "kind": "branch",
+        "condition": {
+          "target": "initial",
+          "field": "value",
+          "equals": {
+            "literal": "not-ready"
+          }
+        },
+        "whenTrue": "n3",
+        "whenFalse": "n0",
+        "whenUnknown": "pause"
+      },
+      "read": {
+        "kind": "read",
+        "target": "result",
+        "field": "value",
+        "output": "result",
+        "next": "finish"
+      },
+      "finish": {
+        "kind": "finish",
+        "outcome": "success",
+        "verify": [
+          {
+            "target": "result",
+            "field": "value",
+            "equals": {
+              "literal": "已完成"
+            }
+          }
+        ]
+      },
+      "pause": {
+        "kind": "finish",
+        "outcome": "pause",
+        "verify": [],
+        "reason": "初始状态未知"
+      }
+    }
+  }
+}

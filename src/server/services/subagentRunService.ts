@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { activeAgentTasks, activeSynchronousAgentCalls } from '../ws/agentTaskState.js'
 import {
   sessionService,
   type MessageEntry,
@@ -20,6 +23,8 @@ export type SubagentRunResponse = {
   agentId: string | null
   taskId?: string
   status: SubagentRunStatus
+  historyMode?: 'output-only' | 'interrupted' | 'structured'
+  compactCount?: number
   description?: string
   prompt?: string
   summary?: string
@@ -241,6 +246,7 @@ export function resolveSubagentRunFromMessages(
         (block.name === 'Agent' || block.name === 'Task') &&
         block.id === toolUseId
       ) {
+        if (foundAgentToolUse) return null
         foundAgentToolUse = true
         updatedAt = latestTimestamp(updatedAt, entry.timestamp)
         const input = isRecord(block.input) ? block.input : {}
@@ -281,33 +287,52 @@ export function truncateSubagentMessages(messages: MessageEntry[]): TruncateResu
     return { messages, truncated: false }
   }
 
-  return {
-    messages: [...messages.slice(0, 50), ...messages.slice(-950)],
-    truncated: true,
-  }
+  // Keep every visible assistant response even when eliding old tool traffic.
+  const retained = messages.filter((entry, i) => i < 50 || i >= messages.length - 950 ||
+    (entry.type === 'assistant' && !!textFromContent(entry.content)))
+  return { messages: retained, truncated: retained.length < messages.length }
 }
 
 function statusFromResolution(
   resolution: SubagentRunResolution,
   notification: SessionTaskNotification | undefined,
+  running: boolean,
 ): SubagentRunStatus {
   if (resolution.isError) return 'failed'
   if (notification?.status) return notification.status
   if (resolution.hasResult && !resolution.isAsyncLaunch) return 'completed'
-  return 'running'
+  return running ? 'running' : 'unknown'
 }
 
 async function resolveTranscript(
   sessionId: string,
+  toolUseId: string,
   candidates: Array<string | null | undefined>,
-): Promise<{ agentId: string | null; messages: MessageEntry[] }> {
+): Promise<{ agentId: string | null; messages: MessageEntry[]; historyMode?: SubagentRunResponse['historyMode']; compactCount?: number }> {
+  const found = await sessionService.findSessionFile(sessionId)
   const seen = new Set<string>()
   for (const candidate of candidates) {
     const agentId = normalizeAgentIdHint(candidate ?? undefined)
     if (!agentId || seen.has(agentId)) continue
     seen.add(agentId)
+    if (!found) continue
+    const filename = agentId.startsWith('agent-') ? agentId : 'agent-' + agentId
+    let historyMode: SubagentRunResponse['historyMode']
+    let compactCount: number | undefined
+    try {
+      const metadata = JSON.parse(await readFile(
+        join(dirname(found.filePath), sessionId, 'subagents', filename + '.meta.json'), 'utf8',
+      ))
+      if (metadata.toolUseId && metadata.toolUseId !== toolUseId) continue
+      if (Number.isSafeInteger(metadata.compactCount) && metadata.compactCount > 0) compactCount = metadata.compactCount
+      if (metadata.historyMode === 'structured' || metadata.historyMode === 'interrupted' || metadata.historyMode === 'output-only') {
+        historyMode = metadata.historyMode
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue
+    }
     const messages = await sessionService.getSubagentTranscriptMessages(sessionId, agentId)
-    if (messages.length > 0) return { agentId, messages }
+    if (messages.length > 0 || historyMode) return { agentId, messages, historyMode, compactCount }
   }
   return { agentId: null, messages: [] }
 }
@@ -322,14 +347,20 @@ export async function getSubagentRunByTool(
     sessionService.getSessionTaskNotifications(sessionId),
   ])
   const resolution = resolveSubagentRunFromMessages(parentMessages, toolUseId)
-  if (!resolution) return null
+  if (!resolution) {
+    const occurrences = parentMessages.flatMap(entry => contentBlocks(contentFromMessage(entry)))
+      .filter(block => block.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task') && block.id === toolUseId).length
+    if (occurrences > 1) return null
+    if (!activeSynchronousAgentCalls.get(sessionId)?.has(toolUseId)) return null
+    return { sessionId, toolUseId, agentId: null, status: 'running', messages: [], truncated: false, source: 'live-task' }
+  }
 
   const notification = taskNotifications.find((candidate) => candidate.toolUseId === toolUseId)
+  const running = Boolean(activeSynchronousAgentCalls.get(sessionId)?.has(toolUseId)) ||
+    Array.from(activeAgentTasks.get(sessionId)?.values() ?? []).some((task) => task.toolUseId === toolUseId)
   const safeLiveTaskId = normalizeAgentIdHint(liveTaskId)
-  const transcript = await resolveTranscript(sessionId, [
-    resolution.agentId,
-    safeLiveTaskId,
-    notification?.taskId,
+  const transcript = await resolveTranscript(sessionId, toolUseId, [
+    resolution.agentId ?? notification?.taskId ?? safeLiveTaskId,
   ])
   const transcriptMessages = transcript.messages
   const truncated = truncateSubagentMessages(transcriptMessages)
@@ -350,7 +381,9 @@ export async function getSubagentRunByTool(
     ...(notification?.taskId || safeLiveTaskId
       ? { taskId: notification?.taskId || safeLiveTaskId }
       : {}),
-    status: statusFromResolution(resolution, notification),
+    status: transcript.historyMode === 'interrupted' ? 'stopped' : statusFromResolution(resolution, notification, running),
+    ...(transcript.compactCount ? { compactCount: transcript.compactCount } : {}),
+    ...(transcript.historyMode ? { historyMode: transcript.historyMode } : {}),
     ...(resolution.description ? { description: resolution.description } : {}),
     ...(resolution.prompt ? { prompt: resolution.prompt } : {}),
     ...(notification?.summary ? { summary: notification.summary } : {}),

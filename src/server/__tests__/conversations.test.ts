@@ -5731,7 +5731,7 @@ describe('WebSocket Chat Integration', () => {
         options: {
           providerId: 'openai-official',
           model: 'gpt-5.6-sol',
-          effort: 'low',
+          effort: 'medium',
         },
       })
       expect(startCalls[0]?.options?.thinking).toBeUndefined()

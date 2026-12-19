@@ -169,6 +169,15 @@ class WebSocketManager {
     }
   }
 
+  discardTurnOutbox(sessionId: string) {
+    const conn = this.connections.get(sessionId)
+    if (!conn) return
+    // Keep session preferences, discard unacknowledged work from the old turn.
+    conn.pendingMessages = conn.pendingMessages.filter(({ type }) =>
+      type === 'set_permission_mode' || type === 'set_runtime_config' ||
+      type === 'prewarm_session' || type === 'sync_state')
+  }
+
   send(sessionId: string, message: ClientMessage) {
     let conn = this.connections.get(sessionId)
     if (!conn) {

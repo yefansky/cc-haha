@@ -20,6 +20,18 @@ describe('mobile reading cache', () => {
       ])
   })
 
+  it('preserves expandable thinking and tool output without tool inputs', () => {
+    const messages: UIMessage[] = [
+      { id: 'thought', type: 'thinking', content: 'Reasoning', timestamp: 1 },
+      { id: 'call', type: 'tool_use', toolName: 'Read', toolUseId: 't', input: { secret: 'not stored' }, timestamp: 2 },
+      { id: 'result', type: 'tool_result', toolUseId: 't', content: 'File content', isError: false, timestamp: 3 },
+    ]
+    const rows = mobileReadingRows(messages, new Map(), '', 'stream')
+    expect(rows.map(row => row.disclosure)).toEqual(['思考过程', 'Read · 输出'])
+    expect(rows.map(row => row.text)).toEqual(['Reasoning', 'File content'])
+    expect(JSON.stringify(rows)).not.toContain('not stored')
+  })
+
   it('retains a contiguous window around the reading position in very large conversations', () => {
     const rows = Array.from({ length: 20 }, (_, index) => ({
       key: String(index), role: 'assistant' as const, text: 'a'.repeat(300), files: [],

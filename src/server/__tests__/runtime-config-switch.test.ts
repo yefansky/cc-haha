@@ -108,25 +108,27 @@ it('acknowledges the actual startup model during an active turn without waiting 
   expect(starts).toHaveLength(2)
   expect(starts[1]).toMatchObject({ providerId: 'b', model: 'shared' })
 })
-
-it('applies the saved default effort to TokenHub catalog models whose capabilities are empty', async () => {
+it('applies the saved default effort to TokenHub catalog models whose capabilities are empty', async () => {
   const hub = {
     id: 'hub',
     name: 'hub',
     presetId: 'seasun',
     apiKey: 'fake-hub',
     baseUrl: 'https://aihub.seasungame.com/aidirect',
-    apiFormat: 'anthropic',
-    models: { main: 'hub-main', haiku: 'hub-main', sonnet: 'hub-main', opus: 'hub-main' },
-    modelCatalog: [{ id: 'hub-main', capabilities: [] }],
+    apiFormat: 'openai_responses',
+    models: { main: 'deepseek-v4.1-flash-1017', haiku: 'deepseek-v4.1-flash-1017', sonnet: 'deepseek-v4.1-flash-1017', opus: 'deepseek-v4.1-flash-1017' },
+    modelCatalog: [
+      { id: 'deepseek-v4.1-flash-1017', capabilities: [], transport: { apiFormat: 'anthropic', endpoint: 'https://aihub.seasungame.com/aidirect/v1/messages' } },
+      { id: 'gpt-5.6-sol', capabilities: [], transport: { apiFormat: 'openai_responses', endpoint: 'https://aihub.seasungame.com/aidirect/responses' } },
+    ],
   }
   providers.push(hub as any)
   try {
-    select('hub', 'hub-main', 'hub-default')
+    select('hub', 'deepseek-v4.1-flash-1017', 'hub-default')
     await settle(() => applied('hub-default'))
     expect(socket.sent.find((m: any) => m.type === 'runtime_config_applied' && m.requestId === 'hub-default')).toMatchObject({
       providerId: 'hub',
-      modelId: 'hub-main',
+      modelId: 'deepseek-v4.1-flash-1017',
       effortLevel: 'medium',
     })
 
@@ -134,21 +136,34 @@ it('applies the saved default effort to TokenHub catalog models whose capabiliti
     handleWebSocket.message(socket, JSON.stringify({
       type: 'set_runtime_config',
       providerId: 'hub',
-      modelId: 'hub-main',
+      modelId: 'gpt-5.6-sol',
+      effortLevel: 'medium',
+      requestId: 'hub-gpt',
+    }))
+    await settle(() => applied('hub-gpt'))
+    expect(starts.at(-1)).toMatchObject({
+      providerId: 'hub',
+      model: 'gpt-5.6-sol',
+      effort: 'medium',
+    })
+
+    handleWebSocket.message(socket, JSON.stringify({
+      type: 'set_runtime_config',
+      providerId: 'hub',
+      modelId: 'gpt-5.6-sol',
       effortLevel: 'xhigh',
       requestId: 'hub-xhigh',
     }))
     await settle(() => applied('hub-xhigh'))
     expect(starts.at(-1)).toMatchObject({
       providerId: 'hub',
-      model: 'hub-main',
+      model: 'gpt-5.6-sol',
       effort: 'xhigh',
     })
   } finally {
     providers.splice(providers.indexOf(hub as any), 1)
   }
 })
-
 it('switches same-name models as explicit pairs and acknowledges repeated selections and legacy clients', async () => {
   select('a', 'shared', 'a1'); await settle(() => applied('a1'))
   running = true

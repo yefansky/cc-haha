@@ -8521,6 +8521,27 @@ describe('chatStore history mapping', () => {
     expect(updateTabStatusMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, 'running')
   })
 
+  it.each(['complete', 'cancel'])('keeps one divider across a user interruption and %s', outcome => {
+    const send = useChatStore.getState().handleServerMessage
+    const session = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: { ...session(), messages: [], chatState: 'thinking' } } })
+    send(TEST_SESSION_ID, { type: 'status', state: 'compacting' })
+    const first = session().messages[0]!
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: { ...session(), messages: [first,
+      { id: 'during', type: 'user_text', content: 'one more thing', timestamp: 2 }] } } })
+    send(TEST_SESSION_ID, { type: 'status', state: 'compacting' })
+    expect(session().messages).toHaveLength(2)
+    if (outcome === 'complete') {
+      send(TEST_SESSION_ID, { type: 'system_notification', subtype: 'compact_boundary' })
+      send(TEST_SESSION_ID, { type: 'system_notification', subtype: 'compact_summary', message: 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSaved summary' })
+      expect(session().messages[0]).toMatchObject({ summary: 'Saved summary' })
+    }
+    send(TEST_SESSION_ID, { type: 'status', state: 'thinking' })
+    expect(session().messages.at(-1)?.id).toBe('during')
+    expect(session().messages.filter(m => m.type === 'compact_summary').map(m => m.phase))
+      .toEqual(outcome === 'complete' ? ['complete'] : [])
+  })
+
   it('removes the transient compacting card when compaction is canceled', () => {
     useChatStore.setState({
       sessions: {
@@ -10530,7 +10551,7 @@ describe('chatStore history mapping', () => {
     expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.streamingText).toBe('')
   })
 
-  it('resets completed CLI tasks before continuing the next user turn', () => {
+  it('summarizes completed tasks without deleting or repeatedly summarizing them', () => {
     cliTaskStoreSnapshot.sessionId = TEST_SESSION_ID
     cliTaskStoreSnapshot.tasks = [
       { id: '1', subject: 'Existing completed task', status: 'completed' },
@@ -10563,7 +10584,7 @@ describe('chatStore history mapping', () => {
 
     useChatStore.getState().sendMessage(TEST_SESSION_ID, '继续下一轮')
 
-    expect(resetCompletedTasksMock).toHaveBeenCalledWith(TEST_SESSION_ID)
+    expect(resetCompletedTasksMock).not.toHaveBeenCalled()
     expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.messages).toMatchObject([
       {
         type: 'task_summary',
@@ -10577,6 +10598,8 @@ describe('chatStore history mapping', () => {
         content: '继续下一轮',
       },
     ])
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, '再次继续')
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.messages.filter((message) => message.type === 'task_summary')).toHaveLength(1)
   })
 
   it('does not attach completed tasks from another tracked session to a new user turn', () => {
@@ -12341,6 +12364,108 @@ describe('chatStore activity state survival across reload paths', () => {
     })
   })
 
+  it('applies a committed rewind once and rejects stale activity', async () => {
+    const task = { ...runningTask, toolUseId: 'withdrawn' }
+    const progress = { agentId: 'child', toolUseId: 'withdrawn', description: 'future',
+      startedAt: 1, updatedAt: 2, phase: 'responding' as const, outputTokensEstimate: 0 }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'streaming', streamingText: 'stale', compactCount: 3,
+      messages: [{ id: 'target', type: 'user_text', content: 'old', timestamp: 1 }],
+      backgroundAgentTasks: { [task.taskId]: task }, subagentProgress: { withdrawn: progress },
+    }) } })
+    const current = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    const notify = (subtype: string, data: unknown) =>
+      useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'system_notification', subtype, data } as never)
+    const cut = { revision: 4, mode: 'edit', removedMessageIds: ['target'],
+      removedToolUseIds: ['withdrawn'], removedTaskIds: [task.taskId], compactCount: 0 }
+    notify('session_rewound', cut)
+    expect(current().streamingText).toBe('')
+    expect(current().compactCount).toBe(0)
+    expect(current().messages).toEqual([])
+    expect(current().backgroundAgentTasks).toEqual({})
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'replacement')
+    notify('session_rewound', cut)
+    notify('session_rewound', { ...cut, revision: 3 })
+    notify('agent_stream_progress', progress)
+    notify('task_notification', { task_id: task.taskId, tool_use_id: 'withdrawn', status: 'completed' })
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'content_delta', text: 'stale', revision: 3 } as never)
+    await Promise.resolve()
+    expect(current().messages).toMatchObject([{ type: 'user_text', content: 'replacement' }])
+    expect(current().subagentProgress).toEqual({})
+    expect(current().backgroundAgentTasks).toEqual({})
+    expect(current().chatState).toBe('thinking')
+    if (current().elapsedTimer) clearInterval(current().elapsedTimer!)
+  })
+
+  it('does not accumulate withdrawn activity across three edit-and-resend cycles', () => {
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle', messages: [] }) } })
+    for (let revision = 1; revision <= 3; revision++) {
+      useChatStore.getState().sendMessage(TEST_SESSION_ID, `request ${revision}`)
+      const user = [...useChatStore.getState().sessions[TEST_SESSION_ID]!.messages].reverse().find(message => message.type === 'user_text')!
+      useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'tool_use_complete', toolName: 'Agent', toolUseId: `agent-${revision}`, input: {} } as never)
+      expect(useChatStore.getState().applyHistoryCut(TEST_SESSION_ID, { revision, removedMessageIds: [user.id], removedToolUseIds: [`agent-${revision}`] })).toBe(true)
+      const state = useChatStore.getState().sessions[TEST_SESSION_ID]!
+      expect(state.messages.filter(message => message.type === 'tool_use')).toHaveLength(0)
+      expect(Object.keys(state.backgroundAgentTasks ?? {})).toHaveLength(0)
+    }
+  })
+
+  it('replaces a stale cached timeline after missing a rewind broadcast', async () => {
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'idle', rewindRevision: 1,
+      messages: [{ id: 'old', type: 'user_text', content: 'future', timestamp: 1 }],
+    }) } })
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      revision: 2, compactCount: 0, transcriptMessageCount: 1,
+      messages: [{ id: 'saved', type: 'user', content: 'past', timestamp: '2026-12-16T10:00:00Z' }],
+    })
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]).toMatchObject({
+      historyStatus: 'ready', rewindRevision: 2, compactCount: 0, messages: [{ content: 'past' }],
+    })
+  })
+
+  it('preserves stopped cross-cut tasks without bringing future output back', () => {
+    const task = { ...runningTask, toolUseId: 'retained', outputFile: '/future', summary: 'future' }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'idle', backgroundAgentTasks: { [task.taskId]: task },
+      messages: [
+        { id: 'agent-call', type: 'tool_use', toolName: 'Agent', toolUseId: 'retained', input: {}, timestamp: 1 },
+        { id: 'old', type: 'user_text', content: 'future', timestamp: 2 },
+      ],
+    }) } })
+    useChatStore.getState().applyHistoryCut(TEST_SESSION_ID, { revision: 2, removedMessageIds: ['old'] })
+    const stopped = useChatStore.getState().sessions[TEST_SESSION_ID]?.backgroundAgentTasks?.[task.taskId]
+    expect(stopped?.status).toBe('stopped')
+    expect(stopped?.outputFile).toBeUndefined()
+    expect(stopped?.summary).toBeUndefined()
+  })
+
+  it('drops withdrawn terminal task cards on edit and rewind without resurrecting them on reload', async () => {
+    const task = { ...runningTask, status: 'failed' as const, toolUseId: 'old-tool' }
+    const initial = () => makeSession({
+      chatState: 'idle',
+      messages: [
+        { id: 'old', type: 'user_text', content: 'first', timestamp: 1 },
+        { id: 'card', type: 'background_task', task, timestamp: 10 },
+      ],
+      backgroundAgentTasks: { [task.taskId]: task },
+      agentTaskNotifications: { 'old-tool': { taskId: task.taskId, toolUseId: 'old-tool', status: 'failed' } },
+    })
+    const current = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: initial() } })
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'retry', undefined, { replaceFromMessageId: 'old' })
+    expect(current().backgroundAgentTasks).toEqual({})
+    expect(current().agentTaskNotifications).toEqual({})
+    if (current().elapsedTimer) clearInterval(current().elapsedTimer!)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: initial() } })
+    await useChatStore.getState().reloadHistory(TEST_SESSION_ID)
+    await useChatStore.getState().reloadHistory(TEST_SESSION_ID)
+    expect(current().messages).toEqual([])
+    expect(current().backgroundAgentTasks).toEqual({})
+    expect(current().agentTaskNotifications).toEqual({})
+  })
+
   it('reloadHistory keeps running background tasks that are not in the transcript yet', async () => {
     useChatStore.setState({
       sessions: {
@@ -12357,6 +12482,30 @@ describe('chatStore activity state survival across reload paths', () => {
     expect(
       useChatStore.getState().sessions[TEST_SESSION_ID]?.backgroundAgentTasks?.['agent-task-1'],
     ).toMatchObject({ status: 'running' })
+  })
+
+  it('reconciles missed agent completion on stop acknowledgement and ignores late progress', async () => {
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      messages: [], taskNotifications: [{
+        taskId: 'agent-task-1', toolUseId: 'tool-use-1', status: 'completed',
+        timestamp: '2026-12-15T14:16:54.186Z',
+      }],
+    } as never)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      chatState: 'idle', backgroundAgentTasks: {
+        'agent-task-1': { ...runningTask, taskType: 'local_agent', toolUseId: 'tool-use-1' },
+      },
+    }) } })
+    const store = useChatStore.getState()
+    store.stopGeneration(TEST_SESSION_ID)
+    store.handleServerMessage(TEST_SESSION_ID, { type: 'status', state: 'idle' })
+    const task = () => useChatStore.getState().sessions[TEST_SESSION_ID]?.backgroundAgentTasks?.['agent-task-1']
+    await vi.waitFor(() => expect(task()?.status).toBe('completed'))
+    store.handleServerMessage(TEST_SESSION_ID, {
+      type: 'system_notification', subtype: 'task_progress',
+      data: { task_id: 'agent-task-1', task_type: 'local_agent', tool_use_id: 'tool-use-1' },
+    })
+    expect(task()?.status).toBe('completed')
   })
 
   it('reloadHistory still lets transcript terminal state reconcile a stopped task', async () => {
@@ -12468,4 +12617,30 @@ describe('chatStore activity state survival across reload paths', () => {
       vi.useRealTimers()
     }
   })
+})
+
+describe('compact boundary identity', () => {
+  beforeEach(() => {
+    useChatStore.setState({ ...initialState, sessions: { [TEST_SESSION_ID]: makeSession() } })
+  })
+
+  it('counts replay once and keeps distinct adjacent boundaries', () => {
+    const sendBoundary = (boundaryId: string) => useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'system_notification', subtype: 'compact_boundary', data: { boundaryId },
+    })
+    sendBoundary('first')
+    sendBoundary('first')
+    sendBoundary('second')
+    const session = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(session.compactCount).toBe(2)
+    expect(session.messages.filter(m => m.type === 'compact_summary')).toHaveLength(2)
+  })
+})
+
+
+it('history boundary identity prevents a replay from increasing the count', () => {
+  const messages = mapHistoryMessagesToUiMessages([{ id: 'saved-boundary', type: 'system', content: 'Conversation compacted', timestamp: '2026-01-01T00:00:00Z' }])
+  useChatStore.setState({ ...initialState, sessions: { [TEST_SESSION_ID]: { ...makeSession(), messages, compactCount: 1 } } })
+  useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'system_notification', subtype: 'compact_boundary', data: { boundaryId: 'saved-boundary' } })
+  expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.compactCount).toBe(1)
 })

@@ -3,7 +3,7 @@ import { SEASUN_GATEWAY, SEASUN_DIRECT_GATEWAY, seasunModelEndpoint } from './pr
 
 export const seasunIntegration: ProviderIntegration = {
   id: 'seasun', presetId: 'seasun', activateOnAuthorization: false, saveOnlyOnAuthorization: true,
-  fetchModelCatalog: async provider => (await import('./credentials.js')).refreshSeasunModelCatalog(provider),
+  fetchModelCatalog: async (provider, options) => (await import('./credentials.js')).refreshSeasunModelCatalog(provider, options),
   validateTransport(transport) {
     if (![SEASUN_GATEWAY, SEASUN_DIRECT_GATEWAY].some(baseUrl => transport.endpoint === seasunModelEndpoint(baseUrl, transport.apiFormat))) throw new Error('Invalid Seasun model endpoint')
   },

@@ -1,0 +1,37 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { JSDOM } = require('../../desktop/node_modules/jsdom');
+const helper = fs.readFileSync(path.join(__dirname, '../app/src/main/assets/cursor-device-helper.js'), 'utf8');
+const id1='cgk_abcdefghijklmnop', id2='cgk_qrstuvwxyzABCDEF', id3='cgk_1234567890abcdef';
+function row(id, label, online=true) {
+  return `<li class="device-swipe"><div class="device-head"><strong>${label}</strong></div>${online ? `<form action="/gateway/devices/${id}/select"><input name="csrf_token" value="fixture"><button class="device-enter">选择并进入 cc-haha</button></form>` : '<p class="device-offline-hint">请先在电脑上的 cc-haha 启动连接，再刷新此页。</p>'}</li>`;
+}
+const dom = new JSDOM(`<ul>${row(id1,'工作机 · Cursor')}${row(id2,'普通工作机')}${row(id3,'仿 Cursor')}${row(id3,'离线 · Cursor',false)}</ul>`, {url:'https://gateway.invalid/gateway/devices',runScripts:'outside-only'});
+dom.window.eval(helper); dom.window.eval(helper);
+const buttons = [...dom.window.document.querySelectorAll('.device-enter')];
+assert.deepEqual(buttons.map(x=>x.textContent), ['进入 Cursor','选择并进入 cc-haha','选择并进入 cc-haha']);
+assert.equal(buttons[0].form.action, `https://gateway.invalid/gateway/devices/${id1}/select`);
+assert.equal(buttons[0].form.elements.csrf_token.value, 'fixture');
+assert.equal(dom.window.document.querySelectorAll('li').length, 4);
+assert.match(dom.window.document.querySelector('.device-offline-hint').textContent, /Cursor/);
+const spoof = new JSDOM(`<ul>${row(id1,'同名 · Cursor')}</ul>`, {url:'https://gateway.invalid/untrusted',runScripts:'outside-only'});
+spoof.window.eval(helper);
+assert.equal(spoof.window.document.querySelector('button').textContent, '选择并进入 cc-haha');
+const create = new JSDOM('<p class="lede">到 cc-haha 粘贴</p><form action="/gateway/bindings/create"><div><label>电脑名称<input name="label" maxlength="200"></label></div><input name="csrf_token" value="fixture"></form>', {url:'https://gateway.invalid/gateway/new-device',runScripts:'outside-only'});
+create.window.eval(helper); create.window.eval(helper);
+const form = create.window.document.querySelector('form'), label = form.elements.label;
+assert.equal(form.querySelectorAll('input[type=checkbox]').length, 1);
+assert.equal(form.querySelectorAll('label label').length, 0);
+label.value='普通电脑'; form.dispatchEvent(new create.window.Event('submit')); assert.equal(label.value,'普通电脑');
+form.querySelector('input[type=checkbox]').checked=true;
+form.querySelector('input[type=checkbox]').dispatchEvent(new create.window.Event('change'));
+assert.match(create.window.document.querySelector('.lede').textContent, /Cursor/);
+label.value='工作机'; form.dispatchEvent(new create.window.Event('submit')); assert.equal(label.value,'工作机 · Cursor');
+form.dispatchEvent(new create.window.Event('submit')); assert.equal(label.value,'工作机 · Cursor');
+assert.equal(form.elements.csrf_token.value, 'fixture');
+assert.equal(form.action, 'https://gateway.invalid/gateway/bindings/create');
+label.value=''; form.dispatchEvent(new create.window.Event('submit')); assert.equal(label.value,'工作机 · Cursor');
+label.value='a'.repeat(190)+'😀'; form.dispatchEvent(new create.window.Event('submit'));
+assert(!label.value.includes('\ud83d')); assert(label.value.length <= 200);
+console.log('Cursor device helper: pass');

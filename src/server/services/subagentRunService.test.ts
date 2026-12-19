@@ -8,6 +8,7 @@ import {
   truncateSubagentMessages,
 } from './subagentRunService.js'
 import type { MessageEntry } from './sessionService.js'
+import { activeAgentTasks, trackSynchronousAgentCalls } from '../ws/agentTaskState.js'
 
 let tmpDir: string | null = null
 
@@ -121,6 +122,10 @@ function makeTaskNotificationEntry(
 }
 
 describe('subagentRunService helpers', () => {
+  it('does not merge multiple executions that reuse a tool ID', () => {
+    const call = (id: string) => ({ id, type: 'tool_use', content: [{ type: 'tool_use', id: 'same', name: 'Agent', input: {} }] })
+    expect(resolveSubagentRunFromMessages([call('first'), call('second')] as MessageEntry[], 'same')).toBeNull()
+  })
   it('resolves agentId, description, and prompt from parent Agent messages by toolUseId', () => {
     const messages = [
       {
@@ -161,6 +166,12 @@ describe('subagentRunService helpers', () => {
     expect(result).toEqual({ messages, truncated: false })
   })
 
+  it('retains middle assistant output in long runs', () => {
+    const middle = { id: 'middle', type: 'assistant', content: [{ type: 'text', text: 'middle result' }] }
+    const messages = Array.from({ length: 1200 }, (_, i) => i === 100 ? middle : { id: String(i) })
+    expect(truncateSubagentMessages(messages).messages[50]).toEqual(middle)
+  })
+
   it('truncates long transcripts to first 50 and latest 950 entries', () => {
     const messages = Array.from({ length: 1200 }, (_, index) => ({ id: String(index) }))
 
@@ -176,6 +187,18 @@ describe('subagentRunService helpers', () => {
 })
 
 describe('getSubagentRunByTool', () => {
+  it('keeps an evidenced synchronous run live while its tool call has not reached the transcript', async () => {
+    await setupTmpConfigDir()
+    const sessionId = 'edededed-aaaa-bbbb-cccc-eeeeeeeeeeee'
+    await writeSessionFile('-tmp-inflight-agent', sessionId, [])
+    trackSynchronousAgentCalls(sessionId, { type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'Agent', id: 'inflight' } } })
+    try {
+      expect(await getSubagentRunByTool(sessionId, 'inflight')).toMatchObject({ status: 'running', source: 'live-task', messages: [] })
+    } finally {
+      trackSynchronousAgentCalls(sessionId, { type: 'result' })
+    }
+    expect(await getSubagentRunByTool(sessionId, 'inflight')).toBeNull()
+  })
   afterEach(async () => {
     if (tmpDir) {
       await fs.rm(tmpDir, { recursive: true, force: true })
@@ -278,7 +301,25 @@ describe('getSubagentRunByTool', () => {
     })
   })
 
-  it('uses the live task id to resolve a running one-shot SubAgent transcript', async () => {
+  it('does not reopen another tool via a stale task hint and marks a cut prefix stopped', async () => {
+    const root = await setupTmpConfigDir()
+    const sessionId = 'eeeeeeee-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const projectDir = '-tmp-subagent-cut'
+    await writeSessionFile(projectDir, sessionId, [makeAgentToolUseEntry('tool-1')])
+    await writeSubagentTranscriptFile(projectDir, sessionId, 'abc123', [{
+      type: 'user', message: { role: 'user', content: 'prefix' }, uuid: 'u',
+      timestamp: '2026-01-01T00:00:00.000Z',
+    }])
+    const meta = path.join(root, 'projects', projectDir, sessionId, 'subagents', 'agent-abc123.meta.json')
+    await fs.writeFile(meta, JSON.stringify({ toolUseId: 'other', historyMode: 'interrupted' }))
+    expect((await getSubagentRunByTool(sessionId, 'tool-1', 'abc123'))?.messages).toHaveLength(0)
+    await fs.writeFile(meta, JSON.stringify({ toolUseId: 'tool-1', historyMode: 'interrupted' }))
+    expect(await getSubagentRunByTool(sessionId, 'tool-1', 'abc123')).toMatchObject({
+      status: 'stopped', historyMode: 'interrupted', messages: [{ content: 'prefix' }],
+    })
+  })
+
+  it('uses a task id as a transcript hint without assuming the run is active', async () => {
     await setupTmpConfigDir()
     const sessionId = 'eeeeeeee-bbbb-cccc-dddd-eeeeeeeeeeee'
     const projectDir = '-tmp-subagent-run'
@@ -331,7 +372,7 @@ describe('getSubagentRunByTool', () => {
       toolUseId,
       agentId,
       taskId: agentId,
-      status: 'running',
+      status: 'unknown',
       source: 'subagent-jsonl',
     })
     expect(result?.messages).toHaveLength(3)
@@ -343,6 +384,10 @@ describe('getSubagentRunByTool', () => {
       type: 'tool_result',
       content: [{ type: 'tool_result', tool_use_id: 'subagent-tool-1' }],
     })
+    trackSynchronousAgentCalls(sessionId, makeAgentToolUseEntry(toolUseId))
+    expect((await getSubagentRunByTool(sessionId, toolUseId, agentId))?.status).toBe('running')
+    trackSynchronousAgentCalls(sessionId, makeAgentToolResultEntry(toolUseId, agentId))
+    expect((await getSubagentRunByTool(sessionId, toolUseId, agentId))?.status).toBe('unknown')
   })
 
   it('uses the terminal notification task id when a one-shot result omits agentId', async () => {
@@ -389,7 +434,7 @@ describe('getSubagentRunByTool', () => {
     expect(result?.messages).toHaveLength(2)
   })
 
-  it('keeps an async launch acknowledgement running until a terminal notification arrives', async () => {
+  it('requires a live registration after an async launch acknowledgement', async () => {
     await setupTmpConfigDir()
     const sessionId = 'abababab-bbbb-cccc-dddd-eeeeeeeeeeee'
     const projectDir = '-tmp-subagent-run'
@@ -418,9 +463,15 @@ describe('getSubagentRunByTool', () => {
     expect(result).toMatchObject({
       agentId,
       taskId: agentId,
-      status: 'running',
+      status: 'unknown',
       source: 'live-task',
     })
+    activeAgentTasks.set(sessionId, new Map([[agentId, { taskId: agentId, toolUseId, taskType: 'local_agent', stopIntent: false, stopRequested: false, localStopConfirmed: false, bookendPending: false, finalizationRetryCount: 0 }]]))
+    try {
+      expect((await getSubagentRunByTool(sessionId, toolUseId, agentId))?.status).toBe('running')
+    } finally {
+      activeAgentTasks.delete(sessionId)
+    }
   })
 
   it('ignores unsafe live task ids instead of using them as transcript paths', async () => {
@@ -434,7 +485,7 @@ describe('getSubagentRunByTool', () => {
 
     expect(result).toMatchObject({
       agentId: null,
-      status: 'running',
+      status: 'unknown',
       source: 'session-history',
     })
     expect(result?.taskId).toBeUndefined()

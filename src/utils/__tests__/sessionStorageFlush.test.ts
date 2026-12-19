@@ -7,6 +7,11 @@ import {
   enqueueSessionEntryAfterPendingForTesting,
   flushSessionStorage,
   getTranscriptPathForSession,
+  getAgentTranscript,
+  getAgentTranscriptPath,
+  recordSidechainTranscript,
+  readAgentMetadata,
+  writeAgentMetadata,
   loadTranscriptFile,
   recordTranscript,
   resetProjectForTesting,
@@ -94,6 +99,43 @@ describe('sessionStorage flush', () => {
 
     expect(userEntry?.entrypoint).toBe('claude-desktop')
     expect(process.env.CLAUDE_CODE_ENTRYPOINT).toBe('sdk-cli')
+  })
+
+  it('anchors sidechain writes to their main input even if fork timestamps are older', async () => {
+    const { prepareSubagentRewind } = await import('../../server/services/subagentRewind.js')
+    const sid = '11111111-2222-4333-8444-555555555555'
+    switchSession(sid as SessionId)
+    resetProjectForTesting()
+    const agent = 'a123456789abcdef0' as import('../../types/ids.js').AgentId
+    const user = (uuid: string, stamp: number) => ({
+      type: 'user', uuid, message: { role: 'user', content: uuid },
+      timestamp: new Date(1750000000000 + stamp).toISOString(),
+    }) as never
+    const root = '11111111-2222-4333-8444-555555555551'
+    const target = '11111111-2222-4333-8444-555555555552'
+    const keep = '11111111-2222-4333-8444-555555555553'
+    const remove = '11111111-2222-4333-8444-555555555554'
+    await recordTranscript([user(root, 10)])
+    await recordSidechainTranscript([user(keep, 1)], agent)
+    await recordTranscript([user(target, 20)])
+    await recordSidechainTranscript([user(remove, 2)], agent, keep as never)
+    await flushSessionStorage()
+    const raw = await fs.readFile(getAgentTranscriptPath(agent), 'utf8')
+    expect(raw.trim().split('\n').map(line => JSON.parse(line).ccHahaRootTurn)).toEqual([root, target])
+    const plan = await prepareSubagentRewind(getTranscriptPathForSession(sid), target)
+    await plan.apply()
+    await plan.commit()
+    expect((await getAgentTranscript(agent))?.messages.map(m => m.uuid)).toEqual([keep])
+    expect((await readAgentMetadata(agent))?.historyMode).toBe('interrupted')
+    const { resumeAgentBackground } = await import('../../tools/AgentTool/resumeAgent.js')
+    const resume = () => resumeAgentBackground({
+      agentId: agent, prompt: 'follow up',
+      toolUseContext: { getAppState: () => ({ toolPermissionContext: {} }) } as never,
+      canUseTool: (() => { throw Error('must not run') }) as never,
+    })
+    await expect(resume()).rejects.toThrow('撤回中断')
+    await writeAgentMetadata(agent, { agentType: 'general', historyMode: 'output-only' })
+    await expect(resume()).rejects.toThrow('没有可继续的内部上下文')
   })
 
   it('persists explicit desktop file attachments so resumed sessions retain their content', async () => {

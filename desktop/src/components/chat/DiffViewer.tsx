@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { CopyButton } from '@/components/ui/CopyButton'
 import { useTranslation } from '../../i18n'
+import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 import { WorkspaceReadonlyComparisonSurface } from '../workspace/WorkspaceReadonlyComparisonSurface'
 import {
   createProposedContentComparisonInput,
@@ -18,6 +19,7 @@ type Props = {
   newString: string
   scope?: 'replacement-fragment' | 'proposed-content'
   originId?: string
+  sessionId?: string
 }
 
 function stableHash(value: string) {
@@ -35,6 +37,7 @@ export function DiffViewer({
   newString,
   scope = 'replacement-fragment',
   originId,
+  sessionId,
 }: Props) {
   const t = useTranslation()
   const effectiveOriginId = originId
@@ -62,9 +65,11 @@ export function DiffViewer({
   return (
     <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-code-bg)]">
       <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-[var(--color-text-secondary)]">
-          {filePath}
-        </span>
+        {sessionId ? (
+          <button type="button" onClick={() => { void useWorkspacePanelStore.getState().openPreview(sessionId, filePath, 'file') }} className="min-w-0 flex-1 truncate text-left font-mono text-[12.5px] text-[var(--color-text-secondary)] underline hover:text-[var(--color-text-primary)]">
+            {filePath}
+          </button>
+        ) : <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-[var(--color-text-secondary)]">{filePath}</span>}
         <CopyButton
           text={filePath}
           label={t('chat.copyPath')}

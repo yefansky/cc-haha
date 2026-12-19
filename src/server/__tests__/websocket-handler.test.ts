@@ -9,6 +9,7 @@ import {
   __markPrewarmedForTests,
   __resetWebSocketHandlerStateForTests,
   __resolveRuntimeRestartWorkDirForTests,
+  stopForHistoryCut,
   closeSessionConnection,
   getActiveSessionIds,
   handleWebSocket,
@@ -24,6 +25,8 @@ import { computerUseApprovalService } from '../services/computerUseApprovalServi
 import { sessionService } from '../services/sessionService.js'
 import { SettingsService } from '../services/settingsService.js'
 import { ProviderService } from '../services/providerService.js'
+import { activeAgentTasks, activeBackgroundTaskIds, activeSynchronousAgentCalls } from '../ws/agentTaskState.js'
+import { getSubagentRunByTool } from '../services/subagentRunService.js'
 import * as teleportApi from '../../utils/teleport/api.js'
 
 function makeClientSocket(sessionId: string, clientKind: 'full' | 'pet' = 'full') {
@@ -59,6 +62,24 @@ function makeSdkSocket(sessionId: string, sdkToken: string) {
     send: mock(() => {}),
     close: mock(() => {}),
   } as unknown as ServerWebSocket<WebSocketData>
+}
+
+function makeComputerUsePlanRequest(overrides: Record<string, unknown> = {}) {
+  const target = { role: 'button', name: 'Save' }
+  return {
+    type: 'computer_use_plan_request' as const,
+    requestId: `plan-${crypto.randomUUID()}`,
+    recipe: { steps: ['save'] },
+    inputs: {},
+    intent: 'save the document',
+    app: 'JX3',
+    version: '1.0',
+    allowed_targets: [{ within: target, target }],
+    source: { digest: 'sha256:test', summary: 'untrusted plan hint' },
+    expiresAt: Date.now() + 30_000,
+    cancelId: `cancel-${crypto.randomUUID()}`,
+    ...overrides,
+  }
 }
 
 async function flushMicrotasks(count = 12): Promise<void> {
@@ -251,6 +272,37 @@ describe('WebSocket handler session title lifecycle', () => {
 })
 
 describe('WebSocket handler session isolation', () => {
+  it('drains managed background tasks before rewind without stopping a sibling session', async () => {
+    activeBackgroundTaskIds.set('cut', new Set(['task']))
+    activeBackgroundTaskIds.set('other', new Set(['sibling']))
+    const order: string[] = []
+    const control = spyOn(conversationService, 'requestControl').mockImplementation(async () => {
+      order.push('control')
+      return {}
+    })
+    spyOn(conversationService, 'stopSessionAndWait').mockImplementation(async () => { order.push('drained') })
+    await stopForHistoryCut('cut')
+    expect(order).toEqual(['control', 'drained'])
+    expect(control).toHaveBeenCalledWith('cut', { subtype: 'stop_task', task_id: 'task' }, 3000)
+    expect(activeBackgroundTaskIds.has('cut')).toBe(false)
+    expect(activeBackgroundTaskIds.get('other')?.has('sibling')).toBe(true)
+  })
+
+  it('blocks the cut on refused local stop or unconfirmed remote archive', async () => {
+    activeBackgroundTaskIds.set('cut', new Set(['task']))
+    const control = spyOn(conversationService, 'requestControl').mockRejectedValue(new Error('refused'))
+    const stop = spyOn(conversationService, 'stopSessionAndWait').mockResolvedValue(undefined)
+    await expect(stopForHistoryCut('cut')).rejects.toThrow('未执行撤回')
+    activeAgentTasks.set('cut', new Map([['task', {
+      taskId: 'task', taskType: 'remote_agent', toolUseId: 'tool', stopIntent: false,
+      stopRequested: false, localStopConfirmed: false, bookendPending: false, finalizationRetryCount: 0,
+    }]]))
+    await expect(stopForHistoryCut('cut')).rejects.toThrow('未执行撤回')
+    expect(control).toHaveBeenCalledTimes(1)
+    expect(stop).not.toHaveBeenCalled()
+    expect(activeBackgroundTaskIds.get('cut')?.has('task')).toBe(true)
+  })
+
   afterEach(() => {
     __resetWebSocketHandlerStateForTests()
     __resetDisconnectGraceMsForTests()
@@ -388,6 +440,8 @@ describe('WebSocket handler session isolation', () => {
     const cancelComputerUse = spyOn(computerUseApprovalService, 'cancelSession')
 
     handleWebSocket.open(ws)
+    activeSynchronousAgentCalls.set(sessionId, new Set(['agent-call']))
+    activeSynchronousAgentCalls.set('other-session', new Set(['other-call']))
 
     expect(closeSessionConnection(sessionId, 'session deleted')).toBe(true)
 
@@ -395,6 +449,36 @@ describe('WebSocket handler session isolation', () => {
     expect(ws.close).toHaveBeenCalledWith(1000, 'session deleted')
     expect(clearCallbacks).toHaveBeenCalledWith(sessionId)
     expect(cancelComputerUse).toHaveBeenCalledWith(sessionId)
+    expect(activeSynchronousAgentCalls.has(sessionId)).toBe(false)
+    expect(activeSynchronousAgentCalls.get('other-session')?.has('other-call')).toBe(true)
+  })
+
+  it('releases synchronous Agent call state when the disconnected runtime is cleaned up', () => {
+    const sessionId = `sync-agent-disconnect-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    const timers = spyOn(globalThis, 'setTimeout')
+    const stopSession = spyOn(conversationService, 'stopSession').mockImplementation(() => {})
+    spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([])
+    handleWebSocket.open(ws)
+    activeSynchronousAgentCalls.set(sessionId, new Set(['agent-call']))
+    activeSynchronousAgentCalls.set('other-session', new Set(['other-call']))
+    timers.mockClear()
+    handleWebSocket.close(ws, 1006, 'renderer disconnected')
+    expect(activeSynchronousAgentCalls.has(sessionId)).toBe(true)
+    const cleanup = timers.mock.calls[0]?.[0] as (() => void) | undefined
+    expect(cleanup).toBeDefined()
+    const timerResult = timers.mock.results[0]
+    if (timerResult?.type === 'return') clearTimeout(timerResult.value)
+    cleanup?.()
+    expect(stopSession).toHaveBeenCalledWith(sessionId)
+    expect(activeSynchronousAgentCalls.has(sessionId)).toBe(false)
+    expect(activeSynchronousAgentCalls.get('other-session')?.has('other-call')).toBe(true)
+  })
+
+  it('clears synchronous Agent call state during the test runtime reset', () => {
+    activeSynchronousAgentCalls.set('reset-session', new Set(['agent-call']))
+    __resetWebSocketHandlerStateForTests()
+    expect(activeSynchronousAgentCalls.size).toBe(0)
   })
 
   it('replays pending permission requests when a client reconnects', async () => {
@@ -659,6 +743,22 @@ describe('WebSocket handler session isolation', () => {
       { type: 'status', state: 'idle' },
       { type: 'session_state', turnState: 'idle' },
     ])
+  })
+
+  it('exposes a synchronous Agent from the CLI output path until its result', async () => {
+    const sessionId = `sync-agent-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    let outputCallback: ((message: any) => void) | undefined
+    spyOn(conversationService, 'hasSession').mockReturnValue(true)
+    spyOn(conversationService, 'onOutput').mockImplementation((_sessionId, callback) => { outputCallback = callback })
+    spyOn(sessionService, 'getSessionMessages').mockResolvedValue([])
+    spyOn(sessionService, 'getSessionTaskNotifications').mockResolvedValue([])
+    handleWebSocket.open(ws)
+    await waitForConnectionSnapshot(ws)
+    outputCallback?.({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'Agent', id: 'sync-1' } } })
+    expect(await getSubagentRunByTool(sessionId, 'sync-1')).toMatchObject({ status: 'running', source: 'live-task' })
+    outputCallback?.({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'sync-1', content: 'done' }] } })
+    expect(await getSubagentRunByTool(sessionId, 'sync-1')).toBeNull()
   })
 
   it('does not forward late foreground stream output after stop', async () => {
@@ -4808,4 +4908,13 @@ describe('prewarm idle timer active-turn guard (issue #865 follow-up)', () => {
 
     expect(stopSession).toHaveBeenCalledWith(sessionId)
   })
+})
+
+
+it('compact boundary preserves identity and ignores child boundaries', () => {
+  const main = translateCliMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'main-boundary', compact_metadata: { trigger: 'auto', pre_tokens: 200 } }, 'compact-session')
+  expect(main).toContainEqual(expect.objectContaining({ subtype: 'compact_boundary', data: expect.objectContaining({ boundaryId: 'main-boundary', pre_tokens: 200 }) }))
+  const old = translateCliMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'legacy', trigger: 'manual' }, 'compact-session')
+  expect(old).toContainEqual(expect.objectContaining({ data: expect.objectContaining({ boundaryId: 'legacy', trigger: 'manual' }) }))
+  expect(translateCliMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'child', parent_tool_use_id: 'agent' }, 'compact-session')).toEqual([])
 })

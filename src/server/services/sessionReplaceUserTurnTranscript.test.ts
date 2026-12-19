@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, type UUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -298,6 +298,43 @@ describe('replace-user-turn transcript transaction', () => {
     expect(await replacementArtifacts(rawDuplicateFixture.transcriptDir)).toEqual([])
   })
 
+  it('retains earlier linked notifications but never replays completions from the discarded turn', async () => {
+    const fixture = await createFixture()
+    const entries = fixture.raw.trim().split('\n').map(line => JSON.parse(line))
+    for (const entry of entries) {
+      if (entry.type !== 'assistant') continue
+      entry.message.content = [{ type: 'tool_use', name: 'Agent', id: entry.uuid, input: {} }]
+    }
+    for (const id of [fixture.firstAssistantId, fixture.targetAssistantId, 'orphan']) {
+      entries.push({ type: 'cc-haha-task-notification', isMeta: true, taskNotification: {
+        taskId: 'task-' + id, toolUseId: id, status: 'completed', summary: 'done',
+        timestamp: '2026-12-15T14:17:00.000Z',
+      } })
+    }
+    const before = entries.findIndex(entry => entry.uuid === fixture.targetUserId)
+    const early = entries.splice(entries.length - 3, 1)[0]
+    entries.splice(before, 0, early)
+    entries.push({ ...early, taskNotification: { ...early.taskNotification, summary: 'LATE_RESULT' } })
+    const raw = entries.map(entry => JSON.stringify(entry)).join('\n') + '\n'
+    await fs.writeFile(fixture.transcriptPath, raw)
+    const ids = async () => (await service.getSessionTaskNotifications(fixture.sessionId)).map(t => t.toolUseId)
+    const beforeIds = await ids()
+    expect(beforeIds).toContain(fixture.firstAssistantId)
+    expect(beforeIds).toContain(fixture.targetAssistantId)
+    expect(beforeIds).not.toContain('orphan')
+    const prepared = await service.prepareReplaceUserTurnTranscript(prepareInput(fixture))
+    await prepared.trim()
+    expect(await ids()).toEqual([fixture.firstAssistantId])
+    expect(await fs.readFile(fixture.transcriptPath, 'utf8')).not.toContain('LATE_RESULT')
+    expect(await fs.readFile(fixture.transcriptPath, 'utf8')).not.toContain('task-' + fixture.targetAssistantId)
+    await prepared.rollback()
+    expect(await fs.readFile(fixture.transcriptPath, 'utf8')).toBe(raw)
+    await service.trimSessionMessagesFrom(fixture.sessionId, fixture.targetUserId)
+    expect(await ids()).toEqual([fixture.firstAssistantId])
+    expect(await fs.readFile(fixture.transcriptPath, 'utf8')).not.toContain('LATE_RESULT')
+    expect(await fs.readFile(fixture.transcriptPath, 'utf8')).not.toContain('task-' + fixture.targetAssistantId)
+  })
+
   it('atomically trims the UUID-selected tail while preserving prefix bytes and metadata', async () => {
     const fixture = await createFixture()
     const prepared = await service.prepareReplaceUserTurnTranscript(prepareInput(fixture))
@@ -542,5 +579,189 @@ describe('replace-user-turn transcript transaction', () => {
     expect(await replacementArtifacts(selected.transcriptDir)).toHaveLength(2)
     expect(await replacementArtifacts(older.transcriptDir)).toEqual([])
     await prepared.rollback()
+  })
+})
+
+describe('rewinding across compaction', () => {
+  async function compacted() {
+    const fixture = await createFixture()
+    const entries = fixture.raw.trim().split('\n').map(line => JSON.parse(line))
+    const first = entries.find(entry => entry.uuid === fixture.firstAssistantId)
+    first.message.usage = { input_tokens: 12000, output_tokens: 200 }
+    const boundary = randomUUID()
+    const summary = randomUUID()
+    const marker = randomUUID()
+    entries.push(
+      { type: 'system', subtype: 'compact_boundary', parentUuid: null, logicalParentUuid: fixture.targetAssistantId,
+        uuid: boundary, timestamp: '2026-08-27T01:00:04.000Z', compactMetadata: { trigger: 'auto', preTokens: 20000 } },
+      { ...userEntry(fixture.sessionId, summary, boundary, 'future summary'), isCompactSummary: true, isVisibleInTranscriptOnly: true },
+      { type: 'attachment', uuid: marker, parentUuid: summary, timestamp: '2026-08-27T01:00:05.000Z',
+        attachment: { type: 'file', filename: 'future.txt' } },
+      { type: 'last-prompt', lastPrompt: 'future' },
+      { type: 'queue-operation', content: 'future' },
+      { type: 'file-history-snapshot', snapshot: { messageId: fixture.targetUserId } },
+      { type: 'session-meta', workDir: '/tmp/replace-turn-test', permissionMode: 'default' },
+      { type: 'custom-title', customTitle: 'retain this title' },
+    )
+    const write = () => fs.writeFile(fixture.transcriptPath, entries.map(row => JSON.stringify(row)).join('\n') + '\n')
+    await write()
+    return { ...fixture, entries, write, boundary, summary, marker }
+  }
+
+  for (const mode of ['rewind', 'edit'] as const) {
+    it('removes future boundaries, attachments and metadata on ' + mode, async () => {
+      const f = await compacted()
+      if (mode === 'rewind') await service.trimSessionMessagesFrom(f.sessionId, f.targetUserId)
+      else {
+        const prepared = await service.prepareReplaceUserTurnTranscript(prepareInput(f, {
+          expectedLatestUserMessageId: (await service.getSessionMessages(f.sessionId)).filter(m => m.type === 'user').at(-1)!.id,
+        }))
+        await prepared.trim()
+      }
+      const text = await fs.readFile(f.transcriptPath, 'utf8')
+      expect(text).not.toContain('compact_boundary')
+      expect(text).not.toContain('future')
+      expect(text).not.toContain(f.targetUserId)
+      expect(text).toContain('retain this title')
+      expect(text).toContain('permissionMode')
+      expect((await service.getInspectionTranscriptSnapshot(f.sessionId))?.contextEstimate?.totalTokens).toBe(12200)
+      const { loadMessagesFromJsonlPath } = await import('../../utils/conversationRecovery.js')
+      expect((await loadMessagesFromJsonlPath(f.transcriptPath)).messages.map(m => m.uuid)).toEqual([f.firstUserId, f.firstAssistantId])
+    })
+  }
+
+  it('edits a prompt on an empty legacy boundary with five abandoned file attachments', async () => {
+    const f = await compacted()
+    const selected = randomUUID()
+    f.entries.splice(f.entries.findIndex(row => row.uuid === f.summary), 2)
+    f.entries.find(row => row.uuid === f.boundary).logicalParentUuid = randomUUID()
+    let parentUuid = f.summary
+    const stale: string[] = []
+    for (let i = 0; i < 5; i++) {
+      const uuid = randomUUID()
+      f.entries.push({ type: 'attachment', uuid, parentUuid, attachment: { type: 'file' } })
+      stale.push(uuid)
+      parentUuid = uuid
+    }
+    f.entries.push(userEntry(f.sessionId, selected, f.boundary, 'edit after legacy rewind'))
+    await f.write()
+    const { replaceSessionMessage } = await import('./sessionRewindService.js')
+    const result = await replaceSessionMessage(f.sessionId, {
+      targetUserMessageId: selected, expectedContent: 'edit after legacy rewind',
+    }, async () => {})
+    expect(result.compactCount).toBe(0)
+    const text = await fs.readFile(f.transcriptPath, 'utf8')
+    for (const id of [...stale, f.boundary, selected]) expect(text).not.toContain(id)
+    const { loadMessagesFromJsonlPath } = await import('../../utils/conversationRecovery.js')
+    expect((await loadMessagesFromJsonlPath(f.transcriptPath)).messages.at(-1)?.uuid).toBe(f.targetAssistantId)
+  })
+
+  it('never detaches an orphan that the selected prompt still needs', async () => {
+    const f = await compacted()
+    const selected = randomUUID()
+    f.entries.find(row => row.uuid === f.marker).parentUuid = randomUUID()
+    f.entries.push(userEntry(f.sessionId, selected, f.marker, 'still linked'))
+    await f.write()
+    const before = await fs.readFile(f.transcriptPath)
+    await expect(service.trimSessionMessagesFrom(f.sessionId, selected)).rejects.toThrow('dangling parent')
+    expect(await fs.readFile(f.transcriptPath)).toEqual(before)
+  })
+
+  it('clears the first turn without leaving an orphan to resume', async () => {
+    const f = await compacted()
+    await service.trimSessionMessagesFrom(f.sessionId, f.firstUserId)
+    expect((await service.getSessionLaunchInfo(f.sessionId))?.transcriptMessageCount).toBe(0)
+    expect(await fs.readFile(f.transcriptPath, 'utf8')).not.toContain(f.boundary)
+  })
+
+  it('keeps a valid older compaction with its preserved segment across a later boundary', async () => {
+    const f = await compacted()
+    const selected = randomUUID()
+    const secondBoundary = randomUUID()
+    f.entries.find(entry => entry.uuid === f.boundary).compactMetadata.preservedSegment = {
+      headUuid: f.targetUserId, tailUuid: f.targetAssistantId, anchorUuid: f.summary,
+    }
+    f.entries.push(
+      userEntry(f.sessionId, selected, f.marker, 'replace this turn'),
+      { type: 'system', subtype: 'compact_boundary', uuid: secondBoundary, logicalParentUuid: selected },
+      { ...userEntry(f.sessionId, randomUUID(), secondBoundary, 'later summary'), isCompactSummary: true },
+    )
+    await f.write()
+    const result = await service.trimSessionMessagesFrom(f.sessionId, selected)
+    expect(result.compactCount).toBe(1)
+    const kept = await fs.readFile(f.transcriptPath, 'utf8')
+    expect(kept).toContain(f.marker)
+    expect(kept).not.toContain(secondBoundary)
+    expect(kept).not.toContain('later summary')
+    const { loadTranscriptFile } = await import('../../utils/sessionStorage.js')
+    const reloaded = await loadTranscriptFile(f.transcriptPath)
+    expect(reloaded.messages.get(f.targetUserId as UUID)?.parentUuid).toBe(f.summary)
+    expect(reloaded.messages.get(f.marker as UUID)?.parentUuid).toBe(f.targetAssistantId)
+  })
+
+  it('refuses broken preserved segments and leaves source bytes unchanged', async () => {
+    const f = await compacted()
+    const selected = randomUUID()
+    f.entries.find(entry => entry.uuid === f.boundary).compactMetadata.preservedSegment = {
+      headUuid: f.firstUserId, tailUuid: randomUUID(), anchorUuid: f.summary,
+    }
+    f.entries.push(userEntry(f.sessionId, selected, f.marker, 'next'))
+    await f.write()
+    const source = await fs.readFile(f.transcriptPath)
+    await expect(service.trimSessionMessagesFrom(f.sessionId, selected)).rejects.toThrow('segment')
+    expect((await fs.readFile(f.transcriptPath)).equals(source)).toBe(true)
+  })
+
+  for (const size of [1024, 6 * 1024 * 1024]) {
+    it('recovers the original prefix by both CLI selectors for payload size ' + size, async () => {
+      const f = await compacted()
+      const { getProjectDir, getTranscriptPathForSession, getLastSessionLog } = await import('../../utils/sessionStorage.js')
+      const { loadMessagesFromJsonlPath } = await import('../../utils/conversationRecovery.js')
+      getProjectDir.cache.clear?.()
+      const file = getTranscriptPathForSession(f.sessionId as UUID)
+      expect(path.relative(configDir, file).startsWith('..')).toBe(false)
+      expect(path.isAbsolute(path.relative(configDir, file))).toBe(false)
+      f.entries.find(e => e.uuid === f.firstUserId).message.content = 'a'.repeat(size)
+      await f.write()
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.rename(f.transcriptPath, file)
+      await service.trimSessionMessagesFrom(f.sessionId, f.targetUserId)
+      const expected = [f.firstUserId, f.firstAssistantId]
+      expect((await getLastSessionLog(f.sessionId as UUID))?.messages.map(m => m.uuid)).toEqual(expected)
+      expect((await loadMessagesFromJsonlPath(file)).messages.map(m => m.uuid)).toEqual(expected)
+      getProjectDir.cache.clear?.()
+    }, 20_000)
+  }
+
+  it('keeps only billable counters across repeated cuts, without retaining source IDs or content', async () => {
+    const f = await compacted()
+    const reply = f.entries.find(entry => entry.uuid === f.targetAssistantId)
+    reply.message.usage = { input_tokens: 2200, output_tokens: 120, extra: 'secret',
+      server_tool_use: { web_search_requests: 1, payload: 'secret' } }
+    f.entries.push({ ...reply, uuid: randomUUID(), forkedFrom: { sessionId: randomUUID(), messageUuid: randomUUID() } })
+    await f.write()
+    await service.trimSessionMessagesFrom(f.sessionId, f.targetUserId)
+    const text = await fs.readFile(f.transcriptPath, 'utf8')
+    expect(text).not.toContain(f.targetAssistantId)
+    expect(text).not.toContain('secret')
+    expect(text).not.toContain('target reply')
+    expect(text.match(/cc-haha-archived-usage/g)).toHaveLength(1)
+    expect(text).toContain('"web_search_requests":1')
+    expect((await service.getTranscriptUsage(f.sessionId))?.totalInputTokens).toBe(14200)
+    expect((await service.getInspectionTranscriptSnapshot(f.sessionId))?.usage?.totalInputTokens).toBe(14200)
+    expect((await service.getInspectionTranscriptSnapshot(f.sessionId))?.contextEstimate?.totalTokens).toBe(12200)
+    await service.trimSessionMessagesFrom(f.sessionId, f.firstUserId)
+    expect((await fs.readFile(f.transcriptPath, 'utf8')).match(/cc-haha-archived-usage/g)).toHaveLength(2)
+    expect((await service.getTranscriptUsage(f.sessionId))?.totalInputTokens).toBe(14200)
+  })
+
+  it('rejects a malformed or duplicate source before modifying anything', async () => {
+    for (const invalid of ['{"type":', JSON.stringify({ type: 'user', uuid: 'duplicate' })]) {
+      const f = await compacted()
+      const source = f.raw + JSON.stringify({ type: 'system', uuid: 'duplicate' }) + '\n' + invalid
+      await fs.writeFile(f.transcriptPath, source)
+      await expect(service.trimSessionMessagesFrom(f.sessionId, f.targetUserId)).rejects.toThrow()
+      expect(await fs.readFile(f.transcriptPath, 'utf8')).toBe(source)
+    }
   })
 })

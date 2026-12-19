@@ -56,6 +56,8 @@ export type ClientMessage =
       attachments?: AttachmentRef[]
       messageUuid?: string
     }
+  | { type: 'computer_use_plan_request'; requestId: string; recipe: unknown; inputs: Record<string, string | number | boolean>; intent: string; app: string; version: string; allowed_targets: unknown[]; source: { digest: string; summary: string }; expiresAt: number; cancelId: string }
+  | { type: 'computer_use_plan_cancel'; requestId: string; cancelId: string }
   | {
       type: 'permission_response'
       requestId: string
@@ -208,6 +210,7 @@ export type UserDecisionResponseResult = {
 
 export type ServerMessage =
   | { type: 'connected'; sessionId: string }
+  | { type: 'computer_use_plan_status'; requestId: string; state: 'queued' | 'delivered' | 'executing' | 'terminal'; reason?: string }
   | { type: 'session_state'; turnState: 'running' | 'idle' }
   | { type: 'content_start'; blockType: 'text' | 'tool_use'; toolName?: string; toolUseId?: string; originalToolUseId?: string; parentToolUseId?: string }
   | { type: 'content_delta'; text?: string; toolInput?: string }

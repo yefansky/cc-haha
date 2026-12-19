@@ -1043,19 +1043,31 @@ export async function cleanupWorktree(): Promise<void> {
   }
 }
 
-/**
- * Create a lightweight worktree for a subagent.
- * Reuses getOrCreateWorktree/performPostCreationSetup but does NOT touch
- * global session state (currentWorktreeSession, process.chdir, project config).
- * Falls back to hook-based creation if not in a git repository.
- */
-export async function createAgentWorktree(slug: string): Promise<{
+export type AgentWorktree = {
   worktreePath: string
   worktreeBranch?: string
   headCommit?: string
   gitRoot?: string
   hookBased?: boolean
-}> {
+}
+
+export function agentWorktreeUnavailableReason(): string | null {
+  return hasWorktreeCreateHook() || findCanonicalGitRoot(getCwd())
+    ? null
+    : 'the workspace is not a git repository and no WorktreeCreate hook is configured'
+}
+
+export async function createAgentWorktreeIfSupported(slug: string): Promise<
+  | { worktree: AgentWorktree; unavailableReason?: undefined }
+  | { worktree?: undefined; unavailableReason: string }
+> {
+  const unavailableReason = agentWorktreeUnavailableReason()
+  if (unavailableReason) return { unavailableReason }
+  return { worktree: await createAgentWorktree(slug) }
+}
+
+/** Create an agent worktree without changing global session state. */
+export async function createAgentWorktree(slug: string): Promise<AgentWorktree> {
   validateWorktreeSlug(slug)
 
   // Try hook-based worktree creation first (allows user-configured VCS)
@@ -1077,7 +1089,8 @@ export async function createAgentWorktree(slug: string): Promise<{
   if (!gitRoot) {
     throw new Error(
       'Cannot create agent worktree: not in a git repository and no WorktreeCreate hooks are configured. ' +
-        'Configure WorktreeCreate/WorktreeRemove hooks in settings.json to use worktree isolation with other VCS systems.',
+        'If isolation is not required, retry the Agent call and omit isolation while keeping its model, provider, CLI and effort. ' +
+        'If isolation is required, use a Git repository or configure WorktreeCreate/WorktreeRemove hooks in settings.json; do not silently run in the shared directory.',
     )
   }
 

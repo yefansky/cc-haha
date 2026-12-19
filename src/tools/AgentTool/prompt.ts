@@ -68,6 +68,16 @@ export async function getPrompt(
   isCoordinator?: boolean,
   allowedAgentTypes?: string[],
 ): Promise<string> {
+  const [{ getCwd }, { findCanonicalGitRoot }, { hasWorktreeCreateHook }] =
+    await Promise.all([
+      import('../../utils/cwd.js'),
+      import('../../utils/git.js'),
+      import('../../utils/hooks.js'),
+    ])
+  const worktreeAvailable = hasWorktreeCreateHook() || !!findCanonicalGitRoot(getCwd())
+  const isolationGuidance = worktreeAvailable
+    ? 'Worktree isolation is available through Git or a configured WorktreeCreate hook; creation can still fail.'
+    : 'Worktree isolation is unavailable in the current directory: no Git repository or WorktreeCreate hook was found. Omit isolation and retain the requested model, provider, CLI, and effort. An agent requesting a worktree will run in the shared directory and report this; if isolation is required, do not launch it there.'
   // Filter agents by allowed types when Agent(x,y) restricts which agents can be spawned
   const effectiveAgents = allowedAgentTypes
     ? agentDefinitions.filter(a => allowedAgentTypes.includes(a.agentType))
@@ -203,6 +213,8 @@ ${effectiveAgents.map(agent => formatAgentLine(agent)).join('\n')}`
 
 The ${AGENT_TOOL_NAME} tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.
 
+${isolationGuidance}
+
 ${agentListSection}
 
 ${
@@ -254,7 +266,8 @@ ${whenNotToUseSection}
 
 Usage notes:
 - Omit model and effort to inherit the parent model and reasoning effort. When the user explicitly requests them, pass exact model IDs and effort (low/medium/high/xhigh/max; middle is accepted as medium).
-- provider selects and locks a saved provider ID or unique alias. Without provider, prefer the parent's provider and allow an available alternative on routing/connection failure. cli selects cc-haha, kscc, cursor, grok or codex. Treat unavailable CLIs, unsupported combinations and execution failures as failures, read the returned evidence, and decide whether to retry or reassign within the user's constraints. Never claim a requested route actually ran without execution evidence.
+- provider prefers an exact provider ID, a unique preset ID or a unique saved name. Use an exact ID for multiple accounts. Built-in IDs are claude-official, openai-official and grok-official. tokenhub remains an alias for seasun. For default routing omit provider, do not pass 'default' or a model name. Without provider, prefer the parent. Before any output or tool activity, authentication, model or connection failures may switch to another configured provider with the exact same model ID. Report the actual route. cli selects cc-haha, kscc, cursor, grok or codex. Treat unavailable CLIs, unsupported combinations and execution failures as failures, read the returned evidence, and decide whether to retry or reassign within the user's constraints. Never claim a requested route actually ran without execution evidence.
+- For a routed child's file output, the human's current message must start with a separate line 授权子代理写入：<absolute file or existing directory ending in /> in full-permission mode. In the child prompt put 输出文件：<absolute file> on its own line. Delegate just one file per child, directly inside that directory or exactly matching the grant. Without authorization request the full content back and save it in the parent. Never use shell commands to bypass a refusal.
 - These per-call routing fields apply to ordinary subagents; omit name/team_name when using them.
 - Always include a short description (3-5 words) summarizing what the agent will do${concurrencyNote}
 - When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result.${

@@ -101,6 +101,9 @@ describe('MessageList edit replacement lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     await waitFor(() => expect(replaceMessage).toHaveBeenCalledWith(SESSION_ID, {
+      operationId: expect.any(String),
+      replacementMessageUuid: expect.any(String),
+      expectedRevision: 0,
       targetUserMessageId: 'user-1',
       expectedContent: 'first prompt',
     }))
@@ -122,6 +125,7 @@ describe('MessageList edit replacement lifecycle', () => {
       'edited first prompt',
       undefined,
       {
+        messageUuid: replaceMessage.mock.calls[0]![1].replacementMessageUuid,
         displayContent: 'edited first prompt',
         displayAttachments: undefined,
         replaceFromMessageId: 'first-ui',

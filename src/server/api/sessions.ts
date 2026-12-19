@@ -25,7 +25,8 @@ import * as path from 'node:path'
 import { sessionService } from '../services/sessionService.js'
 import { conversationService } from '../services/conversationService.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
-import { closeSessionConnection, getSlashCommands } from '../ws/handler.js'
+import { readHistoryRevision, runHistoryCut, type CutRequest, type HistoryCutFields } from '../services/historyCut.js'
+import { closeSessionConnection, getSlashCommands, sendToSession, stopForHistoryCut } from '../ws/handler.js'
 import { listSkillSlashCommands, type SkillSlashCommand } from './skills.js'
 import { WorkspaceService } from '../services/workspaceService.js'
 import {
@@ -486,11 +487,17 @@ async function getSessionMessages(
       }
     : undefined
 
-  const [history, taskNotifications] = await Promise.all([
+  await sessionMutationCoordinator.drain(sessionId)
+  const [history, taskNotifications, revision] = await Promise.all([
     sessionService.getSessionMessagesWithEvidence(sessionId, pageOptions),
     sessionService.getSessionTaskNotifications(sessionId),
+    sessionRevision(sessionId),
   ])
+  if ((await sessionMutationCoordinator.drain(sessionId)).waited || revision !== await sessionRevision(sessionId)) {
+    throw ApiError.conflict('History changed during load. Refresh and retry.')
+  }
   return privateJsonResponse(req, {
+    ...(revision ? { revision, compactCount: history.compactCount ?? 0 } : {}),
     messages: history.messages,
     taskNotifications,
     ...(history.transcriptMessageCount !== undefined
@@ -1136,6 +1143,8 @@ async function getSessionInspection(req: Request, sessionId: string, url: URL): 
 
   const errors: Record<string, string> = {}
   if (contextOnly) {
+    await sessionMutationCoordinator.drain(sessionId)
+    const readRevision = await sessionRevision(sessionId)
     const contextRead = await sessionContextReadModel.read({
       sessionId,
       identity: initMessage ?? sessionId,
@@ -1147,6 +1156,10 @@ async function getSessionInspection(req: Request, sessionId: string, url: URL): 
         signal,
       ),
     })
+    if ((await sessionMutationCoordinator.drain(sessionId)).waited || readRevision !== await sessionRevision(sessionId)) {
+      sessionContextReadModel.invalidate(sessionId)
+      throw ApiError.conflict('Session changed while reading context. Refresh to recalculate.')
+    }
     if (contextRead.context) response.context = contextRead.context
     if (contextRead.contextEstimate) response.contextEstimate = contextRead.contextEstimate
     response.contextStatus = contextRead.contextStatus
@@ -1378,8 +1391,32 @@ async function getGitInfo(sessionId: string): Promise<Response> {
   }
 }
 
+async function sessionRevision(sessionId: string) {
+  const file = await sessionService.findSessionFile(sessionId)
+  return file ? readHistoryRevision(file.filePath) : 0
+}
+
+async function commitHistoryCut<T extends HistoryCutFields & {
+  mode: string
+  conversation: { removedMessageIds: string[] }
+}>(sessionId: string, body: CutRequest, execute: () => Promise<T>) {
+  return sessionMutationCoordinator.enqueue(sessionId, async () => {
+    const found = await sessionService.findSessionFile(sessionId)
+    if (!found) throw ApiError.notFound('Session not found')
+    const result = await runHistoryCut(found.filePath, body, execute)
+    sessionContextReadModel.invalidate(sessionId)
+    const { revision, mode, compactCount, removedToolUseIds, removedTaskIds } = result
+    sendToSession(sessionId, {
+      type: 'system_notification', subtype: 'session_rewound',
+      data: { revision, mode, compactCount, removedToolUseIds, removedTaskIds,
+        removedMessageIds: result.conversation.removedMessageIds },
+    })
+    return result
+  })
+}
+
 async function rewindSession(req: Request, sessionId: string): Promise<Response> {
-  let body: RewindTargetSelector & { dryRun?: boolean; mode?: unknown; paths?: unknown }
+  let body: RewindTargetSelector & CutRequest & { dryRun?: boolean; mode?: unknown; paths?: unknown }
   try {
     body = (await req.json()) as RewindTargetSelector & { dryRun?: boolean; mode?: unknown; paths?: unknown }
   } catch {
@@ -1407,12 +1444,34 @@ async function rewindSession(req: Request, sessionId: string): Promise<Response>
   if (paths && mode !== 'files') {
     throw ApiError.badRequest("paths can only be used with rewind mode 'files'")
   }
-  const result = body.dryRun
-    ? await previewSessionRewind(sessionId, body)
-    : await sessionMutationCoordinator.enqueue(
-        sessionId,
-        () => executeSessionRewind(sessionId, body, mode, paths),
-      )
+  const reviewedPlan = async () => {
+    const preview = await previewSessionRewind(sessionId, body)
+    const target = preview.target.targetUserMessageId
+    const cut = mode === 'files' ? undefined : await sessionService.prepareHistoryCut(
+      sessionId, target, { allowTruncatedTail: mode === 'conversation' },
+    )
+    const planDigest = previewHash(JSON.stringify([
+      sessionId, mode, paths, preview.target, preview.code, preview.restoreAvailable,
+      cut && previewHash(cut.plan.content), cut?.plan.removedToolUseIds, cut?.plan.removedTaskIds,
+    ]))
+    return { ...preview, planDigest }
+  }
+  if (body.dryRun) {
+    const revision = await sessionRevision(sessionId)
+    const preview = await reviewedPlan()
+    if (revision !== await sessionRevision(sessionId)) throw ApiError.conflict('History changed during preview.')
+    return Response.json({ ...preview, revision })
+  }
+  const execute = async () => {
+    if (body.planDigest !== undefined && (typeof body.targetUserMessageId !== 'string' ||
+        body.planDigest !== (await reviewedPlan()).planDigest)) {
+      throw ApiError.conflict('Rewind preview changed. Review the current turn before continuing.')
+    }
+    return executeSessionRewind(sessionId, body, mode, paths, mode === 'files' ? undefined : stopForHistoryCut)
+  }
+  const result = mode === 'files'
+    ? await sessionMutationCoordinator.enqueue(sessionId, execute)
+    : await commitHistoryCut(sessionId, body, execute)
 
   return Response.json(result)
 }
@@ -1447,10 +1506,8 @@ async function replaceMessage(req: Request, sessionId: string): Promise<Response
     targetUserMessageId: body.targetUserMessageId,
     ...(body.expectedContent !== undefined ? { expectedContent: body.expectedContent } : {}),
   }
-  return Response.json(await sessionMutationCoordinator.enqueue(
-    sessionId,
-    () => replaceSessionMessage(sessionId, selector),
-  ))
+  return Response.json(await commitHistoryCut(sessionId, body,
+    () => replaceSessionMessage(sessionId, selector, stopForHistoryCut)))
 }
 
 async function branchSession(req: Request, sessionId: string): Promise<Response> {

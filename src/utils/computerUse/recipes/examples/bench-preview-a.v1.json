@@ -1,0 +1,433 @@
+{
+  "formatVersion": 1,
+  "id": "bench.preview-a",
+  "revision": 1,
+  "title": "自有窗口：读取 A 画板两倍 PNG 预览",
+  "appliesTo": {
+    "app": "CU Bench",
+    "page": "CU Bench - virtual canvas"
+  },
+  "requires": [
+    "controls.observe",
+    "controls.read",
+    "controls.click",
+    "condition.wait"
+  ],
+  "limits": {
+    "maxExpandedNodes": 80,
+    "maxActions": 20,
+    "totalMs": 30000
+  },
+  "root": {
+    "inputs": {
+      "board": {
+        "type": "string",
+        "enum": [
+          "画板 A"
+        ]
+      },
+      "scale": {
+        "type": "string",
+        "enum": [
+          "2 倍"
+        ]
+      }
+    },
+    "outputs": {
+      "previewText": "string"
+    },
+    "targets": {
+      "file": {
+        "within": {
+          "role": "group",
+          "name": "文件菜单"
+        },
+        "role": "button",
+        "name": "文件"
+      },
+      "more": {
+        "within": {
+          "role": "group",
+          "name": "文件菜单"
+        },
+        "role": "button",
+        "name": "更多"
+      },
+      "export": {
+        "within": {
+          "role": "group",
+          "name": "文件菜单"
+        },
+        "role": "button",
+        "name": "导出子菜单"
+      },
+      "image": {
+        "within": {
+          "role": "group",
+          "name": "文件菜单"
+        },
+        "role": "button",
+        "name": "图片"
+      },
+      "png": {
+        "within": {
+          "role": "group",
+          "name": "图片设置"
+        },
+        "role": "button",
+        "name": "PNG"
+      },
+      "range": {
+        "within": {
+          "role": "group",
+          "name": "图片设置"
+        },
+        "role": "button",
+        "name": "范围"
+      },
+      "board": {
+        "within": {
+          "role": "group",
+          "name": "图片设置"
+        },
+        "role": "button",
+        "name": "当前画板 A"
+      },
+      "scale": {
+        "within": {
+          "role": "group",
+          "name": "导出倍率"
+        },
+        "role": "button",
+        "name": "倍率"
+      },
+      "option": {
+        "within": {
+          "role": "group",
+          "name": "导出倍率"
+        },
+        "role": "button",
+        "name": "2 倍"
+      },
+      "preview": {
+        "within": {
+          "role": "group",
+          "name": "预览信息"
+        },
+        "role": "button",
+        "name": "预览"
+      },
+      "info": {
+        "within": {
+          "role": "group",
+          "name": "预览信息"
+        },
+        "role": "button",
+        "name": "图像信息"
+      },
+      "settings": {
+        "within": {
+          "role": "window",
+          "name": "CU Bench - virtual canvas"
+        },
+        "role": "textfield",
+        "automationId": "current-settings"
+      },
+      "status": {
+        "within": {
+          "role": "window",
+          "name": "CU Bench - virtual canvas"
+        },
+        "role": "textfield",
+        "automationId": "preview-status"
+      }
+    },
+    "entry": "start",
+    "nodes": {
+      "start": {
+        "kind": "observe",
+        "next": "panelOpen"
+      },
+      "panelOpen": {
+        "kind": "branch",
+        "condition": {
+          "target": "scale",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "whenTrue": "checkBoard",
+        "whenFalse": "file",
+        "whenUnknown": "pause"
+      },
+      "checkBoard": {
+        "kind": "branch",
+        "condition": {
+          "target": "settings",
+          "field": "value",
+          "contains": {
+            "input": "board"
+          }
+        },
+        "whenTrue": "checkFormat",
+        "whenFalse": "pause",
+        "whenUnknown": "pause"
+      },
+      "checkFormat": {
+        "kind": "branch",
+        "condition": {
+          "target": "settings",
+          "field": "value",
+          "contains": {
+            "literal": "PNG"
+          }
+        },
+        "whenTrue": "scale",
+        "whenFalse": "pause",
+        "whenUnknown": "pause"
+      },
+      "file": {
+        "kind": "click",
+        "target": "file",
+        "effect": {
+          "target": "file",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "checkMore"
+      },
+      "checkMore": {
+        "kind": "branch",
+        "condition": {
+          "target": "more",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "whenTrue": "more",
+        "whenFalse": "export",
+        "whenUnknown": "pause"
+      },
+      "more": {
+        "kind": "click",
+        "target": "more",
+        "effect": {
+          "target": "more",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "export"
+      },
+      "export": {
+        "kind": "click",
+        "target": "export",
+        "effect": {
+          "target": "export",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "image"
+      },
+      "image": {
+        "kind": "click",
+        "target": "image",
+        "effect": {
+          "target": "image",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "png"
+      },
+      "png": {
+        "kind": "click",
+        "target": "png",
+        "effect": {
+          "target": "png",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "range"
+      },
+      "range": {
+        "kind": "click",
+        "target": "range",
+        "effect": {
+          "target": "range",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "board"
+      },
+      "board": {
+        "kind": "click",
+        "target": "board",
+        "effect": {
+          "target": "board",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "scale"
+      },
+      "scale": {
+        "kind": "click",
+        "target": "scale",
+        "effect": {
+          "target": "scale",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "option"
+      },
+      "option": {
+        "kind": "click",
+        "target": "option",
+        "effect": {
+          "target": "option",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "preview"
+      },
+      "preview": {
+        "kind": "click",
+        "target": "preview",
+        "effect": {
+          "target": "status",
+          "field": "value",
+          "changedSince": "preview"
+        },
+        "next": "wait"
+      },
+      "wait": {
+        "kind": "wait",
+        "all": [
+          {
+            "target": "status",
+            "field": "value",
+            "changedSince": "preview"
+          },
+          {
+            "target": "status",
+            "field": "value",
+            "contains": {
+              "literal": "图像信息"
+            }
+          },
+          {
+            "target": "status",
+            "field": "value",
+            "contains": {
+              "input": "board"
+            }
+          },
+          {
+            "target": "status",
+            "field": "value",
+            "contains": {
+              "literal": "PNG"
+            }
+          },
+          {
+            "target": "status",
+            "field": "value",
+            "contains": {
+              "input": "scale"
+            }
+          }
+        ],
+        "timeoutMs": 10000,
+        "onReady": "info",
+        "onTimeout": "pause",
+        "onUnknown": "pause"
+      },
+      "info": {
+        "kind": "click",
+        "target": "info",
+        "effect": {
+          "target": "info",
+          "field": "exists",
+          "equals": {
+            "literal": false
+          }
+        },
+        "next": "readResult"
+      },
+      "readResult": {
+        "kind": "read",
+        "target": "status",
+        "field": "value",
+        "output": "previewText",
+        "next": "done"
+      },
+      "done": {
+        "kind": "finish",
+        "outcome": "success",
+        "verify": [
+          {
+            "target": "status",
+            "field": "value",
+            "changedSince": "preview"
+          },
+          {
+            "target": "status",
+            "field": "value",
+            "contains": {
+              "literal": "图像信息"
+            }
+          },
+          {
+            "target": "status",
+            "field": "value",
+            "contains": {
+              "input": "board"
+            }
+          },
+          {
+            "target": "status",
+            "field": "value",
+            "contains": {
+              "literal": "PNG"
+            }
+          },
+          {
+            "target": "status",
+            "field": "value",
+            "contains": {
+              "input": "scale"
+            }
+          }
+        ]
+      },
+      "pause": {
+        "kind": "finish",
+        "outcome": "pause",
+        "verify": [],
+        "reason": "界面不完整、条件不匹配或等待超时"
+      }
+    }
+  },
+  "subplans": {},
+  "source": {
+    "name": "公开 UIA 字段候选；native 快照待验证"
+  }
+}

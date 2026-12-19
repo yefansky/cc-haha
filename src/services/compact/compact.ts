@@ -1,3 +1,4 @@
+import { prepareCompactHandoff } from './handoff.js'
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
@@ -9,7 +10,7 @@ const sessionTranscriptModule = feature('KAIROS')
 
 import { APIUserAbortError } from '@anthropic-ai/sdk'
 import { markPostCompaction } from 'src/bootstrap/state.js'
-import { getInvokedSkillsForAgent } from '../../bootstrap/state.js'
+import { getInvokedSkillsForAgent, isSessionPersistenceDisabled } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
@@ -74,6 +75,7 @@ import {
 } from '../../utils/sessionActivity.js'
 import { processSessionStartHooks } from '../../utils/sessionStart.js'
 import {
+  getAgentTranscriptPath,
   getTranscriptPath,
   reAppendSessionMetadata,
 } from '../../utils/sessionStorage.js'
@@ -430,6 +432,7 @@ export async function compactConversation(
       throw new Error(ERROR_MESSAGE_NOT_ENOUGH_MESSAGES)
     }
 
+    const handoff = await prepareCompactHandoff(messages, context)
     const preCompactTokenCount = tokenCountWithEstimation(messages)
 
     const appState = context.getAppState()
@@ -642,14 +645,15 @@ export async function compactConversation(
       ].sort()
     }
 
-    const transcriptPath = getTranscriptPath()
+    const transcriptPath = isSessionPersistenceDisabled() ? undefined
+      : context.agentId ? getAgentTranscriptPath(context.agentId) : getTranscriptPath()
     const summaryMessages: UserMessage[] = [
       createUserMessage({
         content: getCompactUserSummaryMessage(
           summary,
           suppressFollowUpQuestions,
           transcriptPath,
-        ),
+        ) + '\n\n' + handoff,
         isCompactSummary: true,
         isVisibleInTranscriptOnly: true,
       }),
@@ -839,6 +843,7 @@ export async function partialCompactConversation(
       )
     }
 
+    const handoff = await prepareCompactHandoff(allMessages, context)
     const preCompactTokenCount = tokenCountWithEstimation(allMessages)
 
     context.onCompactProgress?.({
@@ -1059,10 +1064,11 @@ export async function partialCompactConversation(
       ].sort()
     }
 
-    const transcriptPath = getTranscriptPath()
+    const transcriptPath = isSessionPersistenceDisabled() ? undefined
+      : context.agentId ? getAgentTranscriptPath(context.agentId) : getTranscriptPath()
     const summaryMessages: UserMessage[] = [
       createUserMessage({
-        content: getCompactUserSummaryMessage(summary, false, transcriptPath),
+        content: getCompactUserSummaryMessage(summary, false, transcriptPath) + '\n\n' + handoff,
         isCompactSummary: true,
         ...(messagesToKeep.length > 0
           ? {

@@ -477,6 +477,7 @@ export function ActiveSession() {
       dismissedBackgroundTaskKeys,
       agentNotifications: Object.values(agentTaskNotifications),
       teamMembers: activityTeamMembers,
+      withdrawnToolIds: sessionState?.withdrawnToolIds,
     })
   }, [
     activeTabId,
@@ -489,9 +490,10 @@ export function ActiveSession() {
     dismissedBackgroundTaskKeys,
     messages,
     trackedTaskSessionId,
+    sessionState?.withdrawnToolIds,
   ])
   const hasVisibleActivity = activityModel ? hasVisibleSessionActivity(activityModel) : false
-  const hasAutoOpenActivity = activityModel ? activityModel.badgeCount > 0 : false
+  const hasAutoOpenActivity = activityModel?.shouldAutoOpen ?? false
 
   useEffect(() => {
     if (!activeTabId || isMemberSession || !isSessionTabState(activeTabId, activeTabType)) return

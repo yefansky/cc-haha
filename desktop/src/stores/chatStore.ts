@@ -3,7 +3,7 @@ import { buildRendererDebugSnapshot, installRendererDebugObservation } from '../
 import { create, type StoreApi } from 'zustand'
 import { isModelReasoningEffort } from '../../../src/shared/modelReasoning'
 import { wsManager } from '../api/websocket'
-import { sessionsApi } from '../api/sessions'
+import { sessionsApi, type HistoryCutMetadata } from '../api/sessions'
 import { useTeamStore } from './teamStore'
 import { useSessionStore } from './sessionStore'
 import { useSettingsStore } from './settingsStore'
@@ -214,6 +214,9 @@ export type PerSessionState = {
   pendingBackgroundTaskStopFailures?: Record<string, string>
   stopAllSubagentsRequested?: boolean
   historyMutationEpoch?: number
+  rewindRevision?: number
+  withdrawnToolIds?: ReadonlySet<string>
+  withdrawnTaskIds?: ReadonlySet<string>
   suppressNextTaskNotificationResponse?: boolean
   replaceHistoryOnCompletion?: boolean
   activeGoal?: ActiveGoalState | null
@@ -900,6 +903,11 @@ type ChatStore = {
   stopBackgroundTask: (sessionId: string, taskId: string) => void
   loadHistory: (sessionId: string, options?: { forceTranscriptBase?: boolean }) => Promise<void>
   loadOlderHistory: (sessionId: string) => Promise<void>
+  applyHistoryCut: (sessionId: string, cut: HistoryCutMetadata & {
+    removedMessageIds?: string[]
+    targetUserMessageId?: string
+    uiMessageId?: string
+  }) => boolean
   reloadHistory: (
     sessionId: string,
     guard?: {
@@ -1304,9 +1312,19 @@ function appendOrUpdateTailCompactSummary(
   update: Partial<Omit<CompactSummaryMessage, 'id' | 'type' | 'timestamp'>>,
   timestamp: number,
 ): UIMessage[] {
-  const existingIndex = messages.length - 1
+  // User messages can arrive between two status events for one compaction.
+  const active = messages.findLastIndex(m => m.type === 'compact_summary' && m.phase === 'compacting')
+  let existingIndex = active >= 0 ? active : messages.length - 1
+  // The summary packet may follow a queued user message.
+  if (active < 0 && update.summary) {
+    let cursor = existingIndex
+    while (cursor >= 0 && messages[cursor]?.type === 'user_text') cursor--
+    const boundary = messages[cursor]
+    if (boundary?.type === 'compact_summary' && !boundary.summary) existingIndex = cursor
+  }
   const existingMessage = messages[existingIndex]
-  if (existingMessage?.type === 'compact_summary') {
+  if (existingMessage?.type === 'compact_summary' && (active >= 0 || update.phase !== 'compacting') &&
+      !(update.boundaryId && existingMessage.boundaryId && update.boundaryId !== existingMessage.boundaryId)) {
     const existing = existingMessage
     const next: CompactSummaryMessage = {
       ...existing,
@@ -1333,12 +1351,9 @@ function appendOrUpdateTailCompactSummary(
   ]
 }
 
-function dropTailCompactingCompactSummary(messages: UIMessage[]): UIMessage[] {
-  const tail = messages[messages.length - 1]
-  if (tail?.type === 'compact_summary' && tail.phase === 'compacting') {
-    return messages.slice(0, -1)
-  }
-  return messages
+function dropPendingCompactSummaries(messages: UIMessage[]): UIMessage[] {
+  const keep = (m: UIMessage) => m.type !== 'compact_summary' || m.phase !== 'compacting'
+  return messages.every(keep) ? messages : messages.filter(keep)
 }
 
 function upsertBackgroundTaskMessage(
@@ -1794,6 +1809,27 @@ function reconcileReplacedTranscriptInteractions(
   }
 }
 
+function retainTasksBeforeEdit(session: PerSessionState, index: number): Partial<PerSessionState> {
+  const removed = new Set<string>()
+  const removedTasks = new Set<string>()
+  const retainedTools = new Set(session.messages.slice(0, index).flatMap(message =>
+    message.type === 'tool_use' ? [message.toolUseId] : []))
+  for (const message of session.messages.slice(index)) {
+    if (message.type === 'tool_use') removed.add(message.toolUseId)
+    if (message.type === 'background_task' &&
+        !(message.task.toolUseId && retainedTools.has(message.task.toolUseId))) {
+      removedTasks.add(message.task.taskId)
+    }
+  }
+  const tasks = Object.entries(session.backgroundAgentTasks ?? {}).filter(([id, task]) =>
+    task.status === 'running' || (!removedTasks.has(id) && !(task.toolUseId && removed.has(task.toolUseId))))
+  return {
+    backgroundAgentTasks: Object.fromEntries(tasks),
+    agentTaskNotifications: Object.fromEntries(Object.entries(session.agentTaskNotifications).filter(
+      ([toolId, task]) => !removed.has(toolId) && !removedTasks.has(task.taskId))),
+  }
+}
+
 function reconcileCompletedTranscriptHistory(
   get: () => ChatStore,
   sessionId: string,
@@ -2012,6 +2048,8 @@ async function fetchAndMapSessionHistory(
     messages,
     taskNotifications,
     transcriptMessageCount,
+    revision,
+    compactCount,
     hasMoreBefore,
     nextBeforeId,
   } = await sessionsApi.getMessages(sessionId, params)
@@ -2022,6 +2060,8 @@ async function fetchAndMapSessionHistory(
   }
   return {
     transcriptMessageCount,
+    revision,
+    compactCount,
     hasMoreBefore: hasMoreBefore === true,
     nextBeforeId: nextBeforeId ?? null,
     rawMessages: messages,
@@ -2401,10 +2441,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       ? sessionTasks.map((t) => ({ id: t.id, subject: t.subject, status: t.status, activeForm: t.activeForm }))
       : []
 
-    if (!isMemberSession && allTasksDone) {
-      void taskStore.resetCompletedTasks(sessionId)
-    }
-
     if (!isMemberSession) {
       updateOptimisticSessionTitle(sessionId, userFacingContent || content.trim())
     }
@@ -2424,7 +2460,10 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       const newMessages = replaceFromIndex < 0 && pendingAssistantText.trim()
         ? appendAssistantTextMessage(retainedMessages, pendingAssistantText, now)
         : [...retainedMessages]
-      if (!isMemberSession && allTasksDone) {
+      const previousSummary = [...newMessages].reverse().find((message) => message.type === 'task_summary')
+      const alreadySummarized = previousSummary?.type === 'task_summary' &&
+        JSON.stringify(previousSummary.tasks) === JSON.stringify(completedTaskSummary)
+      if (!isMemberSession && allTasksDone && !alreadySummarized) {
         newMessages.push({
           id: nextId(),
           type: 'task_summary',
@@ -2457,7 +2496,10 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           [sessionId]: {
             ...session,
             ...(replaceFromIndex >= 0
-              ? reconcileReplacedTranscriptInteractions(session, retainedMessages)
+              ? {
+                  ...reconcileReplacedTranscriptInteractions(session, retainedMessages),
+                  ...retainTasksBeforeEdit(session, replaceFromIndex),
+                }
               : {}),
             messages: newMessages,
             chatState: 'thinking',
@@ -2884,7 +2926,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       !hasRenderedConversationText &&
       !hasLiveSubagentActivity
     )
-    const requestedMutationEpoch = get().sessions[sessionId]?.historyMutationEpoch ?? 0
+    let requestedMutationEpoch = get().sessions[sessionId]?.historyMutationEpoch ?? 0
     let load!: Promise<void>
     load = (async () => {
       try {
@@ -2900,6 +2942,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         })
         const {
           transcriptMessageCount,
+          revision,
+          compactCount,
           hasMoreBefore,
           nextBeforeId,
           uiMessages,
@@ -2910,13 +2954,27 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           hasMessagesAfterTaskCompletion,
           tokenUsage,
         } = await fetchAndMapSessionHistory(sessionId)
+        const previousRevision = get().sessions[sessionId]?.rewindRevision ?? 0
+        if (revision !== undefined && revision < previousRevision) {
+          set(state => ({ sessions: updateSessionIn(state.sessions, sessionId, () => ({ historyStatus: 'ready' })) }))
+          return
+        }
+        const changedTimeline = revision !== undefined && revision > previousRevision
+        if (changedTimeline && get().sessions[sessionId]?.messages.length &&
+            get().sessions[sessionId]?.chatState === 'idle' &&
+            (get().sessions[sessionId]?.historyMutationEpoch ?? 0) === requestedMutationEpoch) {
+          // Reconnection may have missed the rewind broadcast. Never merge a
+          // known older cached window into this newer server snapshot.
+          get().applyHistoryCut(sessionId, { revision, compactCount })
+          requestedMutationEpoch = get().sessions[sessionId]?.historyMutationEpoch ?? 0
+        }
         const expectedMessageCount = useSessionStore.getState().sessions
           .find((session) => session.id === sessionId)?.messageCount
         // Integrity uses full transcriptMessageCount, not the paged messages.length.
         if (
           expectedMessageCount !== undefined &&
           transcriptMessageCount !== undefined &&
-          transcriptMessageCount < expectedMessageCount
+          !changedTimeline && transcriptMessageCount < expectedMessageCount
         ) {
           set((state) => ({
             sessions: updateSessionIn(state.sessions, sessionId, () => ({
@@ -2968,6 +3026,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
                 messages,
               )
               return {
+                ...(changedTimeline ? { rewindRevision: revision, compactCount } : {}),
                 historyStatus: 'ready',
                 historyError: null,
                 historyHasMoreBefore: retainedOlder
@@ -2996,6 +3055,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             )
             const messages = mergeBackgroundTaskMessages(uiMessages, backgroundAgentTasks)
             return {
+              ...(changedTimeline ? { rewindRevision: revision, compactCount } : {}),
               historyStatus: 'ready',
               historyError: null,
               historyHasMoreBefore: hasMoreBefore,
@@ -3018,6 +3078,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           return
         }
         historyLoadAbortRetries.delete(sessionId)
+        if (revision && revision > 0) useCLITaskStore.getState().followTranscript?.(sessionId)
         // Newest page is visible; keep fetching older pages one-by-one in the background.
         scheduleBackgroundHistoryBackfill(get, sessionId)
         if (lastTodos && lastTodos.length > 0) {
@@ -3103,7 +3164,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         const current = state.sessions[sessionId]
         if (!current) return state
         // Drop the load if the user switched away or a full reload replaced the window.
-        if (current.historyBeforeId !== beforeId) {
+        if (current.historyBeforeId !== beforeId || current.rewindRevision !== session.rewindRevision) {
           return {
             sessions: updateSessionIn(state.sessions, sessionId, () => ({
               historyLoadingOlder: false,
@@ -3160,6 +3221,77 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     }
   },
 
+  applyHistoryCut: (sessionId, cut) => {
+    const current = get().sessions[sessionId]
+    if (!current || (cut.revision !== undefined && current.rewindRevision !== undefined &&
+      cut.revision <= current.rewindRevision)) return false
+    const removed = new Set(cut.removedMessageIds)
+    const tools = new Set([...current.withdrawnToolIds ?? [], ...cut.removedToolUseIds ?? []])
+    const tasks = new Set([...current.withdrawnTaskIds ?? [], ...cut.removedTaskIds ?? []])
+    const index = current.messages.findIndex(m => m.id === cut.uiMessageId || removed.has(m.id) ||
+      (m.type === 'user_text' && !!m.transcriptMessageId &&
+        (m.transcriptMessageId === cut.targetUserMessageId || removed.has(m.transcriptMessageId))))
+    // If the cut is outside the paged window, nothing in that window is proven
+    // to be retained. Reload from the server rather than showing future text.
+    const retained = current.messages.slice(0, Math.max(0, index))
+    for (const m of index < 0 ? [] : current.messages.slice(index)) {
+      if (m.type === 'tool_use') tools.add(m.toolUseId)
+    }
+    for (const task of Object.values(current.backgroundAgentTasks ?? {})) {
+      if (task.toolUseId && tools.has(task.toolUseId)) tasks.add(task.taskId)
+    }
+    if (current.elapsedTimer) clearInterval(current.elapsedTimer)
+    clearPendingDelta(sessionId)
+    clearPendingToolInputDelta(sessionId)
+    clearPendingTaskToolUseIds(sessionId)
+    clearPendingToolParentUseIds(sessionId)
+    wsManager.discardTurnOutbox?.(sessionId)
+    historyReloadGenerations.set(sessionId, (historyReloadGenerations.get(sessionId) ?? 0) + 1)
+    const messages = markPendingToolUseMessagesStopped(retained.filter(m => m.type !== 'background_task' &&
+      !(m.type === 'compact_summary' && m.phase === 'compacting')))
+    const stopped: Record<string, BackgroundAgentTask> = {}
+    for (const task of Object.values(current.backgroundAgentTasks ?? {})) {
+      if (task.status !== 'running' || tasks.has(task.taskId) || !task.toolUseId ||
+          !messages.some(m => m.type === 'tool_use' && m.toolUseId === task.toolUseId)) continue
+      // Do not retain the old output, file links, usage or summary.
+      stopped[task.taskId] = {
+        taskId: task.taskId, toolUseId: task.toolUseId, taskType: task.taskType,
+        status: 'stopped', startedAt: task.startedAt, updatedAt: Date.now(),
+      }
+    }
+    set(state => ({ sessions: updateSessionIn(state.sessions, sessionId, session => ({
+      ...reconcileReplacedTranscriptInteractions(session, messages),
+      messages, chatState: 'idle', activeThinkingId: null, activeToolUseId: null,
+      activeToolName: null, streamingText: '', streamingToolInput: '', streamingResponseChars: 0,
+      elapsedTimer: null, elapsedSeconds: 0, statusVerb: '', apiRetry: null, streamingFallback: null,
+      streamAttemptStartIndex: undefined, streamAttemptStartResponseChars: undefined,
+      tokenUsage: { input_tokens: 0, output_tokens: 0 },
+      compactCount: cut.compactCount ?? messages.filter(m => m.type === 'compact_summary').length,
+      rewindRevision: cut.revision ?? (session.rewindRevision ?? 0) + 1,
+      withdrawnToolIds: tools, withdrawnTaskIds: tasks,
+      historyMutationEpoch: (session.historyMutationEpoch ?? 0) + 1,
+      queuedUserMessages: [], runtimeGuideMessageId: undefined, activeGoal: null,
+      agentTaskNotifications: {}, subagentProgress: {}, backgroundAgentTasks: stopped,
+      historyBeforeId: null, historyHasMoreBefore: false, historyLoadingOlder: false,
+      historyStatus: 'ready', historyError: null,
+      stoppingBackgroundTaskIds: {}, pendingBackgroundTaskStopFailures: {},
+      stopAllSubagentsRequested: false, suppressNextTaskNotificationResponse: false,
+      replaceHistoryOnCompletion: false,
+    })) }))
+    useCLITaskStore.getState().followTranscript?.(sessionId)
+    useCLITaskStore.getState().setTasksFromTodos([], sessionId)
+    const tabs = useTabStore.getState()
+    for (const tab of tabs.tabs ?? []) {
+      if (tab.type !== 'subagent' || tab.sourceSessionId !== sessionId) continue
+      if ((tab.subagentToolUseId && tools.has(tab.subagentToolUseId)) ||
+          (tab.subagentTaskId && tasks.has(tab.subagentTaskId))) {
+        if (tab.sessionId !== tabs.activeTabId) tabs.closeTab(tab.sessionId)
+      }
+    }
+    tabs.updateTabStatus(sessionId, 'idle')
+    return true
+  },
+
   reloadHistory: async (sessionId, guard) => {
     const reloadGeneration = (historyReloadGenerations.get(sessionId) ?? 0) + 1
     historyReloadGenerations.set(sessionId, reloadGeneration)
@@ -3197,12 +3329,18 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         const session = state.sessions[sessionId]
         if (!session) return state
         if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+        // An explicit rewind replaces the persisted timeline. Guarded reloads
+        // also serve reconnects, where unpersisted live events must survive.
+        const currentTasks = session.backgroundAgentTasks ?? {}
         const backgroundAgentTasks = mergeBackgroundAgentTaskRecords(
-          session.backgroundAgentTasks ?? {},
+          guard ? currentTasks : Object.fromEntries(Object.entries(currentTasks).filter(([, task]) =>
+            task.status === 'running' || Boolean(restoredBackgroundTasks[task.taskId]))),
           restoredBackgroundTasks,
         )
-        // Prefer not to wipe already-loaded older pages on a latest-page refresh.
-        const retainedHistory = retainOlderLoadedHistory(session.messages, uiMessages)
+        const retainedHistory = !guard && !hasMoreBefore ? uiMessages : retainOlderLoadedHistory(
+          guard ? session.messages : session.messages.filter(message => message.type !== 'background_task'),
+          uiMessages,
+        )
         const messages = mergeBackgroundTaskMessages(retainedHistory, backgroundAgentTasks)
         const retainedOlder = retainedHistory.length > uiMessages.length
         historyApplied = true
@@ -3218,7 +3356,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
               : nextBeforeId,
             historyLoadingOlder: false,
             activeGoal,
-            agentTaskNotifications: { ...restoredNotifications, ...session.agentTaskNotifications },
+            agentTaskNotifications: guard ? { ...restoredNotifications, ...session.agentTaskNotifications } : restoredNotifications,
             backgroundAgentTasks,
             ...reconcileReplacedTranscriptInteractions(session, retainedHistory),
             tokenUsage: tokenUsage ?? session.tokenUsage,
@@ -3512,6 +3650,30 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   },
 
   handleServerMessage: (sessionId, msg) => {
+    const previous = get().sessions[sessionId]
+    const revision = (msg as { revision?: number }).revision
+    if (revision !== undefined && previous?.rewindRevision !== undefined &&
+        revision < previous.rewindRevision) return
+    if (msg.type === 'system_notification' && msg.data && typeof msg.data === 'object') {
+      const data = msg.data as Record<string, unknown>
+      if (msg.subtype === 'session_rewound') {
+        if (data.mode === 'files' || !Number.isSafeInteger(data.revision)) return
+        const ids = (value: unknown) => Array.isArray(value) ? value.filter(x => typeof x === 'string') : []
+        if (get().applyHistoryCut(sessionId, {
+          revision: data.revision as number,
+          compactCount: typeof data.compactCount === 'number' ? data.compactCount : undefined,
+          removedMessageIds: ids(data.removedMessageIds), removedToolUseIds: ids(data.removedToolUseIds),
+          removedTaskIds: ids(data.removedTaskIds),
+        })) {
+          void get().reloadHistory(sessionId, { messages: get().sessions[sessionId]?.messages ?? [] })
+        }
+        return
+      }
+      const toolId = data.tool_use_id ?? data.toolUseId
+      const taskId = data.task_id ?? data.taskId
+      if ((typeof toolId === 'string' && previous?.withdrawnToolIds?.has(toolId)) ||
+          (typeof taskId === 'string' && previous?.withdrawnTaskIds?.has(taskId))) return
+    }
     const update = (updater: (session: PerSessionState) => Partial<PerSessionState>) => {
       set((s) => ({ sessions: updateSessionIn(s.sessions, sessionId, updater) }))
     }
@@ -3676,7 +3838,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
               Date.now(),
             )
           } else {
-            nextMessages = dropTailCompactingCompactSummary(nextMessages)
+            nextMessages = dropPendingCompactSummaries(nextMessages)
           }
           return {
             chatState: preserveStreamingTurn ? 'streaming' : msg.state,
@@ -3704,6 +3866,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         if (msg.state !== 'idle') ensureElapsedTimer()
         if (msg.state === 'idle') {
           clearElapsedTimer()
+          const stopped = get().sessions[sessionId]
+          // A mobile client may have missed terminal events while suspended.
+          // Idle alone cannot prove that a background agent has stopped.
+          if (stopped?.stopAllSubagentsRequested && hasRunningSubagentTasks(stopped.backgroundAgentTasks)) {
+            void get().reloadHistory(sessionId, {
+              messages: stopped.messages,
+              backgroundAgentTasks: stopped.backgroundAgentTasks,
+            })
+          }
         }
         // Sync tab status
         useTabStore.getState().updateTabStatus(
@@ -4640,7 +4811,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           if (pendingText.trim()) {
             newMessages = appendAssistantTextMessage(newMessages, pendingText, Date.now())
           }
-          newMessages = dropTailCompactingCompactSummary(newMessages)
+          newMessages = dropPendingCompactSummaries(newMessages)
           newMessages = [
             ...newMessages,
             {
@@ -4802,7 +4973,9 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         }
         if (msg.subtype === 'compact_boundary') {
           const metadata = compactMetadataFromUnknown(msg.data)
-          update((session) => ({
+          const boundaryId = msg.data && typeof msg.data === 'object' && typeof (msg.data as Record<string, unknown>).boundaryId === 'string'
+            ? (msg.data as Record<string, unknown>).boundaryId as string : undefined
+          update((session) => boundaryId && session.messages.some(m => m.type === 'compact_summary' && m.boundaryId === boundaryId) ? session : ({
             chatState: session.chatState === 'compacting' ? 'thinking' : session.chatState,
             statusVerb: session.chatState === 'compacting' ? '' : session.statusVerb,
             compactCount: (session.compactCount ?? 0) + 1,
@@ -4813,6 +4986,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
                   ? msg.message
                   : 'Context compacted',
                 phase: 'complete',
+                ...(boundaryId ? { boundaryId } : {}),
                 ...metadata,
               },
               Date.now(),
@@ -4879,6 +5053,12 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         }
         if ((msg.subtype === 'task_started' || msg.subtype === 'task_progress') && msg.data && typeof msg.data === 'object') {
           const taskEvent = normalizeBackgroundAgentTaskEvent(msg.data, msg.subtype)
+          if (taskEvent && msg.subtype === 'task_progress' && get().sessions[sessionId]?.stopAllSubagentsRequested) {
+            const previous = get().sessions[sessionId]?.backgroundAgentTasks?.[taskEvent.taskId]
+            if (previous && previous.status !== 'running' &&
+                (previous.taskType === 'local_agent' || previous.taskType === 'remote_agent') &&
+                (!taskEvent.toolUseId || previous.toolUseId === taskEvent.toolUseId)) break
+          }
           if (taskEvent) {
             const now = Date.now()
             let shouldUpdateIdleTabStatus = false
@@ -6384,7 +6564,7 @@ export function mapHistoryMessagesToUiMessages(
       if (msg.content.trim() === 'Conversation compacted' || msg.content.trim() === 'Context compacted') {
         const compactMessages = appendOrUpdateTailCompactSummary(
           uiMessages,
-          { title: 'Context compacted', phase: 'complete' },
+          { title: 'Context compacted', phase: 'complete', ...(msg.id ? { boundaryId: msg.id } : {}) },
           timestamp,
         )
         uiMessages.splice(0, uiMessages.length, ...compactMessages)

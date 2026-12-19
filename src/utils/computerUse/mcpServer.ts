@@ -1,4 +1,5 @@
 import { buildUnifiedComputerUseTools } from './unifiedProtocol.js'
+import { buildFindPlansTool, buildRunPlanTool } from './planTool.js'
 import {
   buildComputerUseTools,
   createComputerUseMcpServer,
@@ -77,7 +78,7 @@ export async function createComputerUseMcpServerForCli(): Promise<
   server.setRequestHandler(ListToolsRequestSchema, async () =>
     adapter.isDisabled() ? { tools: [] } : { tools: [
       ...tools.filter(tool => !isProductDesktopEnabled() || tool.name !== 'computer_batch'),
-      ...(isProductDesktopEnabled() ? buildUnifiedComputerUseTools() : []),
+      ...(isProductDesktopEnabled() ? [...buildUnifiedComputerUseTools(), buildRunPlanTool(), buildFindPlansTool()] : []),
       ...(isProductDesktopEnabled() ? [{
         name: 'desktop',
         description: 'Windows native desktop automation. When computer control is enabled, keyboard, mouse and screenshots operate on the current desktop without per-application grants. For predictable sequences use batch in one call; request another observation only when needed to choose the next action. Physical input commands select headed mode by default. Direct clipboard read/write retain their explicit flags. args are native CLI argument strings; use command with --help to inspect exact syntax. Commands: ' + AGENT_DESKTOP_COMMANDS.join(', '),

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import '@testing-library/jest-dom/vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -19,8 +19,16 @@ vi.mock('../workspace/WorkspaceReadonlyComparisonSurface', () => ({
 }))
 
 import { DiffViewer } from './DiffViewer'
+import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 
 describe('DiffViewer', () => {
+  it('opens the current file in the owning session from the path', () => {
+    const openPreview = vi.spyOn(useWorkspacePanelStore.getState(), 'openPreview').mockResolvedValue(undefined as never)
+    render(<DiffViewer sessionId="session-1" filePath="C:/folder/file.ts" oldString="old" newString="new" />)
+    fireEvent.click(screen.getByRole('button', { name: 'C:/folder/file.ts' }))
+    expect(openPreview).toHaveBeenCalledWith('session-1', 'C:/folder/file.ts', 'file')
+    openPreview.mockRestore()
+  })
   it('renders replacement statistics from paired changed rows in production SSR', () => {
     const markup = renderToStaticMarkup(
       <DiffViewer

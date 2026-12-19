@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallBlock } from './ToolCallBlock'
@@ -7,6 +7,7 @@ import { PermissionDialog } from './PermissionDialog'
 import { useChatStore } from '../../stores/chatStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useTabStore } from '../../stores/tabStore'
+import { useWorkspacePanelStore } from '../../stores/workspacePanelStore'
 import type { UIMessage } from '../../types/chat'
 
 describe('chat blocks', () => {
@@ -14,6 +15,20 @@ describe('chat blocks', () => {
     useSettingsStore.setState({ locale: 'en' })
     useTabStore.setState({ activeTabId: 'active-tab', tabs: [{ sessionId: 'active-tab', title: 'Test', type: 'session' as const, status: 'idle' }] })
     useChatStore.setState({ sessions: {} })
+  })
+
+  it.each([
+    ['Edit', { file_path: 'C:/work/示例.md', old_string: 'old', new_string: 'new' }],
+    ['Write', { file_path: 'C:/work/示例.md', content: 'new' }],
+  ])('opens the %s file in its owning session', (toolName, input) => {
+    const openPreview = vi.spyOn(useWorkspacePanelStore.getState(), 'openPreview').mockResolvedValue(undefined as never)
+    try {
+      render(<ToolCallBlock sessionId="owner-session" toolName={toolName} input={input} defaultExpanded />)
+      fireEvent.click(screen.getByRole('button', { name: 'C:/work/示例.md' }))
+      expect(openPreview).toHaveBeenCalledWith('owner-session', 'C:/work/示例.md', 'file')
+    } finally {
+      openPreview.mockRestore()
+    }
   })
 
   it('keeps thinking collapsed by default', () => {
