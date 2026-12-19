@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -42,6 +43,10 @@ public final class MainActivity extends Activity {
     private boolean switchingAccount;
     private String helper;
     private String backHelper;
+    private String cursorDeviceHelper;
+    private TextView title;
+    private Button history;
+    private boolean mainFrameFailed;
     private boolean backPending;
 
     static boolean trusted(Uri uri) {
@@ -78,6 +83,13 @@ public final class MainActivity extends Activity {
             while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
             backHelper = bytes.toString("UTF-8");
         } catch (java.io.IOException e) { backHelper = ""; }
+        try (java.io.InputStream input = getAssets().open("cursor-device-helper.js")) {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+            cursorDeviceHelper = bytes.toString("UTF-8");
+        } catch (java.io.IOException e) { cursorDeviceHelper = ""; }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setBackgroundColor(Color.rgb(255, 248, 236));
@@ -95,14 +107,15 @@ public final class MainActivity extends Activity {
         });
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
+        title = new TextView(this);
         title.setGravity(Gravity.CENTER_VERTICAL); title.setText("cc-haha"); title.setTextSize(18); title.setTextColor(Color.rgb(64, 48, 38));
+        title.setSingleLine(true); title.setEllipsize(TextUtils.TruncateAt.END);
         title.setPadding(dp(16), 0, 0, 0);
         bar.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
         Button home = new Button(this, null, android.R.attr.borderlessButtonStyle); home.setText("管理页"); home.setContentDescription("返回设备管理页");
         home.setOnClickListener(v -> openManagement());
         bar.addView(home, new LinearLayout.LayoutParams(dp(78), dp(48)));
-        Button history = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        history = new Button(this, null, android.R.attr.borderlessButtonStyle);
         history.setText("缓存");
         history.setContentDescription("会话缓存");
         history.setOnClickListener(v -> reading.showHistory());
@@ -143,6 +156,7 @@ public final class MainActivity extends Activity {
                         JSONObject value = new JSONObject(message.getData());
                         if ("logout".equals(value.optString("type"))) {
                             reading.clearAccount();
+                            clearLastCursor();
                             vault.clear(); pendingLogin = null;
                         } else if ("login".equals(value.optString("type"))
                             && "/gateway/login".equals(Uri.parse(view.getUrl()).getPath())
@@ -193,15 +207,17 @@ public final class MainActivity extends Activity {
                 }
                 return true;
             }
-            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { error.setVisibility(View.GONE); }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { mainFrameFailed = false; error.setVisibility(View.GONE); }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 if (!request.isForMainFrame()) return;
+                if (response.getStatusCode() >= 400) mainFrameFailed = true;
                 if (reading.failed(request.getUrl().toString(), response.getStatusCode())) return;
                 if (response.getStatusCode() == 401 && trusted(request.getUrl()) && !"/gateway/login".equals(request.getUrl().getPath())) {
                     view.post(() -> view.loadUrl(ORIGIN + "/gateway/login"));
                 } else if (response.getStatusCode() >= 500) error.setVisibility(View.VISIBLE);
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError failure) {
+                if (request.isForMainFrame()) mainFrameFailed = true;
                 if (request.isForMainFrame() && !reading.failed(request.getUrl().toString(), 0)) {
                     error.setVisibility(View.VISIBLE);
                 }
@@ -218,6 +234,21 @@ public final class MainActivity extends Activity {
                     pendingLogin = null;
                 }
                 view.evaluateJavascript(helper, null);
+                if ("/gateway/devices".equals(path) || "/gateway/new-device".equals(path)) {
+                    view.evaluateJavascript(cursorDeviceHelper, null);
+                    title.setText("cc-haha");
+                    history.setVisibility(View.VISIBLE);
+                }
+                if (!mainFrameFailed && path != null && devicePrefix(path) != null) {
+                    view.evaluateJavascript("(()=>document.querySelector('meta[name=\"cursor-h5\"][content=\"1\"]')!==null)()", result -> {
+                        if (!url.equals(view.getUrl())) return;
+                        if (!"true".equals(result) && !"false".equals(result)) return;
+                        boolean cursor = "true".equals(result);
+                        title.setText(cursor ? "Cursor" : "cc-haha");
+                        history.setVisibility(cursor ? View.GONE : View.VISIBLE);
+                        if (cursor) saveLastCursor(devicePrefix(path)); else clearLastCursor();
+                    });
+                }
                 if (switchingAccount && "/gateway/devices".equals(path)) {
                     switchingAccount = false;
                     view.evaluateJavascript("(()=>{const f=document.querySelector('form[action=\"/gateway/logout\"]');if(f){f.submit();return true;}return false;})()", found -> {
@@ -225,6 +256,8 @@ public final class MainActivity extends Activity {
                     });
                 } else if (switchingAccount && "/gateway/login".equals(path)) { switchingAccount = false; }
                 if ("/gateway/login".equals(path)) {
+                    clearLastCursor();
+                    title.setText("cc-haha"); history.setVisibility(View.VISIBLE);
                     // Never resubmit silently after a failed login. Prefill only; server still owns expiry and revocation.
                     JSONObject saved = vault.read();
                     if (saved != null) view.evaluateJavascript("(()=>{const f=document.querySelector('form[action=\"/gateway/login\"]');if(!f)return;const c=" + saved.toString()
@@ -233,12 +266,24 @@ public final class MainActivity extends Activity {
                 }
             }
         });
-        if (!reading.openLast() && (state == null || web.restoreState(state) == null)) openManagement();
+        String lastCursor = getPreferences(MODE_PRIVATE).getString("last_cursor_device", "");
+        if (lastCursor.matches("/device/cgk_[A-Za-z0-9_-]{16,64}")) {
+            title.setText("Cursor"); history.setVisibility(View.GONE);
+            if (state == null || web.restoreState(state) == null) web.loadUrl(ORIGIN + lastCursor + "/");
+        } else if (!reading.openLast() && (state == null || web.restoreState(state) == null)) openManagement();
     }
 
     private void openManagement() {
         reading.close();
         web.loadUrl(ORIGIN + "/gateway/devices");
+    }
+
+    private void saveLastCursor(String device) {
+        getPreferences(MODE_PRIVATE).edit().putString("last_cursor_device", device).apply();
+    }
+
+    private void clearLastCursor() {
+        getPreferences(MODE_PRIVATE).edit().remove("last_cursor_device").apply();
     }
 
     private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
@@ -254,6 +299,7 @@ public final class MainActivity extends Activity {
             if (item.getItemId() == 2) new AlertDialog.Builder(this).setMessage("退出当前账号并清除本机保存的密码？")
                 .setNegativeButton("取消", null).setPositiveButton("退出", (d, w) -> {
                     reading.clearAccount();
+                    clearLastCursor();
                     vault.clear(); pendingLogin = null; switchingAccount = true;
                     openManagement();
                 }).show();
