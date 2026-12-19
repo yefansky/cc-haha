@@ -68,6 +68,8 @@ import type { Stream } from 'src/utils/stream.js'
 import { EMPTY_USAGE } from 'src/services/api/logging.js'
 import {
   loadConversationForResume,
+  PendingRecallToolResumeError,
+  ResumeMessageNotFoundError,
   type TurnInterruptionState,
 } from 'src/utils/conversationRecovery.js'
 import type {
@@ -691,6 +693,7 @@ export async function runHeadless(
     messages: initialMessages,
     turnInterruptionState,
     agentSetting: resumedAgentSetting,
+    resumeBlocked,
   } = await loadInitialMessages(setAppState, {
     continue: options.continue,
     teleport: options.teleport,
@@ -701,6 +704,7 @@ export async function runHeadless(
     sessionStartHooksPromise: options.sessionStartHooksPromise,
     restoredWorkerState: structuredIO.restoredWorkerState,
   })
+  if (resumeBlocked) return
 
   // SessionStart hooks can emit initialUserMessage — the first user turn for
   // headless orchestrator sessions where stdin is empty and additionalContext
@@ -4872,6 +4876,7 @@ export function removeInterruptedMessage(
 
 type LoadInitialMessagesResult = {
   messages: Message[]
+  resumeBlocked?: true
   turnInterruptionState?: TurnInterruptionState
   agentSetting?: string
 }
@@ -4966,6 +4971,11 @@ async function loadInitialMessages(
       }
     } catch (error) {
       logError(error)
+      if (error instanceof PendingRecallToolResumeError) {
+        emitLoadError(error.message, options.outputFormat)
+        gracefulShutdownSync(1)
+        return { messages: [], resumeBlocked: true }
+      }
       gracefulShutdownSync(1)
       return { messages: [] }
     }
@@ -5162,6 +5172,16 @@ async function loadInitialMessages(
         agentSetting: result.agentSetting,
       }
     } catch (error) {
+      if (error instanceof ResumeMessageNotFoundError) {
+        emitLoadError(error.message, options.outputFormat)
+        gracefulShutdownSync(1)
+        return { messages: [] }
+      }
+      if (error instanceof PendingRecallToolResumeError) {
+        emitLoadError(error.message, options.outputFormat)
+        gracefulShutdownSync(1)
+        return { messages: [], resumeBlocked: true }
+      }
       logError(error)
       const errorMessage =
         error instanceof Error

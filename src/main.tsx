@@ -105,7 +105,7 @@ import { assertMinVersion } from './utils/autoUpdater.js';
 import { CLAUDE_IN_CHROME_SKILL_HINT, CLAUDE_IN_CHROME_SKILL_HINT_WITH_WEBBROWSER } from './utils/claudeInChrome/prompt.js';
 import { setupClaudeInChrome, shouldAutoEnableClaudeInChrome, shouldEnableClaudeInChrome } from './utils/claudeInChrome/setup.js';
 import { getContextWindowForModel } from './utils/context.js';
-import { loadConversationForResume } from './utils/conversationRecovery.js';
+import { loadConversationForResume, PendingRecallToolResumeError } from './utils/conversationRecovery.js';
 import { buildDeepLinkBanner } from './utils/deepLink/banner.js';
 import { hasNodeOption, isBareMode, isEnvTruthy, isInProtectedNamespace } from './utils/envUtils.js';
 import { refreshExampleCommands } from './utils/exampleCommands.js';
@@ -3213,6 +3213,7 @@ async function run(): Promise<CommanderCommand> {
           });
         }
         logError(error);
+        if (error instanceof PendingRecallToolResumeError) process.stderr.write(`${error.message}\n`);
         process.exit(1);
       }
     } else if (feature('DIRECT_CONNECT') && _pendingConnect?.url) {
@@ -3720,7 +3721,7 @@ async function run(): Promise<CommanderCommand> {
                 success: false
               });
               logError(error);
-              await exitWithError(root, `Unable to load transcript from file: ${options.resume}`, () => gracefulShutdown(1));
+              await exitWithError(root, error instanceof PendingRecallToolResumeError ? error.message : `Unable to load transcript from file: ${options.resume}`, () => gracefulShutdown(1));
             }
           }
         }
@@ -3762,7 +3763,7 @@ async function run(): Promise<CommanderCommand> {
             success: false
           });
           logError(error);
-          await exitWithError(root, `Failed to resume session ${sessionId}`);
+          await exitWithError(root, error instanceof PendingRecallToolResumeError ? error.message : `Failed to resume session ${sessionId}`);
         }
       }
 
