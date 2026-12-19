@@ -59,6 +59,8 @@ const CONTAINERS: Record<string, Classification> = {
   lastResolvedStartupWorkDirs: { kind: 'cleared' },
   legacyQueuedSessionChats: { kind: 'cleared' },
   pendingInterruptedTurnResults: { kind: 'cleared' },
+  planExecutionBridges: { kind: 'cleared' },
+  planExecutionProcessedMessages: { kind: 'not-session-state', reason: 'WeakSet keyed by raw CLI message objects; entries expire with their message identity and cannot be cleared per session.' },
   prewarmIdleTimers: { kind: 'cleared' },
   prewarmPendingSessions: { kind: 'cleared' },
   prewarmedSessions: { kind: 'cleared' },
