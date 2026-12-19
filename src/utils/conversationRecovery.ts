@@ -280,6 +280,13 @@ export type DeserializeResult = {
   turnInterruptionState: TurnInterruptionState
 }
 
+export class ResumeMessageNotFoundError extends Error {
+  constructor(messageUuid: string) {
+    super(Cannot resume: message  was not found in the conversation.)
+    this.name = 'ResumeMessageNotFoundError'
+  }
+}
+
 export class PendingRecallToolResumeError extends Error {
   constructor() {
     super('Cannot resume: an earlier tool operation has no recorded result. Verify the previous operation and current permission separately; do not retry directly. After verification, start a separate conversation from a reliable point.')
