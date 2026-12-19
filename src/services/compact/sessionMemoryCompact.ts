@@ -1,3 +1,5 @@
+import { prepareCompactHandoff } from './handoff.js'
+import type { ToolUseContext } from '../../Tool.js'
 /**
  * EXPERIMENT: Session memory compaction
  */
@@ -5,7 +7,6 @@
 import type { AgentId } from '../../types/ids.js'
 import type { HookResultMessage, Message } from '../../types/message.js'
 import { logForDebugging } from '../../utils/debug.js'
-import { isEnvTruthy } from '../../utils/envUtils.js'
 import { errorMessage } from '../../utils/errors.js'
 import {
   createCompactBoundaryMessage,
@@ -20,7 +21,6 @@ import { tokenCountFromLastAPIResponse } from '../../utils/tokens.js'
 import { extractDiscoveredToolNames } from '../../utils/toolSearch.js'
 import {
   getDynamicConfig_BLOCKS_ON_INIT,
-  getFeatureValue_CACHED_MAY_BE_STALE,
 } from '../analytics/growthbook.js'
 import { logEvent } from '../analytics/index.js'
 import {
@@ -401,34 +401,7 @@ export function calculateMessagesToKeepIndex(
  * Uses cached gate values to avoid blocking on Statsig initialization
  */
 export function shouldUseSessionMemoryCompaction(): boolean {
-  // Allow env var override for eval runs and testing
-  if (isEnvTruthy(process.env.ENABLE_CLAUDE_CODE_SM_COMPACT)) {
-    return true
-  }
-  if (isEnvTruthy(process.env.DISABLE_CLAUDE_CODE_SM_COMPACT)) {
-    return false
-  }
-
-  const sessionMemoryFlag = getFeatureValue_CACHED_MAY_BE_STALE(
-    'tengu_session_memory',
-    false,
-  )
-  const smCompactFlag = getFeatureValue_CACHED_MAY_BE_STALE(
-    'tengu_sm_compact',
-    false,
-  )
-  const shouldUse = sessionMemoryFlag && smCompactFlag
-
-  // Log flag states for debugging (ant-only to avoid noise in external logs)
-  if (process.env.USER_TYPE === 'ant') {
-    logEvent('tengu_sm_compact_flag_check', {
-      tengu_session_memory: sessionMemoryFlag,
-      tengu_sm_compact: smCompactFlag,
-      should_use: shouldUse,
-    })
-  }
-
-  return shouldUse
+  return true
 }
 
 /**
@@ -441,6 +414,7 @@ function createCompactionResultFromSessionMemory(
   hookResults: HookResultMessage[],
   transcriptPath: string,
   agentId?: AgentId,
+  handoff?: string,
 ): CompactionResult {
   const preCompactTokenCount = tokenCountFromLastAPIResponse(messages)
 
@@ -472,6 +446,8 @@ function createCompactionResultFromSessionMemory(
     const memoryPath = getSessionMemoryPath()
     summaryContent += `\n\nSome session memory sections were truncated for length. The full session memory can be viewed at: ${memoryPath}`
   }
+
+  if (handoff) summaryContent += '\n\n' + handoff
 
   const summaryMessages = [
     createUserMessage({
@@ -515,7 +491,11 @@ export async function trySessionMemoryCompaction(
   messages: Message[],
   agentId?: AgentId,
   autoCompactThreshold?: number,
+  context?: ToolUseContext,
 ): Promise<CompactionResult | null> {
+  // Session memory belongs to the main conversation, not a child sidechain.
+  // Let child agents use their independent normal compaction path instead.
+  if (agentId) return null
   if (!shouldUseSessionMemoryCompaction()) {
     return null
   }
@@ -588,6 +568,7 @@ export async function trySessionMemoryCompaction(
     // Get transcript path for the summary message
     const transcriptPath = getTranscriptPath()
 
+    const handoff = context ? await prepareCompactHandoff(messages, context) : 'Original history could not be verified. Do not assume the summary contains every constraint; ask for missing details.'
     const compactionResult = createCompactionResultFromSessionMemory(
       messages,
       sessionMemory,
@@ -595,6 +576,7 @@ export async function trySessionMemoryCompaction(
       hookResults,
       transcriptPath,
       agentId,
+      handoff,
     )
 
     const postCompactMessages = buildPostCompactMessages(compactionResult)
