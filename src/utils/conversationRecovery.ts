@@ -282,7 +282,7 @@ export type DeserializeResult = {
 
 export class ResumeMessageNotFoundError extends Error {
   constructor(messageUuid: string) {
-    super(Cannot resume: message  was not found in the conversation.)
+    super('Cannot resume: message ' + messageUuid + ' was not found in the conversation.')
     this.name = 'ResumeMessageNotFoundError'
   }
 }
