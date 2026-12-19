@@ -31,7 +31,9 @@ import {
   filterOrphanedThinkingOnlyMessages,
   filterUnresolvedToolUses,
   filterWhitespaceOnlyAssistantMessages,
+  getMessagesAfterCompactBoundary,
   isToolUseResultMessage,
+  isCompactBoundaryMessage,
   NO_RESPONSE_REQUESTED,
   normalizeMessages,
 } from './messages.js'
@@ -276,6 +278,36 @@ export type TurnInterruptionState =
 export type DeserializeResult = {
   messages: Message[]
   turnInterruptionState: TurnInterruptionState
+}
+
+export class PendingRecallToolResumeError extends Error {
+  constructor() {
+    super('Cannot resume: an earlier tool operation has no recorded result. Verify the previous operation and current permission separately; do not retry directly. After verification, start a separate conversation from a reliable point.')
+    this.name = 'PendingRecallToolResumeError'
+  }
+}
+
+export function assertNoPendingRecallToolForResume(messages: Message[]): void {
+  const active = getMessagesAfterCompactBoundary(messages)
+  const boundary = active[0]
+  if (!boundary || !isCompactBoundaryMessage(boundary) || !boundary.compactMetadata?.recallIndexV1) return
+  const pending = new Map<string, { sessionId?: string; agentId?: string; uuid: string }>()
+  const seen = new Set<string>()
+  for (const message of active) {
+    if (message.type !== 'assistant' && message.type !== 'user') continue
+    const row = message as typeof message & { sessionId?: string; agentId?: string; isSidechain?: boolean; isVirtual?: boolean; isSynthetic?: boolean; isMeta?: boolean; isVisibleInTranscriptOnly?: boolean; isApiErrorMessage?: boolean; sourceToolAssistantUUID?: string }
+    if (row.isSidechain || row.agentId || row.isVirtual || row.isSynthetic || row.isMeta || row.isVisibleInTranscriptOnly || row.isApiErrorMessage || row.message?.role !== row.type || !Array.isArray(row.message?.content)) continue
+    for (const block of row.message.content) {
+      if (row.type === 'assistant' && block?.type === 'tool_use') {
+        if (typeof block.id !== 'string' || !block.id.trim() || seen.has(block.id)) throw new PendingRecallToolResumeError()
+        seen.add(block.id); pending.set(block.id, { sessionId: row.sessionId, agentId: row.agentId, uuid: row.uuid })
+      } else if (row.type === 'user' && block?.type === 'tool_result' && typeof block.tool_use_id === 'string' && block.tool_use_id.trim()) {
+        const call = pending.get(block.tool_use_id)
+        if (call && call.sessionId === row.sessionId && call.agentId === row.agentId && (row.sourceToolAssistantUUID === undefined || row.sourceToolAssistantUUID === call.uuid)) pending.delete(block.tool_use_id)
+      }
+    }
+  }
+  if (pending.size) throw new PendingRecallToolResumeError()
 }
 
 /**
@@ -676,6 +708,13 @@ export async function loadConversationForResume(
       checkResumeConsistency(messages)
     }
 
+    // Cut at the requested message before filtering, then guard unresolved V1 calls.
+    if (options.resumeSessionAt) {
+      const index = messages!.findIndex(m => m.uuid === options.resumeSessionAt)
+      if (index < 0) throw new ResumeMessageNotFoundError(options.resumeSessionAt)
+      messages = messages!.slice(0, index + 1)
+    }
+    assertNoPendingRecallToolForResume(messages!)
     // Filter unsafe persisted payloads before any resume-side effects.
     messages = dropMalformedAttachments(recoverMalformedMessageBlocks(messages!))
 

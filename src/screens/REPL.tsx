@@ -173,7 +173,7 @@ import type { ProcessUserInputContext } from '../utils/processUserInput/processU
 import type { PastedContent } from '../utils/config.js';
 import { copyPlanForFork, copyPlanForResume, getPlanSlug, setPlanSlug } from '../utils/plans.js';
 import { clearSessionMetadata, resetSessionFilePointer, adoptResumedSessionFile, removeTranscriptMessage, restoreSessionMetadata, getCurrentSessionTitle, isEphemeralToolProgress, isLoggableMessage, saveWorktreeState, getAgentTranscript } from '../utils/sessionStorage.js';
-import { deserializeMessages } from '../utils/conversationRecovery.js';
+import { assertNoPendingRecallToolForResume, deserializeMessages, PendingRecallToolResumeError } from '../utils/conversationRecovery.js';
 import { extractReadFilesFromMessages, extractBashToolsFromMessages } from '../utils/queryHelpers.js';
 import { resetMicrocompactState } from '../services/compact/microCompact.js';
 import { runPostCompactCleanup } from '../services/compact/postCompactCleanup.js';
@@ -1736,6 +1736,7 @@ export function REPL({
     try {
       // Deserialize messages to properly clean up the conversation
       // This filters unresolved tool uses and adds a synthetic assistant message if needed
+      assertNoPendingRecallToolForResume(log.messages);
       const messages = deserializeMessages(log.messages);
 
       // Match coordinator/normal mode to the resumed session
@@ -1942,6 +1943,10 @@ export function REPL({
         entrypoint: entrypoint as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         success: false
       });
+      if (error instanceof PendingRecallToolResumeError) {
+        addNotification({ key: 'pending-recall-resume', text: error.message, color: 'warning', priority: 'high' });
+        return;
+      }
       throw error;
     }
   }, [resetLoadingState, setAppState]);

@@ -23,7 +23,7 @@ import type { Message } from '../types/message.js';
 import { agenticSessionSearch } from '../utils/agenticSessionSearch.js';
 import { renameRecordingForSession } from '../utils/asciicast.js';
 import { updateSessionName } from '../utils/concurrentSessions.js';
-import { loadConversationForResume } from '../utils/conversationRecovery.js';
+import { loadConversationForResume, PendingRecallToolResumeError } from '../utils/conversationRecovery.js';
 import { checkCrossProjectResume } from '../utils/crossProjectResume.js';
 import type { FileHistorySnapshot } from '../utils/fileHistory.js';
 import { logError } from '../utils/log.js';
@@ -92,6 +92,7 @@ export function ResumeConversation({
   const [logs, setLogs] = React.useState<LogOption[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [resuming, setResuming] = React.useState(false);
+  const [resumeError, setResumeError] = React.useState<string | null>(null);
   const [showAllProjects, setShowAllProjects] = React.useState(false);
   const [resumeData, setResumeData] = React.useState<{
     messages: Message[];
@@ -176,6 +177,7 @@ export function ResumeConversation({
     process.exit(1);
   }
   async function onSelect(log_0: LogOption) {
+    setResumeError(null);
     setResuming(true);
     const resumeStart = performance.now();
     const crossProjectCheck = checkCrossProjectResume(log_0, showAllProjects, worktreePaths);
@@ -287,6 +289,11 @@ export function ResumeConversation({
         success: false
       });
       logError(e as Error);
+      if (e instanceof PendingRecallToolResumeError) {
+        setResumeError(e.message);
+        setResuming(false);
+        return;
+      }
       throw e;
     }
   }
@@ -311,7 +318,7 @@ export function ResumeConversation({
   if (filteredLogs.length === 0) {
     return <NoConversationsMessage />;
   }
-  return <LogSelector logs={filteredLogs} maxHeight={rows} onCancel={onCancel} onSelect={onSelect} onLogsChanged={isResumeWithRenameEnabled ? () => loadLogs(showAllProjects) : undefined} onLoadMore={loadMoreLogs} initialSearchQuery={initialSearchQuery} showAllProjects={showAllProjects} onToggleAllProjects={handleToggleAllProjects} onAgenticSearch={agenticSessionSearch} />;
+  return <Box flexDirection="column">{resumeError && <Text color="warning">{resumeError}</Text>}<LogSelector logs={filteredLogs} maxHeight={resumeError ? Math.max(1, rows - 3) : rows} onCancel={onCancel} onSelect={onSelect} onLogsChanged={isResumeWithRenameEnabled ? () => loadLogs(showAllProjects) : undefined} onLoadMore={loadMoreLogs} initialSearchQuery={initialSearchQuery} showAllProjects={showAllProjects} onToggleAllProjects={handleToggleAllProjects} onAgenticSearch={agenticSessionSearch} /></Box>;
 }
 function NoConversationsMessage() {
   const $ = _c(2);
