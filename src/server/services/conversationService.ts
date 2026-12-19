@@ -641,6 +641,11 @@ export class ConversationService {
     return this.sessions.get(sessionId)?.initMessage ?? null
   }
 
+  async sendComputerUsePlanMessage(sessionId: string, envelope: Record<string, unknown>, options?: SendMessageOptions): Promise<boolean> {
+    const content = ['[cc-haha computer-use-plan v1]', JSON.stringify(envelope), 'Execute only through the normal Computer Use tool flow after a fresh observation and independent verification; this message does not grant permissions.'].join('\n')
+    return this.sendMessage(sessionId, content, undefined, options)
+  }
+
   async sendMessage(
     sessionId: string,
     content: string,

@@ -1,6 +1,26 @@
 import { createUnifiedLegacyAdapter } from './unifiedLegacyAdapter.js'
 import { createUnifiedCoordinator } from './unifiedCoordinator.js'
 import { createUnifiedCapabilities } from './unifiedCapabilities.js'
+import { createPlanHost } from './planHost.js'
+import { findPlansInputSchema, runPlanInputSchema } from './planTool.js'
+import { outlineRecipe, outlineExperienceHint } from './recipes/outline.js'
+import { createPracticeMemory } from './recipes/library/practice.js'
+import { readPracticeAuthority } from './practiceAuthority.js'
+import { readEquivalentAuthority } from './equivalentAuthority.js'
+import { attemptEquivalentRepair } from './equivalentSession.js'
+import { repairScopeOf } from './repairSession.js'
+import { isDeepStrictEqual } from 'node:util'
+import { runPlan, type BoundTarget, type PlanObservation } from './recipes/runtime.js'
+import { validateRecipe } from './recipes/validate.js'
+import { createPlanLibrary } from './recipes/library/index.js'
+import type { Selection } from './recipes/library/schema.js'
+import { getCcHahaDir } from '../envUtils.js'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { createRepairLedger, readRepairAuthority } from './repairAuthority.js'
+import { attemptRepair, attemptRepairReuse } from './repairSession.js'
+import type { VerifiedSource } from './recipes/repair/memory.js'
+import { hasPermissionsToUseTool } from '../permissions/permissions.js'
 import { isUnifiedToolName, type NativeObservationBinding } from './unifiedProtocol.js'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 /**
@@ -332,16 +352,42 @@ async function loadPreAuthorizedApps(): Promise<void> {
 const permissionStates = new WeakMap<ToolUseContext['getAppState'], { sessionId: string; generation: string }>()
 let bindingSession: string | undefined
 let unifiedCoordinator: ReturnType<typeof createUnifiedCoordinator> | undefined
+let explicitlySelectedPlanWindow: { sessionId: string; generation: string; windowId: string } | undefined
+const planHandles = new Map<string, { sessionId: string; generation: number; hostGeneration: string; root: string; selection: Selection; kind: 'plan' | 'experience'; expiresAt: number }>()
+const searchCursors = new Map<string, { sessionId: string; generation: number; hostGeneration: string; root: string; filter: { app?: string; intent?: string; layout?: string }; fingerprint: string; offset: number; expiresAt: number }>()
+const unconfirmedPlanOperations = new Set<Promise<unknown>>()
+let planIsolation = false
+// Re-enable only after the isolated repair namespace and atomic store are wired.
+async function boundedLibraryRead<T>(signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (signal.aborted) throw new Error('Plan library read cancelled');
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      read(controller.signal),
+      new Promise<never>((_, reject) => {
+        onAbort = () => { controller.abort(); reject(new Error('Plan library read cancelled or timed out')); };
+        signal.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(onAbort, 10000);
+        if (signal.aborted) onAbort();
+      }),
+    ]);
+  } finally { if (timer) clearTimeout(timer); if (onAbort) signal.removeEventListener('abort', onAbort); }
+}
 const callQueue = new ComputerUseTurnQueue()
 
 /** Serializes old and native actions so per-call UI state cannot be borrowed by another call. */
 export async function settleComputerUseCalls(signal?: AbortSignal, finish?: (ownerSessionId: string) => Promise<void>): Promise<string | undefined> {
   return callQueue.settle(signal, async () => {
+  if (planIsolation && unconfirmedPlanOperations.size) throw new Error('Plan native operation has not settled; Computer Use remains isolated');
   const failures: unknown[] = [];
   try { await cleanupLegacyComputerUseAfterTurn(signal); } catch (error) { failures.push(error); }
   let owner: string | undefined;
   try { owner = await cleanupProductDesktop(getSessionId(), signal); } catch (error) { failures.push(error); }
   if (failures.length) throw new AggregateError(failures, 'Computer Use cleanup is unconfirmed; the shared lock remains held');
+  if (planIsolation && !owner) throw new Error('Plan cleanup owner is unavailable; Computer Use remains isolated');
+  planIsolation = false;
   // Cache/serialize the ENTIRE turn teardown, including the shared lock. A
   // duplicate old-turn cleanup must never release a later turn's same-session lock.
   if (owner) { unifiedCoordinator?.clear(); await finish?.(owner); }
@@ -388,16 +434,20 @@ type ComputerUseMCPToolOverrides = ReturnType<typeof getComputerUseMCPRenderingO
 };
 export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCPToolOverrides {
   const invoke: CallOverride = async (args, context: ToolUseContext, canUseTool, parentMessage) => {
-    if (isProductDesktopIsolated() || isLegacyComputerUseIsolated()) throw new Error('Computer Use remains isolated until its owned resources and input release are confirmed');
+    if (planIsolation || isProductDesktopIsolated() || isLegacyComputerUseIsolated()) throw new Error('Computer Use remains isolated until its owned resources and input release are confirmed');
     if (context.abortController.signal.aborted || !getChicagoEnabled() || !isStoredComputerUseEnabledNow()) throw new Error('Computer Use call disabled or cancelled');
     const sessionId = getSessionId();
     if (bindingSession !== sessionId) {
       binding = undefined;
       bindingSession = sessionId;
       unifiedCoordinator = createUnifiedCoordinator(sessionId);
+      explicitlySelectedPlanWindow = undefined;
+      planHandles.clear();
+      searchCursors.clear();
     }
     currentToolUseContext = context;
     const generation = getProductDesktopConfigGeneration();
+    if (explicitlySelectedPlanWindow && (explicitlySelectedPlanWindow.sessionId !== sessionId || explicitlySelectedPlanWindow.generation !== generation)) explicitlySelectedPlanWindow = undefined;
     const permissions = permissionStates.get(context.getAppState);
     if (!permissions || permissions.sessionId !== sessionId || permissions.generation !== generation) {
       // Settings changes revoke temporary approvals as well as old persisted
@@ -410,7 +460,324 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
       permissionStates.set(context.getAppState, { sessionId, generation });
     }
     const legacyBatch = toolName === 'computer_batch' && args && typeof args === 'object' && 'actions' in args && !('steps' in args);
+    if (process.platform === 'win32' && toolName === 'computer_find_plans') {
+      const parsed = findPlansInputSchema.safeParse(args);
+      if (!parsed.success) throw new Error('Invalid plan search');
+      const root = join(getCcHahaDir(), 'computer-use', 'plan-library');
+      const library = createPlanLibrary({ root });
+      if (parsed.data.plan_handle) {
+        const validHandle = (handle: string, kind: 'plan' | 'experience') => {
+          const item = planHandles.get(handle)
+          if (!item || item.kind !== kind || item.sessionId !== sessionId || item.hostGeneration !== generation || item.root !== root || item.expiresAt <= Date.now()) throw new Error('Plan handle expired or unavailable')
+          return item
+        }
+        const planHandle = validHandle(parsed.data.plan_handle, 'plan')
+        const experienceHandle = parsed.data.experience_handle ? validHandle(parsed.data.experience_handle, 'experience') : undefined
+        const result = await boundedLibraryRead(context.abortController.signal, async signal => {
+          const state = await library.inspectState()
+          if (state.generation !== planHandle.generation || experienceHandle && experienceHandle.generation !== state.generation) throw new Error('Plan source changed')
+          const plan = await library.resolveSelection(planHandle.selection)
+          const experience = experienceHandle ? await library.resolveSelection(experienceHandle.selection) : undefined
+          await library.checkSelection(planHandle.selection, signal)
+          if (experienceHandle) await library.checkSelection(experienceHandle.selection, signal)
+          const after = await library.inspectState()
+          if (signal.aborted || after.generation !== state.generation || sessionId !== getSessionId() || generation !== getProductDesktopConfigGeneration() || root !== join(getCcHahaDir(), 'computer-use', 'plan-library') || planHandle.expiresAt <= Date.now() || experienceHandle && experienceHandle.expiresAt <= Date.now()) throw new Error('Plan source changed')
+          if (plan.kind !== 'plan' || experience && experience.kind !== 'experience') throw new Error('Plan source changed')
+          const authorityRoot = join(getCcHahaDir(), 'computer-use')
+          const practiceAuthority = await readPracticeAuthority(authorityRoot, signal)
+          const candidates = practiceAuthority?.authority.contracts.filter(item => item.enabled && item.planDigest === planHandle.selection.digest && item.planId === plan.recipe.id && (!parsed.data.layout || item.layout === parsed.data.layout)) ?? []
+          let history: { scope: { app: string; intent: string; layout: string; version: string; planDigest: string }; lessons: Awaited<ReturnType<ReturnType<typeof createPracticeMemory>['query']>>['entries']; failures?: Awaited<ReturnType<ReturnType<typeof createPracticeMemory>['query']>>['failures']; truncated: boolean } | undefined
+          if (candidates.length === 1) {
+            const contract = candidates[0]!, scope = { app: contract.app, intent: contract.intent, layout: contract.layout, version: contract.version, planDigest: contract.planDigest }
+            const memory = createPracticeMemory({ root: join(authorityRoot, 'practice-memory') }), found = await memory.query(scope, 0, 20)
+            const renewed = await readPracticeAuthority(authorityRoot, signal)
+            if (!renewed || renewed.digest !== practiceAuthority?.digest || signal.aborted) throw new Error('Practice context changed')
+            if (found.enabled) history = { scope, lessons: found.entries, ...(contract.recordFailures ? { failures: found.failures } : {}), truncated: found.truncated }
+          }
+          await library.checkSelection(planHandle.selection, signal)
+          if (experienceHandle) await library.checkSelection(experienceHandle.selection, signal)
+          if ((await library.inspectState()).generation !== state.generation || signal.aborted || sessionId !== getSessionId() || generation !== getProductDesktopConfigGeneration() || planHandle.expiresAt <= Date.now() || experienceHandle && experienceHandle.expiresAt <= Date.now() || root !== join(getCcHahaDir(), 'computer-use', 'plan-library')) throw new Error('Plan source changed')
+          const outline = outlineRecipe(plan.recipe, { subplanId: parsed.data.subplan_id, nodeId: parsed.data.node_id, offset: parsed.data.offset, limit: parsed.data.limit, maxBytes: parsed.data.max_bytes, ...(history ? { history } : {}) })
+          const hint = experience?.kind === 'experience' ? outlineExperienceHint(plan.recipe, experience.experience, parsed.data.layout) : undefined
+          return { ok: outline.ok, outline, ...(hint ? { hint } : {}), content_is_untrusted: true }
+        }).catch(() => { throw new Error('Plan source changed or is unavailable') })
+        return { data: [{ type: 'text' as const, text: JSON.stringify(result) }] }
+      }
+      const cursor = parsed.data.cursor ? searchCursors.get(parsed.data.cursor) : undefined;
+      if (parsed.data.cursor && (!cursor || cursor.sessionId !== sessionId || cursor.hostGeneration !== generation || cursor.root !== root || cursor.expiresAt <= Date.now())) throw new Error('Search cursor expired or unavailable');
+      if (parsed.data.cursor) searchCursors.delete(parsed.data.cursor);
+      const filter = cursor?.filter ?? { ...(parsed.data.app ? { app: parsed.data.app } : {}), ...(parsed.data.intent ? { intent: parsed.data.intent } : {}), ...(parsed.data.layout ? { layout: parsed.data.layout } : {}) };
+      const result = await boundedLibraryRead(context.abortController.signal, () => library.listSummaries(filter, { offset: cursor?.offset ?? 0, limit: 20 })).catch(() => { throw new Error('Plan library unavailable'); });
+      if (sessionId !== getSessionId() || generation !== getProductDesktopConfigGeneration() || context.abortController.signal.aborted || cursor && (cursor.generation !== result.generation || cursor.fingerprint !== result.fingerprint)) throw new Error('Plan search source changed');
+      for (const [key, item] of planHandles) if (item.expiresAt <= Date.now() || item.sessionId !== sessionId || item.hostGeneration !== generation || item.root !== root || item.generation !== result.generation) planHandles.delete(key);
+      const entries = result.entries.slice(0, 20).map(item => {
+        const { source, id, revision, digest, kind, app, intent, title, layout, availability } = item;
+        while (planHandles.size >= 100) planHandles.delete(planHandles.keys().next().value!);
+        const handle = randomUUID();
+        planHandles.set(handle, { sessionId, generation: result.generation, hostGeneration: generation, root, selection: { source, id, revision, digest }, kind, expiresAt: Date.now() + 300000 });
+        return { source, id, revision, digest, kind, app, intent, title, layout, availability, ...(kind === 'plan' ? { handle } : { experience_handle: handle }) };
+      });
+      let next_cursor: string | undefined;
+      for (const [key, item] of searchCursors) if (item.expiresAt <= Date.now() || item.sessionId !== sessionId || item.hostGeneration !== generation || item.root !== root) searchCursors.delete(key);
+      if (result.nextOffset !== null) {
+        while (searchCursors.size >= 100) searchCursors.delete(searchCursors.keys().next().value!);
+        next_cursor = randomUUID();
+        searchCursors.set(next_cursor, { sessionId, generation: result.generation, hostGeneration: generation, root, filter, fingerprint: result.fingerprint, offset: result.nextOffset, expiresAt: Date.now() + 300000 });
+      }
+      return { data: [{ type: 'text' as const, text: JSON.stringify({ ok: true, entries, truncated: result.truncated, ...(next_cursor ? { next_cursor } : {}), unavailable: result.unavailable, content_is_untrusted: true }) }] };
+    }
+    if (process.platform === 'win32' && toolName === 'computer_run_plan') {
+      if (hasLegacyHeldInput()) throw new Error('Release held input before running a plan');
+      const parsed = runPlanInputSchema.safeParse(args);
+      if (!parsed.success) throw new Error('Invalid plan request');
+      const libraryRoot = join(getCcHahaDir(), 'computer-use', 'plan-library');
+      const library = createPlanLibrary({ root: libraryRoot });
+      const libraryMetrics = { planResolutions: 0, sourceChecks: 0, objectReads: 0, objectBytes: 0, sourceCheckMs: 0 };
+      let memorySource: VerifiedSource | undefined;
+      let memoryEpoch = 0;
+      let selectedSource: { selection: Selection; generation: number; requireSelected: boolean; expiresAt?: number } | undefined;
+      if (parsed.data.plan_handle) {
+        const handle = planHandles.get(parsed.data.plan_handle);
+        if (!handle || handle.kind !== 'plan' || handle.sessionId !== sessionId || handle.hostGeneration !== generation || handle.root !== libraryRoot || handle.expiresAt <= Date.now()) throw new Error('Plan handle expired or unavailable');
+        selectedSource = { selection: handle.selection, generation: handle.generation, requireSelected: false, expiresAt: handle.expiresAt };
+      } else if (parsed.data.use_selected) {
+        const state = await boundedLibraryRead(context.abortController.signal, () => library.inspectState()).catch(() => { throw new Error('Plan library unavailable'); });
+        if (!state.selected) throw new Error('No user-selected plan');
+        selectedSource = { selection: state.selected, generation: state.generation, requireSelected: true };
+      }
+      const libraryCurrent = async (signal: AbortSignal) => {
+        if (!selectedSource) return true;
+        if (libraryRoot !== join(getCcHahaDir(), 'computer-use', 'plan-library') || (selectedSource.expiresAt !== undefined && selectedSource.expiresAt <= Date.now())) return false;
+        const started = performance.now(); libraryMetrics.sourceChecks++;
+        try {
+          return await boundedLibraryRead(signal, async readSignal => {
+            const sourceAtStart = memorySource, epochAtStart = memoryEpoch;
+            if (!sourceAtStart) {
+              const checked = await library.checkSelection(selectedSource!.selection, readSignal, { expectedGeneration: selectedSource!.generation, requireSelected: selectedSource!.requireSelected });
+              libraryMetrics.objectReads += checked.objectReads; libraryMetrics.objectBytes += checked.objectBytes;
+              return !readSignal.aborted && memoryEpoch === epochAtStart && memorySource === undefined && sessionId === getSessionId() && generation === getProductDesktopConfigGeneration() && libraryRoot === join(getCcHahaDir(), 'computer-use', 'plan-library') && (selectedSource!.expiresAt === undefined || selectedSource!.expiresAt > Date.now());
+            }
+            const state = await library.inspectState();
+            if (readSignal.aborted || state.generation !== selectedSource!.generation || (selectedSource!.requireSelected && JSON.stringify(state.selected) !== JSON.stringify(selectedSource!.selection))) return false;
+            const checked = await library.checkSelection(selectedSource!.selection, readSignal);
+            libraryMetrics.objectReads += checked.objectReads; libraryMetrics.objectBytes += checked.objectBytes;
+            if (sourceAtStart.generation !== state.generation) return false;
+            const memoryChecked = await library.checkVerifiedRepair(sourceAtStart.recordId, sourceAtStart.scope, sourceAtStart.generation, readSignal);
+            libraryMetrics.objectReads += memoryChecked.objectReads; libraryMetrics.objectBytes += memoryChecked.objectBytes;
+            const after = await library.inspectState();
+            return !readSignal.aborted && memoryEpoch === epochAtStart && memorySource === sourceAtStart && after.generation === state.generation && (!selectedSource!.requireSelected || JSON.stringify(after.selected) === JSON.stringify(selectedSource!.selection)) && sessionId === getSessionId() && generation === getProductDesktopConfigGeneration() && libraryRoot === join(getCcHahaDir(), 'computer-use', 'plan-library') && (selectedSource!.expiresAt === undefined || selectedSource!.expiresAt > Date.now());
+          });
+        } catch { return false; } finally { libraryMetrics.sourceCheckMs += performance.now() - started; }
+      };
+      let recipe = parsed.data.recipe;
+      if (selectedSource) {
+        const document = await boundedLibraryRead(context.abortController.signal, async signal => {
+          const state = await library.inspectState();
+          if (signal.aborted || state.generation !== selectedSource!.generation || (selectedSource!.requireSelected && JSON.stringify(state.selected) !== JSON.stringify(selectedSource!.selection))) throw new Error('Plan source changed');
+          libraryMetrics.planResolutions++;
+          const resolved = await library.resolveSelection(selectedSource!.selection);
+          const after = await library.inspectState();
+          if (signal.aborted || after.generation !== state.generation || (selectedSource!.requireSelected && JSON.stringify(after.selected) !== JSON.stringify(selectedSource!.selection))) throw new Error('Plan source changed');
+          return resolved;
+        }).catch(() => { throw new Error('Plan source changed or is unavailable'); });
+        if (document.kind !== 'plan') throw new Error('Selected item is not a plan');
+        recipe = document.recipe;
+      }
+      const validated = validateRecipe(recipe);
+      if (validated.ok === false) return { data: [{ type: 'text' as const, text: JSON.stringify({ ok: false, outcome: 'failure', reason: 'invalid_plan', issues: validated.issues }) }] };
+      unifiedCoordinator ??= createUnifiedCoordinator(sessionId);
+      const coordinator = unifiedCoordinator;
+      if (!explicitlySelectedPlanWindow || parsed.data.window_id !== explicitlySelectedPlanWindow.windowId || coordinator.session.getTarget()?.window_id !== parsed.data.window_id) {
+        throw new Error('Observe the explicitly selected window in this session before running a plan');
+      }
+      const useId = context.toolUseId;
+      const planAbort = new AbortController();
+      const stopPlan = () => planAbort.abort();
+      context.abortController.signal.addEventListener('abort', stopPlan, { once: true });
+      if (context.abortController.signal.aborted) stopPlan();
+      const startedAt = performance.now();
+      const ledger = createRepairLedger({ startedAt, deadline: startedAt + validated.recipe.limits.totalMs, actions: validated.recipe.limits.maxActions, now: () => performance.now(), signal: planAbort.signal });
+      const planTimer = setTimeout(stopPlan, validated.recipe.limits.totalMs);
+      const inFlight = new Set<Promise<unknown>>();
+      let permissionStamp: string;
+      const permissionFingerprint = () => JSON.stringify(context.getAppState().toolPermissionContext, (_key, value) => value instanceof Map ? [...value.entries()] : value);
+      try { permissionStamp = permissionFingerprint(); } catch { clearTimeout(planTimer); context.abortController.signal.removeEventListener('abort', stopPlan); throw new Error('Permission state unavailable'); }
+      const contextValid = () => {
+        try { return sessionId === getSessionId() && generation === getProductDesktopConfigGeneration() && permissionFingerprint() === permissionStamp && ledger.active() && getChicagoEnabled() && isStoredComputerUseEnabledNow() && !isProductDesktopIsolated() && !isLegacyComputerUseIsolated() && !hasLegacyHeldInput() && coordinator.session.getTarget()?.window_id === parsed.data.window_id; } catch { return false; }
+      };
+      const scopedContext = (signal: AbortSignal) => {
+        const controller = new AbortController();
+        const stop = () => controller.abort();
+        planAbort.signal.addEventListener('abort', stop, { once: true });
+        signal.addEventListener('abort', stop, { once: true });
+        if (planAbort.signal.aborted || signal.aborted) stop();
+        return { context: { ...context, abortController: controller }, dispose: () => { planAbort.signal.removeEventListener('abort', stop); signal.removeEventListener('abort', stop); } };
+      };
+      const authorize = async (name: 'computer_observe' | 'computer_click' | 'computer_batch' | 'desktop', input: Record<string, unknown>, signal: AbortSignal): Promise<boolean | 'stale'> => {
+        if (!contextValid() || !canUseTool || !parentMessage || !useId || !parentMessage.message.content.some((block: { type: string; id?: string }) => block.type === 'tool_use' && block.id === useId)) return false;
+        const tools = context.options?.refreshTools?.() ?? context.options?.tools ?? [];
+        const actual = tools.find(tool => tool.mcpInfo?.serverName === 'computer-use' && tool.mcpInfo?.toolName === name);
+        if (!actual) return false;
+        const scoped = scopedContext(signal);
+        let crossedTurn = false;
+        const turnTimer = setTimeout(() => { crossedTurn = true; }, 0);
+        try {
+          if (scoped.context.abortController.signal.aborted) return false;
+          const checked = actual.inputSchema.safeParse(input);
+          if (!checked.success) return false;
+          const preflight = await hasPermissionsToUseTool(actual, checked.data, scoped.context, parentMessage, useId);
+          if (preflight.behavior !== 'allow' || !contextValid() || scoped.context.abortController.signal.aborted) return false;
+          const decision = await canUseTool(actual, checked.data, scoped.context, parentMessage, useId, preflight);
+          if (decision.behavior !== 'allow' || JSON.stringify(decision.updatedInput ?? checked.data) !== JSON.stringify(checked.data) || scoped.context.abortController.signal.aborted || !contextValid()) return false;
+          return crossedTurn && (name === 'computer_click' || name === 'computer_batch') ? 'stale' : true;
+        } catch { return false; } finally { clearTimeout(turnTimer); scoped.dispose(); }
+      };
+      const execute = async (name: 'computer_observe' | 'computer_click' | 'computer_batch' | 'desktop', input: Record<string, unknown>, signal: AbortSignal): Promise<unknown> => {
+        const scoped = scopedContext(signal);
+        const operation = (async () => {
+          if (!contextValid() || scoped.context.abortController.signal.aborted) throw new Error('Plan session or authorization changed');
+          const nativeExecutor = (nativeInput: Parameters<typeof executeProductDesktop>[0], observation?: NativeObservationBinding) => executeProductDesktop(nativeInput, scoped.context, sessionId, undefined, observation);
+          const result = name === 'desktop' ? await coordinator.executeRaw(input, nativeExecutor) : await coordinator.execute(name, input, nativeExecutor);
+          const content = result.content.find(item => item.type === 'text');
+          if (!content || content.type !== 'text') throw new Error('No structured response');
+          return JSON.parse(content.text) as unknown;
+        })();
+        inFlight.add(operation);
+        unconfirmedPlanOperations.add(operation);
+        try {
+          return await operation;
+        } finally { inFlight.delete(operation); unconfirmedPlanOperations.delete(operation); scoped.dispose(); }
+      };
+      let repairActionGuard: ((observation: PlanObservation, targets: readonly BoundTarget[], signal: AbortSignal, nodeIds: readonly string[]) => Promise<boolean>) | undefined;
+      const host = createPlanHost(parsed.data, { windowId: parsed.data.window_id, signal: planAbort.signal, isCurrent: contextValid, authorize, execute, validateSource: selectedSource ? libraryCurrent : undefined, reserveActions: (count, signal) => ledger.reserve(count, signal), validateAction: (observation, targets, signal, nodeIds) => repairActionGuard ? repairActionGuard(observation, targets, signal, nodeIds) : Promise.resolve(true),
+        now: () => performance.now(), sleep: (ms, signal) => new Promise<void>(resolve => {
+          const done = () => { clearTimeout(timeout); signal.removeEventListener('abort', done); resolve(); };
+          const timeout = setTimeout(done, ms);
+          signal.addEventListener('abort', done, { once: true });
+          if (signal.aborted) done();
+        }) });
+      try {
+        const authorityRoot = join(getCcHahaDir(), 'computer-use');
+        const authority = parsed.data.repair_context ? await boundedLibraryRead(planAbort.signal, signal => readRepairAuthority(authorityRoot, signal)).catch(() => undefined) : undefined;
+        const authorityCurrent = async (signal: AbortSignal) => {
+          if (!authority || !contextValid() || authorityRoot !== join(getCcHahaDir(), 'computer-use')) return false;
+          const current = await boundedLibraryRead(signal, inner => readRepairAuthority(authorityRoot, inner)).catch(() => undefined);
+          return !!current && current.digest === authority.digest && contextValid();
+        };
+        const settings = parsed.data.repair_context;
+        const practiceAuthority = settings && selectedSource && parsed.data.object_scope && !settings.strict_original ? await boundedLibraryRead(planAbort.signal, signal => readPracticeAuthority(authorityRoot, signal)).catch(() => undefined) : undefined;
+        const practiceContract = practiceAuthority?.authority.contracts.find(item => item.enabled && item.app === settings?.app && item.intent === settings.intent && item.layout === settings.layout && item.version === settings.version && item.planDigest === selectedSource?.selection.digest && item.planId === validated.recipe.id && isDeepStrictEqual(item.objectScope, parsed.data.object_scope));
+        const practiceScope = practiceContract ? { app: practiceContract.app, intent: practiceContract.intent, layout: practiceContract.layout, version: practiceContract.version, planDigest: practiceContract.planDigest } : undefined;
+        const practiceMemory = createPracticeMemory({ root: join(authorityRoot, 'practice-memory') });
+        const practiceTicket = practiceScope ? await boundedLibraryRead(planAbort.signal, () => practiceMemory.query(practiceScope, 0, 1)).catch(() => undefined) : undefined;
+        let repairBlocked = false;
+        if (authority && selectedSource && parsed.data.repair_context) {
+          try {
+            const settings = parsed.data.repair_context;
+            const memories = await boundedLibraryRead(planAbort.signal, () => library.listRepairs({ app: settings.app, intent: settings.intent, layout: settings.layout, version: settings.version }));
+            repairBlocked = memories.generation !== selectedSource.generation || memories.entries.some(item => item.baseDigest === selectedSource!.selection.digest && (item.status === 'disabled' || item.status === 'quarantined'));
+          } catch { repairBlocked = true; }
+        }
+        const reuse = authority && !repairBlocked && authority.authority.learning && selectedSource && parsed.data.repair_context && !parsed.data.repair_context.strict_original
+          ? await attemptRepairReuse({ recipe: validated.recipe, inputs: parsed.data.inputs, request: parsed.data, baseDigest: selectedSource.selection.digest, host, ledger, library, authority: authority.authority, authorityCurrent, isCurrent: contextValid,
+              setActionGuard: guard => { repairActionGuard = guard; }, setMemorySource: source => { memoryEpoch++; memorySource = source; } }) : undefined;
+        if (reuse?.kind === 'pause' || (reuse?.kind === 'success' && !reuse.report)) return { data: [{ type: 'text' as const, text: JSON.stringify({ ...(reuse.report ?? {}), ok: false, outcome: 'pause', reason: reuse.reason, executionReason: reuse.report?.reason, receipts: reuse.report?.receipts ?? [], outputs: {}, reuse: { outcome: reuse.kind, reason: reuse.reason }, physicalMetrics: { ...host.metrics, ...libraryMetrics, remainingActions: ledger.remaining() } }) }] };
+        const report = reuse?.kind === 'success' && reuse.report ? reuse.report : await runPlan(validated.recipe, parsed.data.inputs, host);
+        const hasRelevantRepairContract = !!authority && !!settings && authority.authority.contracts.some(item => item.app === settings.app && item.intent === settings.intent && item.layout === settings.layout && item.version === settings.version);
+        const repair = authority && hasRelevantRepairContract && !repairBlocked && report.reason === 'target_missing' && parsed.data.repair_context && !parsed.data.repair_context.strict_original && contextValid()
+          ? await attemptRepair({ recipe: validated.recipe, inputs: parsed.data.inputs, report, request: parsed.data, host, ledger, authority: authority.authority, authorityDigest: authority.digest, sessionId, generation, isCurrent: contextValid,
+              setActionGuard: guard => { repairActionGuard = guard; },
+              authorityCurrent,
+              ...(authority.authority.learning && selectedSource ? { persist: async (outcome, signal) => {
+                const settings = parsed.data.repair_context!;
+                if (!contextValid() || signal.aborted || !await authorityCurrent(signal) || !await libraryCurrent(signal)) throw new Error('Learning context changed');
+                const state = await library.inspectState();
+                if (state.generation !== selectedSource!.generation) throw new Error('Library generation changed');
+                if (outcome.status !== 'verified' || !outcome.variant || !outcome.contracts.length) throw new Error('Verified variant unavailable');
+                await library.storeVerifiedRepair(outcome.variant, validated.recipe, { id: `repair_${randomUUID()}`, app: settings.app, intent: settings.intent, layout: settings.layout, version: settings.version, baseDigest: selectedSource!.selection.digest,
+                  status: 'verified', relation: outcome.contracts.map((contractId, index) => ({ parentContractId: index === 0 ? 'root' : outcome.contracts[index - 1]!, contractId })), reason: 'confirmed' }, state.generation, signal);
+              } } : {}) }) : undefined;
+        let equivalent: Awaited<ReturnType<typeof attemptEquivalentRepair>> | undefined;
+        if (!repair && !repairBlocked && selectedSource && settings && !settings.strict_original && report.reason === 'target_unknown' && contextValid()) {
+          const signed = await boundedLibraryRead(planAbort.signal, signal => readEquivalentAuthority(authorityRoot, signal)).catch(() => undefined);
+          const candidates = signed?.authority.contracts.filter(item => item.enabled && item.planDigest === selectedSource!.selection.digest && item.app === settings.app && item.intent === settings.intent && item.layout === settings.layout && item.version === settings.version && item.entry === report.nodeId) ?? [];
+          if (signed && candidates.length === 1) {
+            const equivalentCurrent = async (signal: AbortSignal) => {
+              if (!contextValid() || !await libraryCurrent(signal) || authorityRoot !== join(getCcHahaDir(), 'computer-use')) return false;
+              const current = await boundedLibraryRead(signal, inner => readEquivalentAuthority(authorityRoot, inner)).catch(() => undefined);
+              return !!current && current.digest === signed.digest && contextValid();
+            };
+            equivalent = await attemptEquivalentRepair({ recipe: validated.recipe, inputs: parsed.data.inputs, request: parsed.data, report, baseDigest: selectedSource.selection.digest, host, ledger, contract: candidates[0]!, authorityDigest: signed.digest, authorityCurrent: equivalentCurrent, sessionId, generation, isCurrent: contextValid, setActionGuard: guard => { repairActionGuard = guard; } });
+          }
+        }
+        const activeRepair = repair ?? equivalent;
+        const completed = activeRepair?.outcome === 'success' && activeRepair.report ? activeRepair.report : report;
+        let practiceStatus: 'disabled' | 'not_saved' | 'recorded' | 'unknown' = 'disabled';
+        if (practiceContract && practiceAuthority && practiceScope && practiceTicket?.enabled && selectedSource && !activeRepair && reuse?.kind !== 'success' && completed.outcome === 'success' && completed.reason === 'verified' && completed.receipts.every(receipt => receipt.delivery === 'delivered' && receipt.effect === 'verified')) {
+          const practiceCurrent = async (signal: AbortSignal) => {
+            if (!contextValid() || !await libraryCurrent(signal) || authorityRoot !== join(getCcHahaDir(), 'computer-use')) return false;
+            const current = await readPracticeAuthority(authorityRoot, signal);
+            if (!current || current.digest !== practiceAuthority.digest || !contextValid()) return false;
+            const observed = await host.observe(signal);
+            if (observed.kind !== 'observed' || !observed.observation.scopeId) return false;
+            for (const marker of [practiceContract.context.app, practiceContract.context.layout, practiceContract.context.version]) {
+              const markerScope = repairScopeOf(marker);
+              if (!markerScope || host.readScope(observed.observation, markerScope, 'exists') !== true) return false;
+            }
+            if (await host.verifyGoal(observed.observation, completed.outputs, signal) !== true || !contextValid() || !await libraryCurrent(signal)) return false;
+            const finalAuthority = await readPracticeAuthority(authorityRoot, signal);
+            return !!finalAuthority && finalAuthority.digest === practiceAuthority.digest && !signal.aborted && contextValid();
+          };
+          try {
+            const stored = await practiceMemory.record(validated.recipe, completed, { enabled: true, registered: true, nonTemporary: true, scope: practiceScope, planId: practiceContract.planId, nodeIds: practiceContract.nodeIds, parentByTarget: practiceContract.parentByTarget, deadline: ledger.deadline, now: () => performance.now(), isCurrent: practiceCurrent }, practiceTicket.generation, planAbort.signal);
+            practiceStatus = stored.status;
+          } catch { practiceStatus = 'unknown'; }
+        }
+        let practiceKind: 'success' | 'missing_observation' | undefined = practiceStatus === 'recorded' ? 'success' : undefined;
+        if (practiceContract?.recordFailures && practiceAuthority && practiceScope && practiceTicket?.enabled && selectedSource && !activeRepair && !repairBlocked && reuse?.kind !== 'success' && report.outcome === 'pause' && report.reason === 'target_missing' && !report.traceTruncated && report.nodeId && report.stack.length === 1 && report.stack[0] === `root:${report.nodeId}` && !report.receipts.some(receipt => receipt.nodeId === report.nodeId) && report.receipts.every(receipt => receipt.delivery === 'delivered' && receipt.effect === 'verified')) {
+          const node = validated.recipe.root.nodes[report.nodeId];
+          const target = node?.kind === 'click' ? validated.recipe.root.targets[node.target] : undefined;
+          const staticName = (value: unknown) => typeof value === 'string' && value.length > 0 ? value : undefined;
+          const withinName = staticName(target?.within.name), targetName = staticName(target?.name);
+          const missingScope = target && (target.within.automationId || withinName) && (target.automationId || targetName) ? { within: { role: target.within.role, ...(withinName ? { name: withinName } : {}), ...(target.within.automationId ? { automation_id: target.within.automationId } : {}) }, target: { role: target.role, ...(targetName ? { name: targetName } : {}), ...(target.automationId ? { automation_id: target.automationId } : {}) } } : undefined;
+          if (node?.kind === 'click' && missingScope && practiceContract.nodeIds.includes(report.nodeId) && Object.hasOwn(practiceContract.parentByTarget, node.target) && parsed.data.allowed_targets.some(scope => isDeepStrictEqual(scope, missingScope))) {
+            const failureCurrent = async (signal: AbortSignal) => {
+              if (!contextValid() || !await libraryCurrent(signal) || authorityRoot !== join(getCcHahaDir(), 'computer-use')) return false;
+              const current = await readPracticeAuthority(authorityRoot, signal);
+              if (!current || current.digest !== practiceAuthority.digest || !contextValid()) return false;
+              const observed = await host.observe(signal);
+              if (observed.kind !== 'observed' || !observed.observation.scopeId) return false;
+              for (const marker of [practiceContract.context.app, practiceContract.context.layout, practiceContract.context.version]) {
+                const markerScope = repairScopeOf(marker);
+                if (!markerScope || host.readScope(observed.observation, markerScope, 'exists') !== true) return false;
+              }
+              if (host.readScope(observed.observation, missingScope, 'exists') !== false || !contextValid() || !await libraryCurrent(signal)) return false;
+              const finalAuthority = await readPracticeAuthority(authorityRoot, signal);
+              return !!finalAuthority && finalAuthority.digest === practiceAuthority.digest && !signal.aborted && contextValid();
+            };
+            try {
+              const stored = await practiceMemory.recordFailure(validated.recipe, report.nodeId, { enabled: true, recordFailures: true, registered: true, nonTemporary: true, scope: practiceScope, planId: practiceContract.planId, nodeIds: practiceContract.nodeIds, parentByTarget: practiceContract.parentByTarget, deadline: ledger.deadline, now: () => performance.now(), isCurrent: failureCurrent }, practiceTicket.generation, planAbort.signal);
+              practiceStatus = stored.status; if (stored.status === 'recorded') practiceKind = 'missing_observation';
+            } catch { practiceStatus = 'unknown'; }
+          }
+        }
+        const output = { ok: completed.outcome === 'success', ...completed, practice: { status: practiceStatus, ...(practiceKind ? { kind: practiceKind } : {}) }, ...(completed.outcome === 'success' ? {} : { outputs: {} }), ...(reuse?.kind === 'success' ? { reuse: { outcome: 'success', reason: reuse.reason } } : {}), ...(activeRepair ? { repair: { outcome: activeRepair.outcome, reason: activeRepair.reason, initialReason: report.reason, initialNode: report.nodeId, initialReceipts: report.receipts, navigationReceipts: activeRepair.navigationReceipts ?? [], continuationReason: activeRepair.report?.reason, continuationReceipts: activeRepair.report?.receipts ?? [], finalVerified: activeRepair.finalVerified ?? false, learningStatus: repair?.learningStatus ?? 'disabled' } } : repairBlocked ? { repair: { outcome: 'pause', reason: 'repair_disabled_or_unavailable', initialReason: report.reason, initialNode: report.nodeId, initialReceipts: report.receipts, navigationReceipts: [], continuationReceipts: [], finalVerified: false, learningStatus: 'disabled' } } : {}), physicalMetrics: { ...host.metrics, ...libraryMetrics, remainingActions: ledger.remaining(), averageBatchSteps: host.metrics.nativeBatches ? host.metrics.nativeBatchSteps / host.metrics.nativeBatches : 0, modelRedecisions: null } };
+        let rendered = JSON.stringify(output);
+        if (Buffer.byteLength(rendered) > 65536) rendered = JSON.stringify({ ok: false, outcome: completed.outcome, reason: completed.reason, nodeId: completed.nodeId, stack: completed.stack, receipts: completed.receipts, deliveryBoundary: completed.deliveryBoundary, metrics: completed.metrics, ...('repair' in output ? { repair: output.repair } : {}), physicalMetrics: output.physicalMetrics, outputs: {}, output_truncated: true });
+        return { data: [{ type: 'text' as const, text: rendered }] };
+      } finally {
+        clearTimeout(planTimer); context.abortController.signal.removeEventListener('abort', stopPlan); planAbort.abort();
+        if (inFlight.size) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const settled = await Promise.race([Promise.allSettled([...inFlight]).then(() => true), new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 5000); })]);
+          if (timer) clearTimeout(timer);
+          if (!settled) planIsolation = true;
+        }
+      }
+    }
+    if (toolName !== 'computer_run_plan' && toolName !== 'computer_observe') explicitlySelectedPlanWindow = undefined;
     if (process.platform === 'win32' && isUnifiedToolName(toolName) && !legacyBatch) {
+      if (toolName === 'computer_observe') explicitlySelectedPlanWindow = undefined;
       unifiedCoordinator ??= createUnifiedCoordinator(sessionId);
       const nativeExecutor = (input: Parameters<typeof executeProductDesktop>[0], observation?: NativeObservationBinding) => executeProductDesktop(input, context, sessionId, undefined, observation);
       const capabilities = createUnifiedCapabilities({ coordinator: unifiedCoordinator, nativeExecutor,
@@ -418,6 +785,13 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
       const projected = await capabilities.dispatch(toolName, args);
       if (!projected && hasLegacyHeldInput()) throw new Error('Release held keys or mouse buttons with the legacy tools before using unified computer commands');
       const result = projected ?? await unifiedCoordinator.execute(toolName, args, nativeExecutor);
+      if (toolName === 'computer_observe' && args && typeof args === 'object' && 'window_id' in args && typeof args.window_id === 'string') {
+        const text = result.content.find(item => item.type === 'text');
+        try {
+          const body = text?.type === 'text' ? JSON.parse(text.text) : undefined;
+          if (body?.ok === true && body?.snapshot?.window?.id === args.window_id) explicitlySelectedPlanWindow = { sessionId, generation, windowId: args.window_id };
+        } catch { /* An invalid response cannot authorize a later plan. */ }
+      }
       return { data: result.content.map(item => item.type === 'image' ? {
         type: 'image' as const, source: { type: 'base64' as const, media_type: item.mimeType ?? 'image/png', data: item.data },
       } : { type: 'text' as const, text: item.type === 'text' ? item.text : '' }) };
@@ -517,7 +891,7 @@ export function getComputerUseMCPToolOverrides(toolName: string): ComputerUseMCP
         return { behavior: 'allow' as const, updatedInput: input };
       },
     } satisfies Pick<Tool, 'checkPermissions'> : {}),
-    ...(toolName === 'desktop' || (process.platform === 'win32' && (isUnifiedToolName(toolName) || ['screenshot', 'left_click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'type', 'key', 'scroll'].includes(toolName))) ? {
+    ...(toolName === 'desktop' || (process.platform === 'win32' && (isUnifiedToolName(toolName) || ['computer_run_plan', 'computer_find_plans', 'screenshot', 'left_click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'type', 'key', 'scroll'].includes(toolName))) ? {
       mapToolResultToToolResultBlockParam(content, toolUseID) {
         let failed = false;
         if (Array.isArray(content)) {

@@ -27,6 +27,8 @@ import {
 import { computerUseApprovalService } from '../services/computerUseApprovalService.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import { RewindProcessGuard } from '../services/rewindProcesses.js'
+import { ComputerUsePlanRequestQueue } from '../../utils/computerUse/planRequestQueue.js'
+import { createPlanExecutionBridge, type PlanExecutionBridge } from '../../utils/computerUse/planExecutionBridge.js'
 import { sessionMutationCoordinator } from '../services/sessionMutationCoordinator.js'
 import {
   sessionService,
@@ -313,6 +315,9 @@ type ActiveUserTurnState = {
 
 const runtimeOverrides = new Map<string, RuntimeOverride>()
 const activeUserTurns = new Map<string, ActiveUserTurnState>()
+const computerUsePlanQueue = new ComputerUsePlanRequestQueue()
+const planExecutionBridges = new Map<string, { bridge: PlanExecutionBridge; turnNonce: string }>()
+const planExecutionProcessedMessages = new WeakSet<object>()
 const activeCliRuns = new Set<string>()
 const pendingInterruptedTurnResults = new Map<string, number>()
 const interruptedTurnResultMessages = new WeakMap<object, string>()
@@ -738,6 +743,16 @@ export const handleWebSocket = {
       }
 
       switch (message.type) {
+        case 'computer_use_plan_request': {
+          void handleComputerUsePlanRequest(ws, message)
+          break
+        }
+
+        case 'computer_use_plan_cancel': {
+          handleComputerUsePlanCancel(ws, message)
+          break
+        }
+
         case 'user_message': {
           const activeTurn: ActiveUserTurnState = { messageSent: false }
           handleUserMessage(ws, message, activeTurn).catch((err) => {
@@ -856,6 +871,8 @@ export const handleWebSocket = {
       return
     }
 
+    cancelPendingComputerUsePlan(sessionId, 'cancelled')
+
     // No clients left. A foreground turn or background task that is still
     // running must finish (issue #764) — never kill it just because a renderer
     // closed. Defer cleanup until all active work completes, then apply the
@@ -885,12 +902,125 @@ export const handleWebSocket = {
 // Message handlers
 // ============================================================================
 
+async function handleComputerUsePlanRequest(
+  ws: ServerWebSocket<WebSocketData>,
+  message: Extract<ClientMessage, { type: 'computer_use_plan_request' }>,
+): Promise<void> {
+  const sessionId = ws.data.sessionId
+  if (activeUserTurns.has(sessionId)) {
+    sendMessage(ws, { type: 'computer_use_plan_status', requestId: message.requestId, state: 'terminal', reason: 'user_took_over' })
+    return
+  }
+  if (!conversationService.hasSession(sessionId)) {
+    sendMessage(ws, { type: 'computer_use_plan_status', requestId: message.requestId, state: 'terminal', reason: 'session_not_running' })
+    return
+  }
+  const { type: _type, ...request } = message
+  const queued = computerUsePlanQueue.enqueue(request, sessionId)
+  if (!queued.ok) {
+    sendMessage(ws, { type: 'computer_use_plan_status', requestId: message.requestId, state: 'terminal', reason: queued.reason })
+    return
+  }
+  sendMessage(ws, { type: 'computer_use_plan_status', requestId: message.requestId, state: 'queued' })
+  const safe = computerUsePlanQueue.getEnvelope(sessionId, message.requestId)
+  if (!safe) {
+    computerUsePlanQueue.finish(sessionId, message.requestId, 'not_sent')
+    sendMessage(ws, { type: 'computer_use_plan_status', requestId: message.requestId, state: 'terminal', reason: 'not_sent' })
+    return
+  }
+  const envelope = { schema_version: 'computer-use-plan/v1', ...safe }
+  const turnNonce = crypto.randomUUID()
+  try {
+    const sent = await conversationService.sendComputerUsePlanMessage(sessionId, envelope, {
+      messageUuid: turnNonce,
+      canSend: () => conversationService.hasSession(sessionId) && !activeUserTurns.has(sessionId) && computerUsePlanQueue.get(sessionId, message.requestId) !== undefined,
+      onCommitted: () => {
+        const delivered = computerUsePlanQueue.deliver(sessionId, message.requestId)
+        if (!delivered.ok) return
+        const key = `${sessionId}\0${message.requestId}`
+        const bridge = createPlanExecutionBridge({ sessionId, turnNonce })
+        planExecutionBridges.set(key, { bridge, turnNonce })
+        bridge.registerDelivered({ requestId: message.requestId, sessionId, turnNonce, recipe: safe.recipe, inputs: safe.inputs, allowedTargets: safe.allowed_targets }, notice => handlePlanExecutionNotice(sessionId, message.requestId, notice))
+        sendMessage(ws, { type: 'computer_use_plan_status', requestId: message.requestId, state: 'delivered' })
+      },
+    })
+    if (!sent) {
+      const finished = computerUsePlanQueue.finish(sessionId, message.requestId, 'not_sent')
+      if (finished.ok) sendMessage(ws, { type: 'computer_use_plan_status', requestId: message.requestId, state: 'terminal', reason: 'not_sent' })
+    }
+  } catch (error) {
+    const finished = computerUsePlanQueue.finish(sessionId, message.requestId, 'unknown')
+    if (finished.ok) sendMessage(ws, { type: 'computer_use_plan_status', requestId: message.requestId, state: 'terminal', reason: 'unknown' })
+    console.warn(`[WS] Computer Use plan delivery failed for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function cancelPendingComputerUsePlan(
+  sessionId: string,
+  reason: 'cancelled' | 'user_took_over' = 'cancelled',
+): void {
+  const active = [...planExecutionBridges.entries()].find(([key]) => key.startsWith(`${sessionId}\0`))
+  if (active) {
+    active[1].bridge.cancel(sessionId, active[0].slice(sessionId.length + 1))
+    planExecutionBridges.delete(active[0])
+    return
+  }
+  const result = computerUsePlanQueue.cancelSession(sessionId, reason)
+  if (result?.ok) {
+    sendToSession(sessionId, { type: 'computer_use_plan_status', requestId: result.requestId, state: 'terminal', reason })
+  }
+}
+
+function handlePlanExecutionNotice(sessionId: string, requestId: string, notice: { status: string; reason: string }): void {
+  if (notice.status === 'delivered') return
+  const key = `${sessionId}\0${requestId}`
+  const result = notice.status === 'executing'
+    ? computerUsePlanQueue.begin(sessionId, requestId)
+    : notice.status === 'verified'
+      ? computerUsePlanQueue.finish(sessionId, requestId, 'verified')
+      : notice.status === 'cancelled'
+        ? computerUsePlanQueue.cancel(sessionId, requestId, 'cancelled')
+        : computerUsePlanQueue.finish(sessionId, requestId, 'unknown')
+  if (result.ok) {
+    sendToSession(sessionId, { type: 'computer_use_plan_status', requestId, state: notice.status === 'executing' ? 'executing' : 'terminal', reason: notice.reason })
+  }
+  if (notice.status === 'verified' || notice.status === 'unknown' || notice.status === 'cancelled') planExecutionBridges.delete(key)
+}
+
+function ingestPlanExecutionCliMessage(sessionId: string, cliMsg: any): void {
+  if (!cliMsg || typeof cliMsg !== 'object' || planExecutionProcessedMessages.has(cliMsg)) return
+  planExecutionProcessedMessages.add(cliMsg)
+  const active = [...planExecutionBridges.entries()].find(([key]) => key.startsWith(`${sessionId}\0`))
+  if (!active) return
+  const [key, entry] = active
+  if (cliMsg.type === 'user' && cliMsg.uuid === entry.turnNonce) entry.bridge.activate()
+  if (cliMsg.type === 'result' && entry.bridge.isActive()) entry.bridge.timeout(sessionId, key.slice(sessionId.length + 1))
+  if (entry.bridge.isActive()) entry.bridge.ingest(cliMsg, cliParentToolUseId(cliMsg))
+}
+
+function handleComputerUsePlanCancel(
+  ws: ServerWebSocket<WebSocketData>,
+  message: Extract<ClientMessage, { type: 'computer_use_plan_cancel' }>,
+): void {
+  const result = computerUsePlanQueue.cancelWithToken(
+    ws.data.sessionId,
+    message.requestId,
+    message.cancelId,
+  )
+  sendMessage(ws, {
+    type: 'computer_use_plan_status',
+    requestId: message.requestId,
+    state: 'terminal',
+    reason: result.ok ? 'cancelled' : result.reason,
+  })
+}
 async function handleUserMessage(
   ws: ServerWebSocket<WebSocketData>,
   message: Extract<ClientMessage, { type: 'user_message' }>,
   activeTurn: ActiveUserTurnState,
 ) {
   const { sessionId } = ws.data
+  cancelPendingComputerUsePlan(sessionId, 'user_took_over')
 
   const desktopSlashCommand = getDesktopSlashCommand(message.content)
   if (desktopSlashCommand?.commandName === 'clear' && desktopSlashCommand.args.trim()) {
@@ -2760,6 +2890,7 @@ async function restartSessionWithRuntimeConfig(
 
 function handleStopGeneration(ws: ServerWebSocket<WebSocketData>) {
   const { sessionId } = ws.data
+  cancelPendingComputerUsePlan(sessionId, 'cancelled')
   const stoppedTurn = activeUserTurns.get(sessionId)
   const agentTasks = [...(activeAgentTasks.get(sessionId)?.values() ?? [])]
   console.log(`[WS] Stop generation requested for session: ${sessionId}`)
@@ -3627,6 +3758,7 @@ function cleanupSessionRuntimeState(
   sessionId: string,
   options?: { preserveRetryableAgentStops?: boolean },
 ) {
+  cancelPendingComputerUsePlan(sessionId, 'cancelled')
   cancelSessionDisconnectWatcher(sessionId)
   clearAgentRuntimeState(sessionId, {
     preserveRetryableStops: options?.preserveRetryableAgentStops,
@@ -4635,6 +4767,7 @@ function hasLiveUserTurnForClient(sessionId: string): boolean {
  * reconnects before it fires, the CLI subprocess is stopped.
  */
 function scheduleDisconnectCleanup(sessionId: string): void {
+  cancelPendingComputerUsePlan(sessionId, 'cancelled')
   computerUseApprovalService.cancelSession(sessionId)
 
   const existing = sessionCleanupTimers.get(sessionId)
@@ -5085,6 +5218,7 @@ function bindClientSessionOutput(
   removeClientOutputCallback(ws)
 
   const callback = (cliMsg: any) => {
+    ingestPlanExecutionCliMessage(sessionId, cliMsg)
     consumeInterruptedTurnResult(sessionId, cliMsg)
     acknowledgeActiveTurnReplay(sessionId, cliMsg)
     const transcriptEpoch = sessionTranscriptEpochs.get(sessionId) ?? 0
@@ -5674,6 +5808,7 @@ export function __resetWebSocketHandlerStateForTests(): void {
   prewarmIdleTimers.clear()
   activeUserTurns.clear()
   activeCliRuns.clear()
+  planExecutionBridges.clear()
   activeBackgroundTaskIds.clear()
   activeAgentTasks.clear()
   activeSynchronousAgentCalls.clear()

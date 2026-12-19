@@ -1,0 +1,513 @@
+{
+  "formatVersion": 1,
+  "id": "example.preview-size",
+  "revision": 1,
+  "title": "查看当前画板的两倍 PNG 预览尺寸",
+  "appliesTo": {
+    "app": "绘图示例",
+    "page": "主窗口"
+  },
+  "requires": [
+    "controls.observe",
+    "controls.click",
+    "controls.read",
+    "condition.wait"
+  ],
+  "limits": {
+    "maxExpandedNodes": 80,
+    "maxActions": 20,
+    "totalMs": 30000
+  },
+  "root": {
+    "inputs": {
+      "canvas": {
+        "type": "string"
+      },
+      "scale": {
+        "type": "string",
+        "enum": ["2 倍", "3 倍"]
+      }
+    },
+    "outputs": {
+      "canvas": "string",
+      "format": "string",
+      "scale": "string",
+      "size": "string"
+    },
+    "targets": {
+      "file": {
+        "within": {
+          "role": "window",
+          "name": "绘图窗口"
+        },
+        "role": "menuitem",
+        "name": "文件"
+      },
+      "fileMenu": {
+        "within": {
+          "role": "window",
+          "name": "绘图窗口"
+        },
+        "role": "menu",
+        "name": "文件菜单"
+      },
+      "export": {
+        "within": {
+          "role": "menu",
+          "name": "文件菜单"
+        },
+        "role": "menuitem",
+        "name": "导出选项"
+      },
+      "more": {
+        "within": { "role": "menu", "name": "文件菜单" },
+        "role": "menuitem",
+        "name": "更多"
+      },
+      "moreMenu": {
+        "within": { "role": "window", "name": "绘图窗口" },
+        "role": "menu",
+        "name": "更多"
+      },
+      "exportNarrow": {
+        "within": { "role": "menu", "name": "更多" },
+        "role": "menuitem",
+        "name": "导出选项"
+      },
+      "exportMenu": {
+        "within": {
+          "role": "window",
+          "name": "绘图窗口"
+        },
+        "role": "menu",
+        "name": "导出选项"
+      },
+      "image": {
+        "within": {
+          "role": "menu",
+          "name": "导出选项"
+        },
+        "role": "menuitem",
+        "name": "图片"
+      },
+      "imageMenu": {
+        "within": {
+          "role": "window",
+          "name": "绘图窗口"
+        },
+        "role": "menu",
+        "name": "图片"
+      },
+      "png": {
+        "within": {
+          "role": "menu",
+          "name": "图片"
+        },
+        "role": "menuitem",
+        "name": "PNG 设置"
+      },
+      "panel": {
+        "within": {
+          "role": "window",
+          "name": "绘图窗口"
+        },
+        "role": "pane",
+        "name": "导出设置"
+      },
+      "range": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "combobox",
+        "name": "范围"
+      },
+      "rangeList": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "list",
+        "name": "范围"
+      },
+      "canvas": {
+        "within": {
+          "role": "list",
+          "name": "范围"
+        },
+        "role": "listitem",
+        "name": "当前画板"
+      },
+      "currentCanvas": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "text",
+        "name": "当前画板名称"
+      },
+      "scale": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "combobox",
+        "name": "倍率"
+      },
+      "scaleList": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "list",
+        "name": "倍率"
+      },
+      "scaleOption": {
+        "within": {
+          "role": "list",
+          "name": "倍率"
+        },
+        "role": "listitem",
+        "name": { "input": "scale" }
+      },
+      "scaleValue": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "text",
+        "name": "当前倍率"
+      },
+      "formatValue": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "text",
+        "name": "当前格式"
+      },
+      "preview": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "button",
+        "name": "预览"
+      },
+      "previewStatus": {
+        "within": {
+          "role": "pane",
+          "name": "导出设置"
+        },
+        "role": "text",
+        "name": "预览状态"
+      },
+      "info": {
+        "within": {
+          "role": "pane",
+          "name": "预览"
+        },
+        "role": "button",
+        "name": "图像信息"
+      },
+      "infoPanel": {
+        "within": {
+          "role": "pane",
+          "name": "预览"
+        },
+        "role": "pane",
+        "name": "图像信息"
+      },
+      "infoCanvas": {
+        "within": {
+          "role": "pane",
+          "name": "图像信息"
+        },
+        "role": "text",
+        "name": "画板"
+      },
+      "infoFormat": {
+        "within": {
+          "role": "pane",
+          "name": "图像信息"
+        },
+        "role": "text",
+        "name": "格式"
+      },
+      "infoScale": {
+        "within": {
+          "role": "pane",
+          "name": "图像信息"
+        },
+        "role": "text",
+        "name": "倍率"
+      },
+      "infoSize": {
+        "within": {
+          "role": "pane",
+          "name": "图像信息"
+        },
+        "role": "text",
+        "name": "尺寸"
+      }
+    },
+    "entry": "start",
+    "nodes": {
+      "start": {
+        "kind": "observe",
+        "next": "panelOpen"
+      },
+      "panelOpen": {
+        "kind": "branch",
+        "condition": { "target": "panel", "field": "exists", "equals": { "literal": true } },
+        "whenTrue": "checkCanvas",
+        "whenFalse": "file",
+        "whenUnknown": "pause"
+      },
+      "checkCanvas": {
+        "kind": "branch",
+        "condition": { "target": "currentCanvas", "field": "value", "equals": { "input": "canvas" } },
+        "whenTrue": "checkScale",
+        "whenFalse": "range",
+        "whenUnknown": "pause"
+      },
+      "file": {
+        "kind": "click",
+        "target": "file",
+        "effect": {
+          "target": "fileMenu",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "next": "checkMore"
+      },
+      "checkMore": {
+        "kind": "branch",
+        "condition": { "target": "more", "field": "exists", "equals": { "literal": true } },
+        "whenTrue": "more",
+        "whenFalse": "export",
+        "whenUnknown": "pause"
+      },
+      "more": {
+        "kind": "click",
+        "target": "more",
+        "effect": { "target": "moreMenu", "field": "exists", "equals": { "literal": true } },
+        "next": "exportNarrow"
+      },
+      "exportNarrow": {
+        "kind": "click",
+        "target": "exportNarrow",
+        "effect": { "target": "exportMenu", "field": "exists", "equals": { "literal": true } },
+        "next": "image"
+      },
+      "export": {
+        "kind": "click",
+        "target": "export",
+        "effect": {
+          "target": "exportMenu",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "next": "image"
+      },
+      "image": {
+        "kind": "click",
+        "target": "image",
+        "effect": {
+          "target": "imageMenu",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "next": "png"
+      },
+      "png": {
+        "kind": "click",
+        "target": "png",
+        "effect": {
+          "target": "panel",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "next": "range"
+      },
+      "range": {
+        "kind": "click",
+        "target": "range",
+        "effect": {
+          "target": "rangeList",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "next": "canvas"
+      },
+      "canvas": {
+        "kind": "click",
+        "target": "canvas",
+        "effect": {
+          "target": "currentCanvas",
+          "field": "value",
+          "equals": {
+            "input": "canvas"
+          }
+        },
+        "next": "checkScale"
+      },
+      "checkScale": {
+        "kind": "branch",
+        "condition": {
+          "target": "scaleValue",
+          "field": "value",
+          "equals": {
+            "input": "scale"
+          }
+        },
+        "whenTrue": "preview",
+        "whenFalse": "scale",
+        "whenUnknown": "pause"
+      },
+      "scale": {
+        "kind": "click",
+        "target": "scale",
+        "effect": {
+          "target": "scaleList",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "next": "scaleOption"
+      },
+      "scaleOption": {
+        "kind": "click",
+        "target": "scaleOption",
+        "effect": {
+          "target": "scaleValue",
+          "field": "value",
+          "equals": {
+            "input": "scale"
+          }
+        },
+        "next": "preview"
+      },
+      "preview": {
+        "kind": "click",
+        "target": "preview",
+        "effect": {
+          "target": "previewStatus",
+          "field": "value",
+          "changedSince": "preview"
+        },
+        "next": "wait"
+      },
+      "wait": {
+        "kind": "wait",
+        "all": [
+          { "target": "previewStatus", "field": "value", "changedSince": "preview" },
+          { "target": "previewStatus", "field": "value", "equals": { "literal": "本次预览就绪" } }
+        ],
+        "timeoutMs": 10000,
+        "earliest": { "from": "wait_start", "delayMs": 10 },
+        "onReady": "info",
+        "onTimeout": "pause",
+        "onUnknown": "pause"
+      },
+      "info": {
+        "kind": "click",
+        "target": "info",
+        "effect": {
+          "target": "infoPanel",
+          "field": "exists",
+          "equals": {
+            "literal": true
+          }
+        },
+        "next": "readCanvas"
+      },
+      "readCanvas": {
+        "kind": "read",
+        "target": "infoCanvas",
+        "field": "value",
+        "output": "canvas",
+        "next": "readFormat"
+      },
+      "readFormat": {
+        "kind": "read",
+        "target": "infoFormat",
+        "field": "value",
+        "output": "format",
+        "next": "readScale"
+      },
+      "readScale": {
+        "kind": "read",
+        "target": "infoScale",
+        "field": "value",
+        "output": "scale",
+        "next": "readSize"
+      },
+      "readSize": {
+        "kind": "read",
+        "target": "infoSize",
+        "field": "value",
+        "output": "size",
+        "next": "done"
+      },
+      "done": {
+        "kind": "finish",
+        "outcome": "success",
+        "verify": [
+          {
+            "target": "infoCanvas",
+            "field": "value",
+            "equals": {
+              "input": "canvas"
+            }
+          },
+          {
+            "target": "infoFormat",
+            "field": "value",
+            "equals": {
+              "literal": "PNG"
+            }
+          },
+          {
+            "target": "infoScale",
+            "field": "value",
+            "equals": {
+              "input": "scale"
+            }
+          },
+          {
+            "target": "previewStatus",
+            "field": "value",
+            "changedSince": "preview"
+          },
+          {
+            "target": "previewStatus",
+            "field": "value",
+            "equals": { "literal": "本次预览就绪" }
+          }
+        ]
+      },
+      "pause": {
+        "kind": "finish",
+        "outcome": "pause",
+        "verify": [],
+        "reason": "证据不足或等待超时"
+      }
+    }
+  },
+  "subplans": {},
+  "source": {
+    "name": "隔离绘图示例"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "formatVersion": 1,
+  "learning": false,
+  "contracts": [
+    {
+      "id": "open-panel",
+      "app": "sample_app",
+      "intent": "inspect_preview",
+      "layout": "sample_layout",
+      "version": "v1",
+      "kind": "reversible_navigation",
+      "context": {
+        "app": { "within": { "role": "window", "automationId": "main-window" }, "role": "group", "automationId": "app-marker" },
+        "layout": { "within": { "role": "window", "automationId": "main-window" }, "role": "group", "automationId": "layout-marker" },
+        "version": { "within": { "role": "window", "automationId": "main-window" }, "role": "group", "automationId": "version-marker" }
+      },
+      "target": { "within": { "role": "group", "automationId": "nav-area" }, "role": "button", "automationId": "open-panel" },
+      "effect": { "target": { "within": { "role": "group", "automationId": "nav-area" }, "role": "button", "automationId": "open-panel" }, "field": "expanded", "equals": true },
+      "exit": { "target": { "within": { "role": "window", "automationId": "main-window" }, "role": "group", "automationId": "preview-panel" }, "field": "exists", "equals": true }
+    }
+  ]
+}

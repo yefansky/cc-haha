@@ -64,6 +64,24 @@ function makeSdkSocket(sessionId: string, sdkToken: string) {
   } as unknown as ServerWebSocket<WebSocketData>
 }
 
+function makeComputerUsePlanRequest(overrides: Record<string, unknown> = {}) {
+  const target = { role: 'button', name: 'Save' }
+  return {
+    type: 'computer_use_plan_request' as const,
+    requestId: `plan-${crypto.randomUUID()}`,
+    recipe: { steps: ['save'] },
+    inputs: {},
+    intent: 'save the document',
+    app: 'JX3',
+    version: '1.0',
+    allowed_targets: [{ within: target, target }],
+    source: { digest: 'sha256:test', summary: 'untrusted plan hint' },
+    expiresAt: Date.now() + 30_000,
+    cancelId: `cancel-${crypto.randomUUID()}`,
+    ...overrides,
+  }
+}
+
 async function flushMicrotasks(count = 12): Promise<void> {
   for (let index = 0; index < count; index++) await Promise.resolve()
 }

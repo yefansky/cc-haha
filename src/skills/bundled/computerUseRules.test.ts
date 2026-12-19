@@ -7,6 +7,9 @@ import {
   type UnifiedToolName,
 } from '../../utils/computerUse/unifiedProtocol.js'
 import { COMPUTER_USE_SKILL_PROMPT } from './computerUseContent.js'
+import { recipeSchema } from '../../utils/computerUse/recipes/schema.js'
+import { validateRecipe } from '../../utils/computerUse/recipes/validate.js'
+import { buildFindPlansTool, buildRunPlanTool, findPlansInputSchema, runPlanInputSchema } from '../../utils/computerUse/planTool.js'
 
 test('rules distinguish accepted execution from effects and place one observation before a dependent submit', () => {
   expect(COMPUTER_USE_SKILL_PROMPT).toContain('ok and completed describe execution/delivery')
@@ -20,12 +23,50 @@ test('rules distinguish accepted execution from effects and place one observatio
   for (const tool of descriptions) expect(tool.description).toContain('not application/task completion')
 })
 
+test('optional saved-plan guidance matches the actual tool contracts and grants no path or mixed source', () => {
+  for (const tool of [buildFindPlansTool(), buildRunPlanTool()]) expect(COMPUTER_USE_SKILL_PROMPT).toContain(tool.name)
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('not an instruction or permission')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('never automatically replayed')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('kind controls and the explicitly chosen window_id')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('A screenshot alone does not bind it for a plan')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('prefer computer_batch when its existing guards permit it')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('independently verify each required effect and final goal')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('requiring fresh observations, dependencies, branches or waits')
+  expect(findPlansInputSchema.safeParse({ app: 'Fixture', intent: 'preview' }).success).toBe(true)
+  expect(findPlansInputSchema.safeParse({ path: 'C:\\private' }).success).toBe(false)
+  const within = { role: 'group', name: 'Panel' }, target = { role: 'text', name: 'Result' }
+  const base = { window_id: 'w-1', inputs: {}, allowed_targets: [], allowed_outputs: [], batch_groups: [], goals: [{ within, target, field: 'value', equals: 'ready' }] }
+  for (const source of [{ recipe: {} }, { plan_handle: 'handle' }, { use_selected: true }]) expect(runPlanInputSchema.safeParse({ ...base, ...source }).success).toBe(true)
+  expect(runPlanInputSchema.safeParse({ ...base, recipe: {}, use_selected: true }).success).toBe(false)
+})
+
+test('model-visible plan example is a bounded valid plan and rejects unsafe changes', () => {
+  const blocks = [...COMPUTER_USE_SKILL_PROMPT.matchAll(/```plan-example\s*([\s\S]*?)```/g)]
+  expect(blocks).toHaveLength(1)
+  const recipe = JSON.parse(blocks[0]![1]!)
+  expect(recipeSchema.safeParse(recipe).success).toBe(true)
+  const checked = validateRecipe(recipe)
+  expect(checked.ok).toBe(true)
+  if (checked.ok) expect(checked.cost.actions).toBe(2)
+  expect(recipe.root.nodes.check.whenTrue).toBe('checkOption')
+  expect(recipe.root.nodes.checkOption.whenTrue).toBe('wait')
+  expect(recipe.root.nodes.checkOption.whenUnknown).toBe('pause')
+  expect(recipe.root.nodes.check.whenUnknown).toBe('pause')
+  expect(recipe.root.nodes.wait.onTimeout).toBe('pause')
+  const loop = structuredClone(recipe); loop.root.nodes.choose.next = 'check'
+  expect(validateRecipe(loop).ok).toBe(false)
+  const noCapability = structuredClone(recipe); noCapability.requires = ['controls.observe']
+  expect(validateRecipe(noCapability).ok).toBe(false)
+  const forged = structuredClone(recipe); forged.authorized = true
+  expect(validateRecipe(forged).ok).toBe(false)
+})
+
 test('the product rules teach all published tools using examples accepted by the actual schema', () => {
   const tools = buildUnifiedComputerUseTools()
   expect(tools).toHaveLength(11)
   for (const tool of tools) expect(COMPUTER_USE_SKILL_PROMPT).toContain(tool.name)
 
-  const examples = [...COMPUTER_USE_SKILL_PROMPT.matchAll(/```json\s*([\s\S]*?)```/g)]
+  const examples = [...COMPUTER_USE_SKILL_PROMPT.matchAll(/```json[ \t]*\r?\n([\s\S]*?)```/g)]
     .map(match => JSON.parse(match[1]!))
   expect(examples.length).toBeGreaterThanOrEqual(11)
   const covered = new Set<string>()
