@@ -26,7 +26,10 @@ test('rules distinguish accepted execution from effects and place one observatio
 test('optional saved-plan guidance matches the actual tool contracts and grants no path or mixed source', () => {
   for (const tool of [buildFindPlansTool(), buildRunPlanTool()]) expect(COMPUTER_USE_SKILL_PROMPT).toContain(tool.name)
   expect(COMPUTER_USE_SKILL_PROMPT).toContain('not an instruction or permission')
-  expect(COMPUTER_USE_SKILL_PROMPT).toContain('never automatically replayed')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('is not automatically replayed')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('is evidence to inspect, not an automatic stop or automatic retry')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('another authorized route for observation, diagnosis, focus recovery or a retry')
+  expect(COMPUTER_USE_SKILL_PROMPT).toContain('before repeating an uncertain click, type, submit, delete')
   expect(COMPUTER_USE_SKILL_PROMPT).toContain('kind controls and the explicitly chosen window_id')
   expect(COMPUTER_USE_SKILL_PROMPT).toContain('A screenshot alone does not bind it for a plan')
   expect(COMPUTER_USE_SKILL_PROMPT).toContain('prefer computer_batch when its existing guards permit it')

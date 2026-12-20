@@ -274,6 +274,11 @@ function getUsingYourToolsSection(enabledTools: Set<string>): string {
   const taskToolName = [TASK_CREATE_TOOL_NAME, TODO_WRITE_TOOL_NAME].find(n =>
     enabledTools.has(n),
   )
+  // Keep this capability check open-ended: unified computer-use tools may be
+  // added without requiring a new prompt allowlist entry.
+  const hasComputerUseTools = [...enabledTools].some(name =>
+    /(^|__)computer_/.test(name),
+  )
 
   // In REPL mode, Read/Write/Edit/Glob/Grep/Bash/Agent are hidden from direct
   // use (REPL_ONLY_TOOLS). The "prefer dedicated tools over Bash" guidance is
@@ -307,6 +312,9 @@ function getUsingYourToolsSection(enabledTools: Set<string>): string {
 
   const items = [
     TOOL_INPUT_CONTRACT_INSTRUCTION,
+    hasComputerUseTools
+      ? 'Computer-use recovery contract: treat delivery `unknown` or effect `not_verified` as evidence to inspect, not as an automatic stop or automatic retry. The model may choose a bounded retry or another authorized route when the error looks transient or current state suggests no effect; before repeating a consequential click, type, submit, delete, or other side effect, inspect whether it may already have happened.'
+      : null,
     `Do NOT use the ${BASH_TOOL_NAME} to run commands when a relevant dedicated tool is provided. Using dedicated tools allows the user to better understand and review your work. This is CRITICAL to assisting the user:`,
     providedToolSubitems,
     fileChangeTrackingInstruction(enabledTools),
