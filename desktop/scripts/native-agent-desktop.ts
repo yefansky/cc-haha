@@ -129,7 +129,26 @@ export async function buildNativeAgentDesktop({
   if (profile === 'release') args.push('--release')
   for (const packageName of target.packages) args.push('-p', packageName)
   for (const binary of target.binaries) args.push('--bin', binary.replace(/\.exe$/, ''))
-  await run(args, { cwd: sourceRoot, env: { ...env, CARGO_NET_OFFLINE: 'true' } })
+  const buildOptions = { cwd: sourceRoot, env: { ...env, CARGO_NET_OFFLINE: 'true' } }
+  try {
+    await run(args, buildOptions)
+  } catch (error) {
+    // The daily source build is intentionally offline, but a fresh checkout or
+    // a cleared G: cache can miss a locked crate. Repair that known failure
+    // automatically, then retry the same locked offline build once. This keeps
+    // the normal build deterministic while removing a manual Cargo step.
+    console.warn('[native-agent-desktop] Offline Cargo cache is incomplete; fetching locked dependencies to the configured cache and retrying.')
+    const fetchArgs = [
+      ...(explicitCargo !== undefined ? [explicitCargo] : ['cargo', '+stable']),
+      'fetch', '--locked', '--manifest-path', path.join(sourceRoot, 'Cargo.toml'), '--target', targetTriple,
+    ]
+    await run(fetchArgs, { cwd: sourceRoot, env: { ...env, CARGO_NET_OFFLINE: 'false' } })
+    try {
+      await run(args, buildOptions)
+    } catch {
+      throw error
+    }
+  }
 
   await mkdir(binariesDir, { recursive: true })
   const built = target.binaries.map(name => ({

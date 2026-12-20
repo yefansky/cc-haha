@@ -287,6 +287,31 @@ describe('native agent-desktop sidecar build', () => {
     await expect(stat(paths.binariesDir)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('fetches locked crates once and retries when the offline cache is incomplete', async () => {
+    const paths = await fixture()
+    const targetTriple = 'aarch64-unknown-linux-gnu'
+    const calls: string[][] = []
+    let buildAttempts = 0
+    await buildNativeAgentDesktop({
+      ...paths,
+      targetTriple,
+      run: async (args) => {
+        calls.push(args)
+        if (args[0] === 'cargo' && args.includes('build')) {
+          if (buildAttempts++ === 0) throw new Error('no matching package named libc found')
+          const output = path.join(paths.sourceRoot, 'target', targetTriple, 'release')
+          await mkdir(output, { recursive: true })
+          await writeFile(path.join(output, 'agent-desktop'), 'fixture-cli')
+          await writeFile(path.join(output, 'agent-desktop-linux-clipboard-owner'), 'fixture-owner')
+        }
+      },
+    })
+    expect(calls[0]).toContain('--offline')
+    expect(calls[1]).toContain('fetch')
+    expect(calls[1]).not.toContain('--offline')
+    expect(calls[2]).toContain('--offline')
+  })
+
   it('refuses unsupported targets instead of retaining a different platform binary', () => {
     expect(() => nativeAgentDesktopTarget('x86_64-unknown-freebsd')).toThrow('Unsupported target triple')
   })

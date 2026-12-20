@@ -92,6 +92,10 @@ it('keeps installer routing and both source entrances explicit', () => {
   expect(readFileSync(path.join(repo, 'build.bat'), 'utf8')).toContain('desktop\\scripts\\build-windows-x64.ps1')
   const launcher = readFileSync(path.join(repo, 'scripts/launch-deepseek-audit.ps1'), 'utf8')
   expect(launcher).toContain('--status --running-since'); expect(launcher).not.toContain('$sidecarSources'); expect(launcher).toContain('run source:build')
+  expect(launcher).toContain('Stop-StaleCcHahaProcesses')
+  expect(launcher).toContain("startup\\.bat|launch-deepseek-audit")
+  expect(launcher).toContain('taskkill.exe /T /F /PID')
+  expect(launcher).toContain('$protectedIds')
   expect(readFileSync(path.join(repo, 'desktop/scripts/electron-dev.ts'), 'utf8')).toContain('await ensureSourceBuild(')
 })
 

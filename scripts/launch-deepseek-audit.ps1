@@ -16,6 +16,49 @@ function Write-StartupEvent([string]$Stage, [string]$Status, [string]$Reason = '
     Add-Content -LiteralPath $diagnosticLog -Value ($event | ConvertTo-Json -Compress) -Encoding UTF8 -ErrorAction Stop
   } catch { Write-Warning "Cannot write startup diagnostic log: $diagnosticLog" }
 }
+
+function Stop-StaleCcHahaProcesses {
+  param([string]$RepositoryRoot)
+
+  # A failed build can leave the launcher shell, Bun/Node test runner, or a
+  # native sidecar alive without an Electron window. Those processes can keep
+  # the next sidecar build's Windows files locked. Only inspect command lines
+  # rooted in this checkout, and never include the current launcher chain.
+  $processes = @(Get-CimInstance Win32_Process)
+  $parentById = @{}
+  foreach ($process in $processes) { $parentById[[int]$process.ProcessId] = [int]$process.ParentProcessId }
+  $protectedIds = @{}
+  $cursor = $PID
+  while ($cursor -and -not $protectedIds.ContainsKey($cursor)) {
+    $protectedIds[$cursor] = $true
+    if (-not $parentById.ContainsKey($cursor)) { break }
+    $cursor = $parentById[$cursor]
+  }
+
+  $root = $RepositoryRoot.TrimEnd('\')
+  $targets = @($processes | Where-Object {
+    $id = [int]$_.ProcessId
+    $name = [string]$_.Name
+    $commandLine = [string]$_.CommandLine
+    $protectedIds.ContainsKey($id) -eq $false -and
+      $name -in @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'bun.exe', 'node.exe', 'electron.exe', 'claude-sidecar-x86_64-pc-windows-msvc.exe', 'cu-helper.exe') -and
+      -not [string]::IsNullOrWhiteSpace($commandLine) -and
+      $commandLine.IndexOf($root, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+      ($commandLine -match 'startup\.bat|launch-deepseek-audit|source-build|build-sidecars|electron-dist|claude-sidecar|agent-desktop|cu-helper')
+  })
+
+  foreach ($target in $targets) {
+    Write-Host "Stopping stale cc-haha process PID $($target.ProcessId) ($($target.Name))..." -ForegroundColor Yellow
+    & taskkill.exe /T /F /PID ([int]$target.ProcessId) 2>$null | Out-Null
+  }
+  if ($targets.Count -gt 0) {
+    Start-Sleep -Milliseconds 500
+    Write-StartupEvent 'stale-process-cleanup' 'success' ("stopped=$($targets.Count)")
+  } else {
+    Write-StartupEvent 'stale-process-cleanup' 'skipped' 'none-found'
+  }
+}
+
 Write-StartupEvent $startupStage 'start'
 Write-Host "Startup diagnostic log: $diagnosticLog"
 if ([string]::IsNullOrWhiteSpace($DataDir)) {
@@ -152,6 +195,10 @@ try {
     Write-StartupEvent $startupStage 'requested'
     return
   }
+
+  # Clean up orphaned source/test processes before any build. A process can
+  # survive without an Electron window and still lock the sidecar output.
+  Stop-StaleCcHahaProcesses -RepositoryRoot $repoRoot
 
   $startupStage = 'prepare-dependencies'
   Write-StartupEvent $startupStage 'start'
