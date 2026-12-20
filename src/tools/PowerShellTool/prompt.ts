@@ -1,4 +1,6 @@
 import { FILE_CHANGE_TRACKING_INSTRUCTION } from '../../constants/fileChangeTracking.js'
+import { SHELL_TOOL_INPUT_INSTRUCTION } from '../../constants/shellToolInstructions.js'
+import { TOOL_INPUT_CONTRACT_INSTRUCTION } from '../../constants/toolInputContract.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { getMaxOutputLength } from '../../utils/shell/outputLimits.js'
 import {
@@ -81,6 +83,10 @@ export async function getPrompt(): Promise<string> {
 IMPORTANT: This tool is for terminal operations via PowerShell: git, npm, docker, and PS cmdlets. DO NOT use it for file operations (reading, writing, editing, searching, finding files) - use the specialized tools for this instead.
 
 ${FILE_CHANGE_TRACKING_INSTRUCTION}
+
+${TOOL_INPUT_CONTRACT_INSTRUCTION}
+
+${SHELL_TOOL_INPUT_INSTRUCTION}
 
 ${getEditionSection(edition)}
 

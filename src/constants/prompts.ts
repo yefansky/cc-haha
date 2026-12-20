@@ -62,6 +62,7 @@ import { logForDebugging } from '../utils/debug.js'
 import { loadMemoryPrompt } from '../memdir/memdir.js'
 import { isUndercover } from '../utils/undercover.js'
 import { isMcpInstructionsDeltaEnabled } from '../utils/mcpInstructionsDelta.js'
+import { TOOL_INPUT_CONTRACT_INSTRUCTION } from './toolInputContract.js'
 
 // Dead code elimination: conditional imports for feature-gated modules
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -305,6 +306,7 @@ function getUsingYourToolsSection(enabledTools: Set<string>): string {
   ]
 
   const items = [
+    TOOL_INPUT_CONTRACT_INSTRUCTION,
     `Do NOT use the ${BASH_TOOL_NAME} to run commands when a relevant dedicated tool is provided. Using dedicated tools allows the user to better understand and review your work. This is CRITICAL to assisting the user:`,
     providedToolSubitems,
     fileChangeTrackingInstruction(enabledTools),
