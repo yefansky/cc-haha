@@ -617,6 +617,7 @@ export async function loadMessagesFromJsonlPath(path: string): Promise<{
 export async function loadConversationForResume(
   source: string | LogOption | undefined,
   sourceJsonlFile: string | undefined,
+  resumeSessionAt?: string,
 ): Promise<{
   messages: Message[]
   turnInterruptionState: TurnInterruptionState
@@ -715,9 +716,9 @@ export async function loadConversationForResume(
     }
 
     // Cut at the requested message before filtering, then guard unresolved V1 calls.
-    if (options.resumeSessionAt) {
-      const index = messages!.findIndex(m => m.uuid === options.resumeSessionAt)
-      if (index < 0) throw new ResumeMessageNotFoundError(options.resumeSessionAt)
+    if (resumeSessionAt) {
+      const index = messages!.findIndex(m => m.uuid === resumeSessionAt)
+      if (index < 0) throw new ResumeMessageNotFoundError(resumeSessionAt)
       messages = messages!.slice(0, index + 1)
     }
     assertNoPendingRecallToolForResume(messages!)

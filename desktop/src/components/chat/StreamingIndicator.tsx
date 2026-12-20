@@ -119,16 +119,14 @@ export function StreamingIndicator() {
     )
   }
 
-  if (runningAgents.length > 0 && activeTabId) {
-    return (
-      <div className="mb-2 flex flex-col gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-4 py-2">
-        {runningAgents.map(progress => (
-          <SubagentProgressStatus key={progress.toolUseId} progress={progress} sessionId={activeTabId}
-            waiting={!sessionState?.messages.some(message => message.type === 'tool_result' && message.toolUseId === progress.toolUseId)} />
-        ))}
-      </div>
-    )
-  }
+  const subagentPanel = runningAgents.length > 0 && activeTabId ? (
+    <div className="mb-2 flex flex-col gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-4 py-2">
+      {runningAgents.map(progress => (
+        <SubagentProgressStatus key={progress.toolUseId} progress={progress} sessionId={activeTabId}
+          waiting={!sessionState?.messages.some(message => message.type === 'tool_result' && message.toolUseId === progress.toolUseId)} />
+      ))}
+    </div>
+  ) : null
 
   let verb: string
   if (statusVerb) {
@@ -144,20 +142,23 @@ export function StreamingIndicator() {
   }
 
   return (
-    <div className="mb-2 flex w-fit items-center gap-[9px] rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-4 py-2 text-[13.5px] text-[var(--color-text-secondary)]">
-      <span className="animate-pulse-dot text-[var(--color-brand)]" aria-hidden="true">✦</span>
-      <span className="font-medium text-[var(--color-text-primary)]">{verb}...</span>
-      {elapsedSeconds > 0 && (
-        <span>{formatDurationSeconds(elapsedSeconds, t)}</span>
-      )}
-      {streamingTokens > 0 && (
-        <>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono text-[12.5px]">
-            ↓ {t('common.tokens', { count: formatTokenCount(streamingTokens) })}
-          </span>
-        </>
-      )}
-    </div>
+    <>
+      {subagentPanel}
+      <div className="mb-2 flex w-fit items-center gap-[9px] rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-4 py-2 text-[13.5px] text-[var(--color-text-secondary)]">
+        <span className="animate-pulse-dot text-[var(--color-brand)]" aria-hidden="true">✦</span>
+        <span className="font-medium text-[var(--color-text-primary)]">{verb}...</span>
+        {elapsedSeconds > 0 && (
+          <span>{formatDurationSeconds(elapsedSeconds, t)}</span>
+        )}
+        {streamingTokens > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono text-[12.5px]">
+              ↓ {t('common.tokens', { count: formatTokenCount(streamingTokens) })}
+            </span>
+          </>
+        )}
+      </div>
+    </>
   )
 }

@@ -3801,8 +3801,12 @@ export function MessageList({ sessionId, compact = false, mobileLayout = false }
           {/* Show StreamingIndicator when:
               - tool_executing: background work is running
               - thinking but no active ThinkingBlock yet: the gap between
-                sending a message and receiving the first thinking delta */}
-          {(getRunningSubagentProgress(sessionState).length > 0 || chatState === 'tool_executing' || (chatState === 'thinking' && !activeThinkingId)) && (
+                sending a message and receiving the first thinking delta
+              - streaming with no visible text yet: the request is still active
+                but has not produced a displayable text delta */}
+          {(getRunningSubagentProgress(sessionState).length > 0 || chatState === 'tool_executing' ||
+            (chatState === 'thinking' && !activeThinkingId) ||
+            (chatState === 'streaming' && !streamingText.trim() && !sessionState?.activeToolUseId)) && (
             <StreamingIndicator />
           )}
 

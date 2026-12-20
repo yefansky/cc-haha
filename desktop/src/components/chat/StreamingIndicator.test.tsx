@@ -69,6 +69,28 @@ describe('StreamingIndicator', () => {
     act(() => useChatStore.getState().handleServerMessage(ACTIVE_TAB, { type: 'system_notification', subtype: 'agent_stream_progress', data: { ...progress, updatedAt: 4, phase: 'finished' } }))
     expect(screen.queryByText('Waiting for subagent: Review Lua')).toBeNull()
   })
+
+  it('keeps the parent running status visible beside child progress', () => {
+    const progress = { toolUseId: 'parent-tool', agentId: 'child', description: 'Review Lua', startedAt: 1, updatedAt: 2, outputTokensEstimate: 40, phase: 'thinking' as const }
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSession({ chatState: 'thinking', activeThinkingId: 'parent-thinking', subagentProgress: { 'parent-tool': progress } }) } })
+
+    render(<StreamingIndicator />)
+
+    expect(screen.getByText('Waiting for subagent: Review Lua')).toBeTruthy()
+    expect(screen.getByText('Thinking...')).toBeTruthy()
+  })
+
+  it('does not call a disconnected child still waiting for a result', () => {
+    const progress = { toolUseId: 'parent-tool', agentId: 'child', description: 'Review Lua', startedAt: 1, updatedAt: 2, outputTokensEstimate: 40, phase: 'thinking' as const }
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSession({ chatState: 'thinking', connectionState: 'disconnected', subagentProgress: { 'parent-tool': progress } }) } })
+
+    render(<StreamingIndicator />)
+
+    expect(screen.getByText('Subagent: Review Lua')).toBeTruthy()
+    expect(screen.getByText('Disconnected')).toBeTruthy()
+    expect(screen.getByText('Thinking...')).toBeTruthy()
+    expect(screen.queryByText('Waiting for subagent: Review Lua')).toBeNull()
+  })
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
     useTabStore.setState({

@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import type { Message } from '../types/message.js'
-import { assertNoPendingRecallToolForResume, PendingRecallToolResumeError } from './conversationRecovery.js'
+import type { LogOption } from '../types/logs.js'
+import { createUserMessage } from './messages.js'
+import { assertNoPendingRecallToolForResume, loadConversationForResume, PendingRecallToolResumeError } from './conversationRecovery.js'
 
 const boundary = (v1 = true) => ({ type: 'system', subtype: 'compact_boundary', uuid: 'boundary', compactMetadata: v1 ? { recallIndexV1: { version: 1, entries: [] } } : {} })
 const call = (ids = ['a']) => ({ type: 'assistant', uuid: 'assistant', sessionId: 'session', message: { role: 'assistant', content: ids.map(id => ({ type: 'tool_use', id, name: 'test', input: {} })) } })
@@ -35,5 +37,32 @@ describe('V1 resume checks pending tool calls before filtering', () => {
       expect((error as Error).message).not.toContain('session')
       expect((error as Error).message).toContain('do not retry')
     }
+  })
+
+  test('applies resumeSessionAt without relying on an out-of-scope options object', async () => {
+    const first = createUserMessage({ content: 'first' })
+    const second = createUserMessage({ content: 'second' })
+    const log = {
+      date: new Date().toISOString(),
+      messages: [first, second].map(message => ({
+        ...message,
+        cwd: process.cwd(),
+        userType: 'external',
+        sessionId: '',
+        timestamp: new Date().toISOString(),
+        version: '1',
+      })),
+      value: 0,
+      created: new Date(),
+      modified: new Date(),
+      firstPrompt: 'first',
+      messageCount: 2,
+      isSidechain: false,
+    } as LogOption
+
+    const resumed = await loadConversationForResume(log, undefined, first.uuid)
+
+    expect(resumed?.messages.some(message => message.uuid === first.uuid)).toBe(true)
+    expect(resumed?.messages.some(message => message.uuid === second.uuid)).toBe(false)
   })
 })

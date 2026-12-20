@@ -2150,6 +2150,22 @@ describe('MessageList nested tool calls', () => {
     expect(screen.getByText(/switched to non-streaming mode/)).toBeTruthy()
   })
 
+  it('shows a running indicator when streaming has no visible tail yet', () => {
+    useChatStore.setState({
+      sessions: {
+        [ACTIVE_TAB]: makeSessionState({
+          chatState: 'streaming',
+          streamingText: '',
+          activeToolUseId: null,
+        }),
+      },
+    })
+
+    render(<MessageList />)
+
+    expect(screen.getByText('Working...')).toBeTruthy()
+  })
+
   it('renders compact completion as an expandable timeline divider', () => {
     useChatStore.setState({
       sessions: {
