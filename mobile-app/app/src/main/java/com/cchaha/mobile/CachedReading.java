@@ -35,6 +35,7 @@ final class CachedReading {
     private static final String READER_PAGE = READER_ORIGIN + "/assets/reading.html";
     private static final String RESUME = "cc-haha-resume";
     private static final int RETRY_MS = 12_000;
+    private static final int HANDOFF_TIMEOUT_MS = 30_000;
 
     private final MainActivity activity;
     private final WebView live;
@@ -58,6 +59,13 @@ final class CachedReading {
     private final Runnable retry = () -> {
         setStatus("暂未同步 · 仍可查看缓存 · 点此重试");
         connect();
+    };
+    private final Runnable handoffFallback = () -> {
+        if (pending == null || synchronizedSession) return;
+        // A lost ready/restored event must never leave the old cache covering
+        // the live page forever. The live H5 connection owns the next refresh.
+        setStatus("实时同步未完成 · 已切回实时会话");
+        close();
     };
 
     CachedReading(MainActivity activity, WebView live, FrameLayout frame, String origin) {
@@ -204,6 +212,8 @@ final class CachedReading {
         overlay.setVisibility(View.VISIBLE);
         if (readerReady) render();
         connect();
+        live.removeCallbacks(handoffFallback);
+        live.postDelayed(handoffFallback, HANDOFF_TIMEOUT_MS);
         return true;
     }
 
@@ -445,6 +455,7 @@ final class CachedReading {
 
     void close() {
         live.removeCallbacks(retry);
+        live.removeCallbacks(handoffFallback);
         pending = null;
         liveAttempt = null;
         content = null;

@@ -217,7 +217,6 @@ export type PerSessionState = {
   rewindRevision?: number
   withdrawnToolIds?: ReadonlySet<string>
   withdrawnTaskIds?: ReadonlySet<string>
-  suppressNextTaskNotificationResponse?: boolean
   replaceHistoryOnCompletion?: boolean
   activeGoal?: ActiveGoalState | null
   elapsedTimer: ReturnType<typeof setInterval> | null
@@ -268,7 +267,6 @@ const DEFAULT_SESSION_STATE: PerSessionState = {
   pendingBackgroundTaskStopFailures: {},
   stopAllSubagentsRequested: false,
   historyMutationEpoch: 0,
-  suppressNextTaskNotificationResponse: false,
   replaceHistoryOnCompletion: false,
   activeGoal: null,
   elapsedTimer: null,
@@ -1361,6 +1359,10 @@ function upsertBackgroundTaskMessage(
   task: BackgroundAgentTask,
   timestamp: number,
 ): UIMessage[] {
+  const toolTimestamp = task.toolUseId
+    ? messages.find((message) => message.type === 'tool_use' && message.toolUseId === task.toolUseId)?.timestamp
+    : undefined
+  const displayTimestamp = typeof toolTimestamp === 'number' ? toolTimestamp : timestamp
   const isSameTaskMessage = (message: UIMessage) =>
     message.type === 'background_task' &&
     (message.task.taskId === task.taskId ||
@@ -1377,13 +1379,17 @@ function upsertBackgroundTaskMessage(
       id: `background-task-${task.taskId}`,
       type: 'background_task',
       task,
-      timestamp,
+      timestamp: displayTimestamp,
     }]
   }
 
   return messages.map((message, index) =>
     index === existingIndex && message.type === 'background_task'
-      ? { ...message, task: { ...message.task, ...task }, timestamp: message.timestamp || timestamp }
+      ? {
+          ...message,
+          task: { ...message.task, ...task },
+          timestamp: typeof toolTimestamp === 'number' ? toolTimestamp : (message.timestamp || timestamp),
+        }
       : message)
 }
 
@@ -1427,15 +1433,6 @@ function isCancellableSubagentTask(task: BackgroundAgentTask): boolean {
   return task.status === 'running' && (
     task.taskType === 'local_agent' || task.taskType === 'remote_agent'
   )
-}
-
-function shouldSuppressTaskNotificationResponse(session: PerSessionState): boolean {
-  if (session.chatState !== 'idle') return false
-  const lastMessage = session.messages[session.messages.length - 1]
-  const hasVisibleActiveOutput =
-    session.streamingText.trim().length > 0 ||
-    Boolean(session.activeToolUseId)
-  return !hasVisibleActiveOutput && lastMessage?.type !== 'user_text'
 }
 
 function mergeRestoredTerminalGoalEvents(
@@ -1681,7 +1678,7 @@ function mergeRestoredHistoryIntoLiveMessages(
     const restoredIds = new Set(restoredMessages.map((message) => message.id))
     return [...restoredMessages, ...messages.filter((message) => !restoredIds.has(message.id))]
   }
-  return mergeRestoredTerminalGoalEvents(
+  const merged = mergeRestoredTerminalGoalEvents(
     mergeRestoredParentToolMessages(
       dropDuplicateTranscriptTextMessages(
         mergeRestoredTranscriptMessageIds(messages, restoredMessages),
@@ -1690,6 +1687,29 @@ function mergeRestoredHistoryIntoLiveMessages(
     ),
     restoredMessages,
   )
+  const existingIdentities = new Set(merged.flatMap(messageIdentityKeys))
+  const latestConversationTimestamp = merged.reduce((latest, message) => {
+    if (message.type === 'background_task' || typeof message.timestamp !== 'number') return latest
+    return Math.max(latest, message.timestamp)
+  }, Number.NEGATIVE_INFINITY)
+  const missingNewerMessages = restoredMessages.filter((message) => {
+    if (message.type !== 'assistant_text') return false
+    if (messageIdentityKeys(message).some((key) => existingIdentities.has(key))) return false
+    return typeof message.timestamp === 'number' && message.timestamp > latestConversationTimestamp
+  })
+  if (missingNewerMessages.length === 0) return merged
+
+  const ordered = [...merged]
+  for (const message of missingNewerMessages) {
+    const insertionIndex = ordered.findIndex((candidate) =>
+      candidate.type !== 'background_task' &&
+      typeof candidate.timestamp === 'number' &&
+      candidate.timestamp > message.timestamp,
+    )
+    if (insertionIndex === -1) ordered.push(message)
+    else ordered.splice(insertionIndex, 0, message)
+  }
+  return ordered
 }
 
 function messageIdentityKeys(message: UIMessage): string[] {
@@ -1771,16 +1791,31 @@ function needsTranscriptIdHydrationRetry(session: PerSessionState | undefined): 
   return false
 }
 
+const COMPLETED_TRANSCRIPT_RETRY_DELAY_MS = 250
+const COMPLETED_TRANSCRIPT_MAX_RETRIES = 2
+
+function needsCompletedTranscriptRetry(session: PerSessionState | undefined): boolean {
+  if (!session || session.chatState !== 'idle') return false
+  if (needsTranscriptIdHydrationRetry(session)) return true
+  const lastUserIndex = session.messages.reduce(
+    (index, message, currentIndex) => message.type === 'user_text' ? currentIndex : index,
+    -1,
+  )
+  if (lastUserIndex < 0) return false
+  const turnMessages = session.messages.slice(lastUserIndex + 1)
+  return !turnMessages.some((message) => message.type === 'assistant_text')
+}
+
 function refreshCompletedTranscriptHistory(
   get: () => ChatStore,
   sessionId: string,
+  attempt = 0,
 ): void {
   void get().loadHistory(sessionId).then(() => {
-    if (!needsTranscriptIdHydrationRetry(get().sessions[sessionId])) return
+    if (!needsCompletedTranscriptRetry(get().sessions[sessionId]) || attempt >= COMPLETED_TRANSCRIPT_MAX_RETRIES) return
     setTimeout(() => {
-      if (!needsTranscriptIdHydrationRetry(get().sessions[sessionId])) return
-      void get().loadHistory(sessionId)
-    }, 750)
+      refreshCompletedTranscriptHistory(get, sessionId, attempt + 1)
+    }, COMPLETED_TRANSCRIPT_RETRY_DELAY_MS)
   })
 }
 
@@ -2358,16 +2393,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     }
 
     if (!options?.minimalBootstrap) {
-      const restored = get().sessions[sessionId]
-      if (
-        restored?.historyStatus === 'ready' &&
-        (restored.messages?.length ?? 0) > 0
-      ) {
-        // Reconnect with an already-paged window: keep cache/cursors, only backfill.
-        scheduleBackgroundHistoryBackfill(get, sessionId)
-      } else {
-        get().loadHistory(sessionId)
-      }
+      // A ready cache is only a display snapshot. Reconnect must refresh the
+      // newest page first because the renderer may have missed the terminal
+      // assistant output while suspended. loadHistory preserves older pages
+      // and schedules the bounded backfill after the newest page is merged.
+      get().loadHistory(sessionId)
       sessionsApi.getSlashCommands(sessionId)
         .then(({ commands }) => {
           if (get().sessions[sessionId]) {
@@ -2505,7 +2535,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             chatState: 'thinking',
             historyMutationEpoch: (session.historyMutationEpoch ?? 0) + 1,
             elapsedSeconds: 0,
-            suppressNextTaskNotificationResponse: false,
             // Editing a sent prompt has already truncated the server transcript.
             // Replace from persisted history when the new turn completes so any
             // non-message state removed by the rewind is reconciled as well.
@@ -2868,7 +2897,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             streamingFallback: null,
             streamAttemptStartIndex: undefined,
             streamAttemptStartResponseChars: undefined,
-            suppressNextTaskNotificationResponse: false,
             stoppingBackgroundTaskIds,
             stopAllSubagentsRequested: true,
             elapsedTimer: null,
@@ -3275,7 +3303,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       historyBeforeId: null, historyHasMoreBefore: false, historyLoadingOlder: false,
       historyStatus: 'ready', historyError: null,
       stoppingBackgroundTaskIds: {}, pendingBackgroundTaskStopFailures: {},
-      stopAllSubagentsRequested: false, suppressNextTaskNotificationResponse: false,
+      stopAllSubagentsRequested: false,
       replaceHistoryOnCompletion: false,
     })) }))
     useCLITaskStore.getState().followTranscript?.(sessionId)
@@ -3615,7 +3643,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             .filter((message) => message.id !== messageId),
           runtimeGuideMessageId: undefined,
           ...(pendingText.trim() ? { streamingText: '' } : {}),
-          suppressNextTaskNotificationResponse: false,
           replaceHistoryOnCompletion: false,
         }
       }),
@@ -3642,7 +3669,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       streamingFallback: null,
       streamAttemptStartIndex: undefined,
       streamAttemptStartResponseChars: undefined,
-      suppressNextTaskNotificationResponse: false,
       replaceHistoryOnCompletion: false,
       queuedUserMessages: [],
       userDecisionResponseAttempts: {},
@@ -3957,18 +3983,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       case 'content_start': {
         const session = get().sessions[sessionId]
         if (!session) break
-        if (session.suppressNextTaskNotificationResponse && msg.blockType === 'text') {
-          consumePendingDelta(sessionId)
-          update(() => ({
-            streamingText: '',
-            activeThinkingId: null,
-            statusVerb: '',
-          }))
-          break
-        }
-        if (session.suppressNextTaskNotificationResponse) {
-          update(() => ({ suppressNextTaskNotificationResponse: false }))
-        }
         // The server keeps a stopped-turn fence until it attributes a replay
         // (or a pure local command's first output) to the replacement turn.
         // Mirror that boundary instead of clearing the SubAgent stop latch on
@@ -4110,10 +4124,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       }
 
       case 'content_delta':
-        if (get().sessions[sessionId]?.suppressNextTaskNotificationResponse) {
-          consumePendingDelta(sessionId)
-          break
-        }
         let receivedLiveDelta = false
         if (msg.text !== undefined) {
           if (!get().sessions[sessionId]) break
@@ -4174,15 +4184,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         break
 
       case 'thinking': {
-        if (get().sessions[sessionId]?.suppressNextTaskNotificationResponse) {
-          consumePendingDelta(sessionId)
-          update(() => ({
-            streamingText: '',
-            activeThinkingId: null,
-            statusVerb: '',
-          }))
-          break
-        }
         // 重放/空块都不该冒出一个新的「已思考」气泡，也不该把会话拖回 thinking 态
         // 或者启动计时器 —— 那正是"打开一个早就结束的会话，它自己开始输出"的观感。
         let skippedThinkingBlock = false
@@ -4687,41 +4688,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             void cliTaskStore.refreshTasks(sessionId)
           }
         }
-        if (session.suppressNextTaskNotificationResponse) {
-          consumePendingDelta(sessionId)
-          clearPendingToolInputDelta(sessionId)
-          if (session.elapsedTimer) clearInterval(session.elapsedTimer)
-          const hasRunningBackgroundAgents = hasRunningBackgroundTasks(session.backgroundAgentTasks)
-          update((current) => ({
-            tokenUsage: msg.usage,
-            chatState: 'idle',
-            activeThinkingId: null,
-            pendingPermission: null,
-            pendingPermissions: {},
-            pendingComputerUsePermission: null,
-            pendingComputerUsePermissions: {},
-            elapsedTimer: null,
-            apiRetry: null,
-            streamingFallback: null,
-            streamingText: '',
-            streamingToolInput: '',
-            suppressNextTaskNotificationResponse: false,
-            replaceHistoryOnCompletion: false,
-            streamAttemptStartIndex: undefined,
-            streamAttemptStartResponseChars: undefined,
-            historyMutationEpoch: (current.historyMutationEpoch ?? 0) + 1,
-          }))
-          useTabStore.getState().updateTabStatus(sessionId, hasRunningBackgroundAgents ? 'running' : 'idle')
-          reconcileCompletedTranscriptHistory(
-            get,
-            sessionId,
-            session.replaceHistoryOnCompletion === true,
-          )
-          for (const queuedMessage of get().sessions[sessionId]?.queuedUserMessages ?? []) {
-            get().sendQueuedUserMessage(sessionId, queuedMessage.id)
-          }
-          break
-        }
         const completedAt = Date.now()
         const wasAgentRunning = session.chatState !== 'idle'
         const text = `${session.streamingText}${consumePendingDelta(sessionId)}`
@@ -4795,7 +4761,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             ),
             ...(pendingText.trim() ? { streamingText: '' } : {}),
             activeThinkingId: null,
-            suppressNextTaskNotificationResponse: false,
             replaceHistoryOnCompletion: false,
             stopAllSubagentsRequested: false,
             historyMutationEpoch: (session.historyMutationEpoch ?? 0) + 1,
@@ -4842,7 +4807,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             pendingComputerUsePermissions: {},
             apiRetry: null,
             streamingFallback: null,
-            suppressNextTaskNotificationResponse: false,
             streamAttemptStartIndex: undefined,
             streamAttemptStartResponseChars: undefined,
             historyMutationEpoch: (s.historyMutationEpoch ?? 0) + 1,
@@ -5117,17 +5081,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
               shouldUpdateIdleTabStatus = session.chatState === 'idle'
               hasRunningBackgroundAgentsAfterUpdate = hasRunningBackgroundTasks(backgroundAgentTasks)
               const task = backgroundAgentTasks[taskEvent.taskId]
-              const suppressNotificationResponse =
-                (taskEvent.status === 'completed' ||
-                  taskEvent.status === 'failed' ||
-                  taskEvent.status === 'stopped') &&
-                shouldSuppressTaskNotificationResponse(session)
               const stoppingBackgroundTaskIds = { ...session.stoppingBackgroundTaskIds }
               delete stoppingBackgroundTaskIds[taskEvent.taskId]
               return {
                 ...buildBackgroundTaskSessionUpdate(session, backgroundAgentTasks, task, now),
                 stoppingBackgroundTaskIds,
-                ...(suppressNotificationResponse ? { suppressNextTaskNotificationResponse: true } : {}),
                 agentTaskNotifications: {
                   ...session.agentTaskNotifications,
                   ...(toolUseId &&

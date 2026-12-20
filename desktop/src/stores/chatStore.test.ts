@@ -1938,6 +1938,50 @@ describe('chatStore history mapping', () => {
     })
   })
 
+  it('retries terminal history when the first snapshot misses the final assistant output', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(sessionsApi.getMessages)
+        .mockResolvedValueOnce({
+          messages: [{ id: 'terminal-user', type: 'user', timestamp: '2026-04-06T00:00:00.000Z', content: 'run the check' }],
+          taskNotifications: [],
+        })
+        .mockResolvedValueOnce({
+          messages: [
+            { id: 'terminal-user', type: 'user', timestamp: '2026-04-06T00:00:00.000Z', content: 'run the check' },
+            { id: 'terminal-final', type: 'assistant', timestamp: '2026-04-06T00:00:01.000Z', content: [{ type: 'text', text: 'final output after persistence' }] },
+          ],
+          taskNotifications: [],
+        })
+      useChatStore.setState({
+        sessions: {
+          [TEST_SESSION_ID]: makeSession({
+            chatState: 'thinking',
+            messages: [
+              { id: 'live-user', type: 'user_text', content: 'run the check', timestamp: 1 },
+              { id: 'live-tool', type: 'tool_result', toolUseId: 'tool-1', content: 'tool finished', isError: false, timestamp: 2 },
+            ],
+          }),
+        },
+      })
+
+      useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+        type: 'message_complete',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      })
+      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(250)
+      await Promise.resolve()
+
+      expect(sessionsApi.getMessages).toHaveBeenCalledTimes(2)
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'assistant_text', content: 'final output after persistence' }),
+      ]))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('confirms only the pending user message whose UUID appears in restored history', async () => {
     vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
       messages: [{
@@ -4023,6 +4067,39 @@ describe('chatStore history mapping', () => {
 
     expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
     expect(sendMock).not.toHaveBeenCalledWith(TEST_SESSION_ID, { type: 'prewarm_session' })
+  })
+
+  it('refreshes the newest page when reconnecting a ready cached session', async () => {
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 'cached-user', type: 'user', timestamp: '2026-12-20T07:00:00.000Z', content: 'cached prompt' },
+        { id: 'missed-final', type: 'assistant', timestamp: '2026-12-20T07:01:00.000Z', content: [{ type: 'text', text: 'missed final output' }] },
+      ],
+      taskNotifications: [],
+      hasMoreBefore: true,
+      nextBeforeId: 'cached-user',
+    })
+    useChatStore.setState({
+      sessions: {
+        [TEST_SESSION_ID]: makeSession({
+          connectionState: 'disconnected',
+          historyStatus: 'ready',
+          historyHasMoreBefore: true,
+          historyBeforeId: 'older-page',
+          messages: [{ id: 'cached-ui', type: 'user_text', content: 'cached prompt', timestamp: 1 }],
+        }),
+      },
+    })
+
+    useChatStore.getState().connectToSession(TEST_SESSION_ID, { prewarm: false })
+
+    await vi.waitFor(() => {
+      expect(sessionsApi.getMessages).toHaveBeenCalledWith(TEST_SESSION_ID, { maxBytes: 2 * 1024 * 1024 })
+      expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'user_text', content: 'cached prompt' }),
+        expect.objectContaining({ type: 'assistant_text', content: 'missed final output' }),
+      ]))
+    })
   })
 
   it('gates both direct and queued messages until the newest provider/model pair is acknowledged', () => {
@@ -9845,7 +9922,7 @@ describe('chatStore history mapping', () => {
     ]))
   })
 
-  it('suppresses assistant output for a task-notification-only follow-up turn', () => {
+  it('keeps assistant output for a task-notification follow-up turn', () => {
     useChatStore.setState({
       sessions: {
         [TEST_SESSION_ID]: makeSession({
@@ -9884,20 +9961,17 @@ describe('chatStore history mapping', () => {
     })
 
     const session = useChatStore.getState().sessions[TEST_SESSION_ID]
-    expect(session?.messages).toMatchObject([
-      {
-        type: 'background_task',
-        task: {
-          taskId: 'butp7dybq',
-          toolUseId: 'toolu_bdrk_01SvH8CKoRoBcv1T1Gr9jWT3',
-          status: 'completed',
-        },
-      },
-    ])
-    expect(session?.messages).not.toEqual(expect.arrayContaining([
+    expect(session?.messages.some((message) =>
+      message.type === 'background_task' &&
+      message.task.taskId === 'butp7dybq' &&
+      message.task.status === 'completed',
+    )).toBe(true)
+    expect(session?.messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'thinking' }),
-      expect.objectContaining({ type: 'assistant_text' }),
-      expect.objectContaining({ type: 'system', content: 'Completed in 11m 58s' }),
+      expect.objectContaining({
+        type: 'assistant_text',
+        content: '那是早前的监控命令收尾通知，已被后续的多核压测取代，无需处理。交付已全部完成并验证通过。',
+      }),
     ]))
     expect(session?.chatState).toBe('idle')
     expect(updateTabStatusMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, 'idle')
@@ -9947,8 +10021,6 @@ describe('chatStore history mapping', () => {
         summary: 'Older background task completed',
       },
     })
-
-    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.suppressNextTaskNotificationResponse).not.toBe(true)
 
     useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
       type: 'content_start',
@@ -10162,6 +10234,37 @@ describe('chatStore history mapping', () => {
       streamingResponseChars: 80,
       streamingFallback: null,
     })
+  })
+
+  it('anchors restored background task cards to their tool invocation time', async () => {
+    vi.mocked(sessionsApi.getMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 'task-user', type: 'user', timestamp: '2026-12-20T07:00:00.100Z', content: 'run the background check' },
+        {
+          id: 'task-tool',
+          type: 'assistant',
+          timestamp: '2026-12-20T07:00:00.200Z',
+          content: [{ type: 'tool_use', name: 'Bash', id: 'task-tool-use', input: { run_in_background: true } }],
+        },
+        { id: 'task-final', type: 'assistant', timestamp: '2026-12-20T07:00:00.300Z', content: [{ type: 'text', text: '最终输出' }] },
+      ],
+      taskNotifications: [{
+        taskId: 'task-1',
+        toolUseId: 'task-tool-use',
+        status: 'completed',
+        summary: 'Background command completed',
+        timestamp: '2026-12-20T07:00:01.000Z',
+      }],
+    })
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [] }) } })
+
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+
+    const messages = useChatStore.getState().sessions[TEST_SESSION_ID]?.messages ?? []
+    const taskCard = messages.find((message) => message.type === 'background_task')
+    const finalOutput = messages.find((message) => message.type === 'assistant_text' && message.content === '最终输出')
+    expect(taskCard?.timestamp).toBe(new Date('2026-12-20T07:00:00.200Z').getTime())
+    expect(messages.indexOf(taskCard!)).toBeLessThan(messages.indexOf(finalOutput!))
   })
 
   it('keeps a completed reply when the next user turn receives a running session snapshot', async () => {
