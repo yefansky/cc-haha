@@ -843,8 +843,23 @@ describe('ChatInput file mentions', () => {
     expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, { type: 'stop_generation' })
   })
 
-  it.each(['image', 'reference'])('queues content-only %s by click and sends it after completion', (kind) => {
+  it.each(['image', 'reference'])('queues content-only %s by click and sends it after completion', async (kind) => {
     viewportMocks.isMobile = true
+    if (kind === 'image') {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          attachment: {
+            type: 'image',
+            name: 'test.png',
+            path: '/tmp/uploads/test.png',
+            mimeType: 'image/png',
+            size: 4,
+          },
+        }),
+      }))
+    }
     render(<ChatInput />)
     act(() => useChatStore.getState().handleServerMessage(sessionId, { type: 'status', state: 'streaming' }))
     act(() => {
@@ -863,7 +878,14 @@ describe('ChatInput file mentions', () => {
     expect(getComposerText()).toBe('')
     const actions = within(screen.getByTestId('chat-input-toolbar-trailing'))
     fireEvent.click(actions.getByRole('button', { name: 'Run' }))
-    expect(useChatStore.getState().sessions[sessionId]!.queuedUserMessages).toHaveLength(1)
+    await waitFor(() => {
+      expect(useChatStore.getState().sessions[sessionId]!.queuedUserMessages).toHaveLength(1)
+    })
+    if (kind === 'image') {
+      expect(useChatStore.getState().sessions[sessionId]!.queuedUserMessages?.[0]?.attachments).toEqual([
+        expect.objectContaining({ type: 'image', name: 'test.png', path: '/tmp/uploads/test.png', data: undefined }),
+      ])
+    }
     expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'stop_generation' }))
     expect(actions.getByRole('button', { name: 'Stop' })).toBeEnabled()
     act(() => useChatStore.getState().handleServerMessage(sessionId, {
@@ -1935,10 +1957,18 @@ describe('ChatInput file mentions', () => {
     render(<ChatInput compact />)
 
     fireEvent.click(screen.getByLabelText('Open composer tools'))
-    fireEvent.click(screen.getByText('Add files or photos'))
+    fireEvent.click(screen.getByText('Add files'))
 
+    const confirmDialog = await screen.findByTestId('attachment-confirm-dialog')
+    expect(within(confirmDialog).getByText('large-a.log')).toBeInTheDocument()
+    expect(within(confirmDialog).getByText('large-b.zip')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove large-a.log' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add to message' }))
+
+    expect(screen.queryByTestId('attachment-confirm-dialog')).not.toBeInTheDocument()
     expect(await screen.findByText('large-a.log')).toBeInTheDocument()
     expect(await screen.findByText('large-b.zip')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove large-a.log' })).toBeInTheDocument()
 
     const input = getComposerElement()
     setComposerText('analyze these', 'analyze these'.length)
@@ -1963,6 +1993,57 @@ describe('ChatInput file mentions', () => {
         }),
       ],
     })
+  })
+
+  it('separates image and file pickers and confirms browser-selected images with a preview before adding', async () => {
+    render(<ChatInput compact />)
+
+    fireEvent.click(screen.getByLabelText('Open composer tools'))
+    expect(screen.getByText('Add images')).toBeInTheDocument()
+    expect(screen.getByText('Add files')).toBeInTheDocument()
+
+    const imageInput = screen.getByTestId('composer-image-input') as HTMLInputElement
+    const fileInput = screen.getByTestId('composer-file-input') as HTMLInputElement
+    expect(imageInput).toHaveAttribute('accept', 'image/*')
+    expect(fileInput).not.toHaveAttribute('accept')
+
+    const photo = new File(['fake-image-bytes'], 'IMG_20261221_001.jpg', { type: 'image/jpeg' })
+    fireEvent.change(imageInput, { target: { files: [photo] } })
+
+    const confirmDialog = await screen.findByTestId('attachment-confirm-dialog')
+    expect(within(confirmDialog).getByText('IMG_20261221_001.jpg')).toBeInTheDocument()
+    const preview = within(confirmDialog).getByRole('img', { name: 'IMG_20261221_001.jpg' })
+    expect(preview.getAttribute('src')).toMatch(/^data:image\/jpeg;base64,/)
+    expect(screen.queryByRole('button', { name: 'Remove IMG_20261221_001.jpg' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByTestId('attachment-confirm-dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove IMG_20261221_001.jpg' })).not.toBeInTheDocument()
+
+    fireEvent.change(imageInput, { target: { files: [photo] } })
+    expect(await screen.findByTestId('attachment-confirm-dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add to message' }))
+
+    expect(screen.queryByTestId('attachment-confirm-dialog')).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Remove IMG_20261221_001.jpg' })).toBeInTheDocument()
+  })
+
+  it('confirms browser-selected files by filename before adding them to the composer', async () => {
+    render(<ChatInput compact />)
+
+    const fileInput = screen.getByTestId('composer-file-input') as HTMLInputElement
+    const documentFile = new File(['notes body'], 'spec-v2.pdf', { type: 'application/pdf' })
+    fireEvent.change(fileInput, { target: { files: [documentFile] } })
+
+    const confirmDialog = await screen.findByTestId('attachment-confirm-dialog')
+    expect(within(confirmDialog).getByText('spec-v2.pdf')).toBeInTheDocument()
+    expect(within(confirmDialog).getByText(/^File · application\/pdf/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove spec-v2.pdf' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add to message' }))
+
+    expect(screen.queryByTestId('attachment-confirm-dialog')).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Remove spec-v2.pdf' })).toBeInTheDocument()
   })
 
   it('accepts native desktop file drops on the active session composer as path-only attachments', async () => {

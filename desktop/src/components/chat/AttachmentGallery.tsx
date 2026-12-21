@@ -22,6 +22,7 @@ export type AttachmentPreview = {
   data?: string
   mimeType?: string
   previewUrl?: string
+  size?: number
   isDirectory?: boolean
   lineStart?: number
   lineEnd?: number

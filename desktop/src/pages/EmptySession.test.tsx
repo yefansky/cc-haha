@@ -771,10 +771,18 @@ describe('EmptySession', () => {
     render(<EmptySession />)
 
     fireEvent.click(screen.getByLabelText('Open composer tools'))
-    fireEvent.click(screen.getByText('Add files or photos'))
+    fireEvent.click(screen.getByText('Add files'))
 
+    const confirmDialog = await screen.findByTestId('attachment-confirm-dialog')
+    expect(within(confirmDialog).getByText('huge-a.log')).toBeInTheDocument()
+    expect(within(confirmDialog).getByText('huge-b.zip')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove huge-a.log' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add to message' }))
+
+    expect(screen.queryByTestId('attachment-confirm-dialog')).not.toBeInTheDocument()
     expect(await screen.findByText('huge-a.log')).toBeInTheDocument()
     expect(await screen.findByText('huge-b.zip')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove huge-a.log' })).toBeInTheDocument()
 
     setComposerText('check these files', 'check these files'.length)
     fireEvent.click(screen.getByRole('button', { name: /Run/i }))
@@ -801,6 +809,31 @@ describe('EmptySession', () => {
         }),
       ],
     })
+  })
+
+  it('shows a large preview and asks for confirmation before adding a browser-selected image', async () => {
+    render(<EmptySession />)
+
+    fireEvent.click(screen.getByLabelText('Open composer tools'))
+    expect(screen.getByText('Add images')).toBeInTheDocument()
+    expect(screen.getByText('Add files')).toBeInTheDocument()
+
+    const imageInput = screen.getByTestId('empty-image-input') as HTMLInputElement
+    expect(imageInput).toHaveAttribute('accept', 'image/*')
+
+    const photo = new File(['empty-session-photo'], 'IMG_0001.png', { type: 'image/png' })
+    fireEvent.change(imageInput, { target: { files: [photo] } })
+
+    const confirmDialog = await screen.findByTestId('attachment-confirm-dialog')
+    expect(within(confirmDialog).getByText('IMG_0001.png')).toBeInTheDocument()
+    expect(within(confirmDialog).getByRole('img', { name: 'IMG_0001.png' }).getAttribute('src'))
+      .toMatch(/^data:image\/png;base64,/)
+    expect(screen.queryByRole('button', { name: 'Remove IMG_0001.png' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add to message' }))
+
+    expect(screen.queryByTestId('attachment-confirm-dialog')).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Remove IMG_0001.png' })).toBeInTheDocument()
   })
 
   it('shows a drop affordance and sends dropped desktop files as path attachments', async () => {

@@ -21,6 +21,7 @@ import { PermissionModeSelector } from '../controls/PermissionModeSelector'
 import { ModelSelector, type ModelSelectorHandle } from '../controls/ModelSelector'
 import type { AttachmentRef } from '../../types/chat'
 import { AttachmentGallery } from './AttachmentGallery'
+import { AttachmentConfirmDialog } from './AttachmentConfirmDialog'
 import { ComposerDropOverlay } from './ComposerDropOverlay'
 import { ProjectContextChip } from '@/components/chat/ProjectContextChip'
 import { RepositoryLaunchControls } from '@/components/chat/RepositoryLaunchControls'
@@ -47,6 +48,7 @@ import {
   filesToComposerAttachments,
   getDataTransferFiles,
   selectNativeFileAttachments,
+  type AttachmentPickerKind,
   type ComposerAttachment,
 } from '../../lib/composerAttachments'
 import { useComposerFileDrop } from './useComposerFileDrop'
@@ -135,6 +137,7 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
   const [input, setInput] = useState('')
   const [mentions, setMentions] = useState<ComposerMention[]>([])
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[] | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [slashMenuOpen, setSlashMenuOpen] = useState(false)
   const [fileSearchOpen, setFileSearchOpen] = useState(false)
@@ -159,6 +162,7 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
   const composerContainerRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const imageInputRef = useRef<HTMLInputElement>(null)
   const modelSelectorRef = useRef<ModelSelectorHandle>(null)
   const plusMenuRef = useRef<HTMLDivElement>(null)
   const slashMenuRef = useRef<HTMLDivElement>(null)
@@ -361,6 +365,7 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
     invalidatePendingPastes()
     setComposerInput(nextDraft?.input ?? '', nextDraft?.mentions ?? [])
     setComposerAttachments(nextDraft?.attachments ?? [])
+    setPendingAttachments(null)
     setPlusMenuOpen(false)
     setSlashMenuOpen(false)
     setFileSearchOpen(false)
@@ -871,14 +876,16 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
     }
 
     let sendUploadAttachmentPayload = uploadAttachmentPayload
-    try {
-      sendUploadAttachmentPayload = await uploadRemoteAttachments(targetSessionId, uploadAttachmentPayload)
-    } catch (error) {
-      useUIStore.getState().addToast({
-        type: 'error',
-        message: error instanceof Error && error.message ? error.message : '附件上传失败，请稍后重试',
-      })
-      return
+    if (uploadAttachmentPayload.some((attachment) => !attachment.path && Boolean(attachment.data))) {
+      try {
+        sendUploadAttachmentPayload = await uploadRemoteAttachments(targetSessionId, uploadAttachmentPayload)
+      } catch (error) {
+        useUIStore.getState().addToast({
+          type: 'error',
+          message: error instanceof Error && error.message ? error.message : '附件上传失败，请稍后重试',
+        })
+        return
+      }
     }
 
     const targetHasUserMessage = (useChatStore.getState().sessions[targetSessionId]?.messages ?? [])
@@ -1035,17 +1042,6 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
     return true
   }
 
-  const appendFiles = useCallback((files: FileList | File[]) => {
-    void filesToComposerAttachments(files)
-      .then((nextAttachments) => {
-        if (nextAttachments.length === 0) return
-        setComposerAttachments((prev) => [...prev, ...nextAttachments])
-      })
-      .catch((error) => {
-        console.warn('[attachments] Failed to read selected files', error)
-      })
-  }, [setComposerAttachments])
-
   const appendAttachments = useCallback((nextAttachments: Attachment[]) => {
     if (nextAttachments.length === 0) return
     setComposerAttachments((prev) => [...prev, ...nextAttachments])
@@ -1060,32 +1056,45 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
     },
   })
 
-  const openAttachmentPicker = useCallback(() => {
+  const openAttachmentPicker = useCallback((kind: AttachmentPickerKind) => {
     setPlusMenuOpen(false)
+    const input = kind === 'image' ? imageInputRef.current : fileInputRef.current
     if (!isDesktopRuntime()) {
-      fileInputRef.current?.click()
+      input?.click()
       return
     }
 
-    void selectNativeFileAttachments()
+    void selectNativeFileAttachments(kind)
       .then((nativeAttachments) => {
         if (nativeAttachments) {
-          if (nativeAttachments.length > 0) {
-            setComposerAttachments((prev) => [...prev, ...nativeAttachments])
-          }
+          if (nativeAttachments.length > 0) setPendingAttachments(nativeAttachments)
           return
         }
-        fileInputRef.current?.click()
+        input?.click()
       })
-  }, [setComposerAttachments])
+  }, [])
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     if (isMemberSession) return
     const files = event.target.files
-    if (!files) return
+    if (!files || files.length === 0) return
 
-    appendFiles(files)
+    const selectedFiles = Array.from(files)
     event.target.value = ''
+    void filesToComposerAttachments(selectedFiles)
+      .then((nextAttachments) => {
+        if (nextAttachments.length > 0) setPendingAttachments(nextAttachments)
+      })
+      .catch((error) => {
+        console.warn('[attachments] Failed to read selected files', error)
+      })
+  }
+
+  const confirmPendingAttachments = () => {
+    if (!pendingAttachments) return
+    appendAttachments(pendingAttachments)
+    setPendingAttachments(null)
+    composerRef.current?.focus()
   }
 
   const removeAttachment = (id: string) => {
@@ -1137,6 +1146,7 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
           ? t('teams.memberPlaceholder')
           : t('chat.placeholder')
 
+  const addImagesLabel = isHeroComposer ? t('empty.addImages') : t('chat.addImages')
   const addFilesLabel = isHeroComposer ? t('empty.addFiles') : t('chat.addFiles')
   const slashCommandsLabel = isHeroComposer ? t('empty.slashCommands') : t('chat.slashCommands')
 
@@ -1529,7 +1539,14 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
                     {plusMenuOpen && (
                       <div className={`absolute bottom-full left-0 z-[var(--z-dropdown)] mb-2 rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1.5 shadow-[var(--shadow-overlay)] ${isMobileComposer ? 'w-[min(240px,calc(100vw-32px))]' : 'w-[240px]'}`}>
                         <button
-                          onClick={openAttachmentPicker}
+                          onClick={() => openAttachmentPicker('image')}
+                          className="flex w-full items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--color-surface-hover)]"
+                        >
+                          <span className="material-symbols-outlined text-[18px] text-[var(--color-text-secondary)]">image</span>
+                          <span className="text-sm text-[var(--color-text-primary)]">{addImagesLabel}</span>
+                        </button>
+                        <button
+                          onClick={() => openAttachmentPicker('file')}
                           className="flex w-full items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--color-surface-hover)]"
                         >
                           <span className="material-symbols-outlined text-[18px] text-[var(--color-text-secondary)]">attach_file</span>
@@ -1667,7 +1684,13 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
 
         </div>
 
-        <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileSelect} />
+        <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileSelect} data-testid="composer-file-input" />
+        <input ref={imageInputRef} type="file" accept="image/*" multiple className="hidden" onChange={handleFileSelect} data-testid="composer-image-input" />
+        <AttachmentConfirmDialog
+          attachments={pendingAttachments}
+          onCancel={() => setPendingAttachments(null)}
+          onConfirm={confirmPendingAttachments}
+        />
 
         {!isMemberSession && !showLocationInToolbar && (
           <div className={useCompactControls ? 'mt-2 flex min-w-0 px-1' : 'mt-3 px-1'}>

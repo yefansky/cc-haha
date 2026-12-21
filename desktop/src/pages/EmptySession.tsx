@@ -19,6 +19,7 @@ import { SETTINGS_TAB_ID, useTabStore } from '../stores/tabStore'
 import { RepositoryLaunchControls } from '@/components/chat/RepositoryLaunchControls'
 import { PermissionModeSelector } from '../components/controls/PermissionModeSelector'
 import { ModelSelector, type ModelSelectorHandle } from '../components/controls/ModelSelector'
+import { AttachmentConfirmDialog } from '../components/chat/AttachmentConfirmDialog'
 import { AttachmentGallery } from '../components/chat/AttachmentGallery'
 import { ComposerDropOverlay } from '../components/chat/ComposerDropOverlay'
 import { ContextUsageIndicator } from '../components/chat/ContextUsageIndicator'
@@ -36,6 +37,7 @@ import {
   filesToComposerAttachments,
   getDataTransferFiles,
   selectNativeFileAttachments,
+  type AttachmentPickerKind,
   type ComposerAttachment,
 } from '../lib/composerAttachments'
 import { useComposerFileDrop } from '../components/chat/useComposerFileDrop'
@@ -112,6 +114,7 @@ export function EmptySession() {
   const [useWorktree, setUseWorktree] = useState(false)
   const [repositoryLaunchReady, setRepositoryLaunchReady] = useState(true)
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[] | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [slashMenuOpen, setSlashMenuOpen] = useState(false)
   const [fileSearchOpen, setFileSearchOpen] = useState(false)
@@ -126,6 +129,7 @@ export function EmptySession() {
   const composerContainerRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const imageInputRef = useRef<HTMLInputElement>(null)
   const modelSelectorRef = useRef<ModelSelectorHandle>(null)
   const plusMenuRef = useRef<HTMLDivElement>(null)
   const slashMenuRef = useRef<HTMLDivElement>(null)
@@ -366,14 +370,16 @@ export function EmptySession() {
         mimeType: attachment.mimeType,
       }))
       let attachmentPayload = displayAttachmentPayload
-      try {
-        attachmentPayload = await uploadRemoteAttachments(sessionId, displayAttachmentPayload)
-      } catch (error) {
-        addToast({
-          type: 'error',
-          message: error instanceof Error && error.message ? error.message : '附件上传失败，请稍后重试',
-        })
-        return
+      if (displayAttachmentPayload.some((attachment) => !attachment.path && Boolean(attachment.data))) {
+        try {
+          attachmentPayload = await uploadRemoteAttachments(sessionId, displayAttachmentPayload)
+        } catch (error) {
+          addToast({
+            type: 'error',
+            message: error instanceof Error && error.message ? error.message : '附件上传失败，请稍后重试',
+          })
+          return
+        }
       }
       setActiveView('code')
       useTabStore.getState().openTab(sessionId, 'New Session')
@@ -533,17 +539,6 @@ export function EmptySession() {
     return true
   }
 
-  const appendFiles = useCallback((files: FileList | File[]) => {
-    void filesToComposerAttachments(files)
-      .then((nextAttachments) => {
-        if (nextAttachments.length === 0) return
-        setAttachments((prev) => [...prev, ...nextAttachments])
-      })
-      .catch((error) => {
-        console.warn('[attachments] Failed to read selected files', error)
-      })
-  }, [])
-
   const appendAttachments = useCallback((nextAttachments: Attachment[]) => {
     if (nextAttachments.length === 0) return
     setAttachments((prev) => [...prev, ...nextAttachments])
@@ -557,31 +552,44 @@ export function EmptySession() {
     },
   })
 
-  const openAttachmentPicker = useCallback(() => {
+  const openAttachmentPicker = useCallback((kind: AttachmentPickerKind) => {
     setPlusMenuOpen(false)
+    const input = kind === 'image' ? imageInputRef.current : fileInputRef.current
     if (!isDesktopRuntime()) {
-      fileInputRef.current?.click()
+      input?.click()
       return
     }
 
-    void selectNativeFileAttachments()
+    void selectNativeFileAttachments(kind)
       .then((nativeAttachments) => {
         if (nativeAttachments) {
-          if (nativeAttachments.length > 0) {
-            setAttachments((prev) => [...prev, ...nativeAttachments])
-          }
+          if (nativeAttachments.length > 0) setPendingAttachments(nativeAttachments)
           return
         }
-        fileInputRef.current?.click()
+        input?.click()
       })
   }, [])
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files
-    if (!files) return
+    if (!files || files.length === 0) return
 
-    appendFiles(files)
+    const selectedFiles = Array.from(files)
     event.target.value = ''
+    void filesToComposerAttachments(selectedFiles)
+      .then((nextAttachments) => {
+        if (nextAttachments.length > 0) setPendingAttachments(nextAttachments)
+      })
+      .catch((error) => {
+        console.warn('[attachments] Failed to read selected files', error)
+      })
+  }
+
+  const confirmPendingAttachments = () => {
+    if (!pendingAttachments) return
+    appendAttachments(pendingAttachments)
+    setPendingAttachments(null)
+    composerRef.current?.focus()
   }
 
   const removeAttachment = (id: string) => {
@@ -790,7 +798,14 @@ export function EmptySession() {
                         isMobileComposer ? 'w-[min(240px,calc(100vw-32px))]' : 'w-[240px]'
                       }`}>
                         <button
-                          onClick={openAttachmentPicker}
+                          onClick={() => openAttachmentPicker('image')}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+                        >
+                          <span className="material-symbols-outlined text-[18px] text-[var(--color-text-secondary)]">image</span>
+                          {t('empty.addImages')}
+                        </button>
+                        <button
+                          onClick={() => openAttachmentPicker('file')}
                           className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
                         >
                           <span className="material-symbols-outlined text-[18px] text-[var(--color-text-secondary)]">attach_file</span>
@@ -878,7 +893,13 @@ export function EmptySession() {
         </div>
       </div>
 
-      <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileSelect} />
+      <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileSelect} data-testid="empty-file-input" />
+      <input ref={imageInputRef} type="file" accept="image/*" multiple className="hidden" onChange={handleFileSelect} data-testid="empty-image-input" />
+      <AttachmentConfirmDialog
+        attachments={pendingAttachments}
+        onCancel={() => setPendingAttachments(null)}
+        onConfirm={confirmPendingAttachments}
+      />
     </div>
   )
 }

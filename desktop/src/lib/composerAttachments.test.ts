@@ -67,6 +67,41 @@ describe('composer attachment payloads', () => {
     ])
   })
 
+  it('filters the native picker to images when adding images', async () => {
+    const open = vi.fn().mockResolvedValue(['/workspace/photo.png'])
+    window.desktopHost = {
+      ...browserHost,
+      kind: 'electron',
+      isDesktop: true,
+      capabilities: {
+        ...browserHost.capabilities,
+        dialogs: true,
+      },
+      dialogs: {
+        ...browserHost.dialogs,
+        open,
+      },
+    }
+
+    const attachments = await selectNativeFileAttachments('image')
+
+    expect(open).toHaveBeenCalledWith({
+      multiple: true,
+      directory: false,
+      filters: [{
+        name: 'Images',
+        extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'],
+      }],
+    })
+    expect(attachments).toEqual([
+      expect.objectContaining({
+        type: 'image',
+        name: 'photo.png',
+        path: '/workspace/photo.png',
+      }),
+    ])
+  })
+
   it('keeps pasted desktop files as native path attachments across common file types', async () => {
     const nativePaths = new Map<File, string>()
     const files = [

@@ -236,7 +236,8 @@ describe('Content-only pages render without errors', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
       await Promise.resolve()
     })
-    expect(screen.getByText('Add files or photos')).toBeInTheDocument()
+    expect(screen.getByText('Add images')).toBeInTheDocument()
+    expect(screen.getByText('Add files')).toBeInTheDocument()
     expect(screen.getByText('Slash commands')).toBeInTheDocument()
   })
 

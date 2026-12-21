@@ -10,6 +10,7 @@ export type ComposerAttachment = {
   mimeType?: string
   previewUrl?: string
   data?: string
+  size?: number
   isDirectory?: boolean
   lineStart?: number
   lineEnd?: number
@@ -70,7 +71,14 @@ export async function dataTransferToComposerAttachments(dataTransfer: DataTransf
   return filesToComposerAttachments(getDataTransferFiles(dataTransfer))
 }
 
-export async function selectNativeFileAttachments(): Promise<ComposerAttachment[] | null> {
+export type AttachmentPickerKind = 'image' | 'file'
+
+const IMAGE_DIALOG_FILTER = {
+  name: 'Images',
+  extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'],
+}
+
+export async function selectNativeFileAttachments(kind?: AttachmentPickerKind): Promise<ComposerAttachment[] | null> {
   const host = getDesktopHost()
   if (!host.isDesktop || !host.capabilities.dialogs) return null
 
@@ -78,6 +86,7 @@ export async function selectNativeFileAttachments(): Promise<ComposerAttachment[
     const selected = await host.dialogs.open({
       multiple: true,
       directory: false,
+      ...(kind === 'image' ? { filters: [IMAGE_DIALOG_FILTER] } : {}),
     })
     const paths = normalizeDialogSelection(selected)
     return pathsToComposerAttachments(paths)
@@ -119,6 +128,7 @@ async function fileToComposerAttachment(file: File): Promise<ComposerAttachment 
     mimeType: file.type || undefined,
     previewUrl: isImage ? data : undefined,
     data,
+    size: file.size,
   }
 }
 
