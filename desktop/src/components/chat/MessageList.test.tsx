@@ -6017,6 +6017,66 @@ describe('MessageList nested tool calls', () => {
     expect(sessionsApi.getWorkspaceStatus).not.toHaveBeenCalled()
   })
 
+  it('anchors the previous turn card before a pending next prompt', async () => {
+    vi.spyOn(sessionsApi, 'getTurnCheckpoints').mockResolvedValue({
+      checkpoints: [
+        {
+          target: {
+            targetUserMessageId: 'user-1',
+            userMessageIndex: 0,
+            userMessageCount: 2,
+          },
+          code: {
+            available: true,
+            filesChanged: ['src/first.ts'],
+            insertions: 1,
+            deletions: 0,
+          },
+        },
+      ],
+    })
+
+    useChatStore.setState({
+      sessions: {
+        [ACTIVE_TAB]: makeSessionState({
+          messages: [
+            {
+              id: 'user-1',
+              type: 'user_text',
+              content: '第一轮已完成',
+              timestamp: 1,
+            },
+            {
+              id: 'assistant-1',
+              type: 'assistant_text',
+              content: '第一轮完成。',
+              timestamp: 2,
+            },
+            {
+              id: 'user-2-pending',
+              type: 'user_text',
+              content: '第二轮排队中',
+              timestamp: 3,
+              pending: true,
+            },
+            {
+              id: 'thinking-2',
+              type: 'thinking',
+              content: '第二轮正在处理',
+              timestamp: 4,
+            },
+          ],
+        }),
+      },
+    })
+
+    render(<MessageList />)
+
+    const card = await screen.findByLabelText('Turn changed files')
+    const pendingPrompt = screen.getByText('第二轮排队中')
+    expect(card.compareDocumentPosition(pendingPrompt) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('opens a historical turn file first and retains its snapshot when switching to diff', async () => {
     vi.spyOn(sessionsApi, 'getTurnCheckpoints').mockResolvedValue({
       checkpoints: [

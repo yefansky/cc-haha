@@ -1110,9 +1110,12 @@ function buildTurnCardInsertionMap(
   let activeTurnId: string | null = null
 
   renderItems.forEach((item, index) => {
-    if (item.kind === 'message' && item.message.type === 'user_text' && !item.message.pending) {
-      activeTurnId = item.message.id
-      userIndexByTurnId.set(activeTurnId, index)
+    if (item.kind === 'message' && item.message.type === 'user_text') {
+      // A pending/optimistic prompt already starts the next visible turn. Stop
+      // extending the previous turn's card across it even before the prompt has
+      // a transcript id or an assistant response.
+      activeTurnId = item.message.pending ? null : item.message.id
+      if (activeTurnId) userIndexByTurnId.set(activeTurnId, index)
       return
     }
 
@@ -1158,8 +1161,10 @@ function buildChangedFilesByRenderIndex(
   const filesByRenderIndex = new Map<number, string[]>()
   let activeTurnId: string | null = null
   renderItems.forEach((item, index) => {
-    if (item.kind === 'message' && item.message.type === 'user_text' && !item.message.pending) {
-      activeTurnId = item.message.id
+    if (item.kind === 'message' && item.message.type === 'user_text') {
+      // Do not attribute current-turn output after a queued/optimistic prompt
+      // to the previous turn's changed-file evidence.
+      activeTurnId = item.message.pending ? null : item.message.id
       return
     }
     if (activeTurnId) {
