@@ -2,6 +2,7 @@ package com.cchaha.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -11,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JsResult;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceResponse;
@@ -33,7 +35,9 @@ import org.json.JSONObject;
 /** A browser shell. All account, machine and H5 screens remain owned by the gateway. */
 public final class MainActivity extends Activity {
     private static final String ORIGIN = BuildConfig.GATEWAY_ORIGIN;
+    private static final int FILE_CHOOSER_REQUEST = 4312;
     private WebView web;
+    private ValueCallback<Uri[]> pendingFileChooser;
     private AppUpdater updater;
     private CachedReading reading;
     private CredentialStore vault;
@@ -197,6 +201,51 @@ public final class MainActivity extends Activity {
                     .setOnCancelListener(d -> result.cancel()).show();
                 return true;
             }
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (pendingFileChooser != null) {
+                    pendingFileChooser.onReceiveValue(null);
+                    pendingFileChooser = null;
+                }
+                String current = view.getUrl();
+                if (current == null || !trusted(Uri.parse(current))) {
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                String[] accepted = params == null ? null : params.getAcceptTypes();
+                java.util.ArrayList<String> mimeTypes = new java.util.ArrayList<>();
+                if (accepted != null) {
+                    for (String value : accepted) {
+                        if (value == null) continue;
+                        for (String part : value.split(",")) {
+                            String mime = part.trim().toLowerCase(java.util.Locale.ROOT);
+                            if (mime.contains("/") && !mimeTypes.contains(mime)) mimeTypes.add(mime);
+                        }
+                    }
+                }
+                if (mimeTypes.isEmpty()) {
+                    intent.setType("*/*");
+                } else if (mimeTypes.size() == 1) {
+                    intent.setType(mimeTypes.get(0));
+                } else {
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toArray(new String[0]));
+                }
+                if (params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+                pendingFileChooser = callback;
+                try {
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST);
+                } catch (android.content.ActivityNotFoundException e) {
+                    pendingFileChooser = null;
+                    callback.onReceiveValue(null);
+                    Toast.makeText(MainActivity.this, "未找到文件选择器", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+                return true;
+            }
         });
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -348,6 +397,31 @@ public final class MainActivity extends Activity {
         return parts.length >= 3 && "device".equals(parts[1]) && !parts[2].isEmpty()
             ? "/device/" + parts[2] : null;
     }
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != FILE_CHOOSER_REQUEST) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        ValueCallback<Uri[]> callback = pendingFileChooser;
+        pendingFileChooser = null;
+        if (callback == null) return;
+        Uri[] results = null;
+        if (resultCode == RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i).getUri();
+                    if (uri != null) uris.add(uri);
+                }
+                if (!uris.isEmpty()) results = uris.toArray(new Uri[0]);
+            } else if (data.getData() != null) {
+                results = new Uri[] { data.getData() };
+            }
+        }
+        callback.onReceiveValue(results);
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
     @Override protected void onPause() {
         super.onPause();
@@ -362,6 +436,10 @@ public final class MainActivity extends Activity {
         if (updater != null) updater.onResume();
     }
     @Override protected void onDestroy() {
+        if (pendingFileChooser != null) {
+            pendingFileChooser.onReceiveValue(null);
+            pendingFileChooser = null;
+        }
         if (updater != null) updater.close();
         reading.destroy();
         web.destroy();

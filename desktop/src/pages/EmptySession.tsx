@@ -30,6 +30,7 @@ import {
 } from '../components/chat/SlashCommandMenu'
 import { useMobileViewport } from '../hooks/useMobileViewport'
 import { isDesktopRuntime } from '../lib/desktopRuntime'
+import { uploadRemoteAttachments } from '../lib/remoteAttachments'
 import { resolveActiveProviderRuntimeSelection } from '../lib/runtimeSelection'
 import {
   filesToComposerAttachments,
@@ -357,25 +358,41 @@ export function EmptySession() {
       if (runtimeSelection) {
         runtimeStore.setSelection(sessionId, runtimeSelection)
       }
-      setActiveView('code')
-      useTabStore.getState().openTab(sessionId, 'New Session')
-      connectToSession(sessionId)
-      const attachmentPayload: AttachmentRef[] = attachments.map((attachment) => ({
+      const displayAttachmentPayload: AttachmentRef[] = attachments.map((attachment) => ({
         type: attachment.type,
         name: attachment.name,
         path: attachment.path,
         data: attachment.data,
         mimeType: attachment.mimeType,
       }))
+      let attachmentPayload = displayAttachmentPayload
+      try {
+        attachmentPayload = await uploadRemoteAttachments(sessionId, displayAttachmentPayload)
+      } catch (error) {
+        addToast({
+          type: 'error',
+          message: error instanceof Error && error.message ? error.message : '附件上传失败，请稍后重试',
+        })
+        return
+      }
+      setActiveView('code')
+      useTabStore.getState().openTab(sessionId, 'New Session')
+      connectToSession(sessionId)
       // Inline @-mentions go out as the `@"absolute path"` text the CLI parses,
       // serialized from the live document; the bubble keeps the pill text.
       const serializedText = (composerRef.current?.getModelContent() ?? input).trim()
       if (serializedText || attachmentPayload.length > 0) {
-        const sent = sendMessage(sessionId, serializedText, attachmentPayload, { displayContent: text })
+        const sent = sendMessage(sessionId, serializedText, attachmentPayload, {
+          displayContent: text,
+          displayAttachments: displayAttachmentPayload,
+        })
         if (sent === false) {
           // This first turn is already submitted; retain it until runtime ACK.
           useChatStore.getState().queueUserMessage(sessionId, {
-            content: serializedText, attachments: attachmentPayload, displayContent: text,
+            content: serializedText,
+            attachments: attachmentPayload,
+            displayContent: text,
+            displayAttachments: displayAttachmentPayload,
           })
         }
       }

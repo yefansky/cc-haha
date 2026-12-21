@@ -42,6 +42,7 @@ import {
 import { useMobileViewport } from '../../hooks/useMobileViewport'
 import { useElementWidth } from '../../hooks/useElementWidth'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
+import { uploadRemoteAttachments } from '../../lib/remoteAttachments'
 import {
   filesToComposerAttachments,
   getDataTransferFiles,
@@ -869,6 +870,17 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
       }
     }
 
+    let sendUploadAttachmentPayload = uploadAttachmentPayload
+    try {
+      sendUploadAttachmentPayload = await uploadRemoteAttachments(targetSessionId, uploadAttachmentPayload)
+    } catch (error) {
+      useUIStore.getState().addToast({
+        type: 'error',
+        message: error instanceof Error && error.message ? error.message : '附件上传失败，请稍后重试',
+      })
+      return
+    }
+
     const targetHasUserMessage = (useChatStore.getState().sessions[targetSessionId]?.messages ?? [])
       .some((message) => message.type === 'user_text')
     const shouldApplyPrefix = shouldOfferInitialPromptPrefix && applyInitialPromptPrefix && !targetHasUserMessage
@@ -888,7 +900,7 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
     if (!isMemberSession) {
       const queuedId = queueUserMessage(targetSessionId, {
         content: contentForModel,
-        attachments: [...uploadAttachmentPayload, ...workspaceAttachmentPayload],
+        attachments: [...sendUploadAttachmentPayload, ...workspaceAttachmentPayload],
         displayContent,
         displayAttachments: visibleAttachmentPayload,
       })
@@ -898,7 +910,7 @@ export function ChatInput({ variant = 'default', compact = false }: ChatInputPro
         chatStore.sendQueuedUserMessage(targetSessionId, firstQueuedId)
       }
     } else {
-      const sent = sendMessage(targetSessionId, contentForModel, [...uploadAttachmentPayload, ...workspaceAttachmentPayload], {
+      const sent = sendMessage(targetSessionId, contentForModel, [...sendUploadAttachmentPayload, ...workspaceAttachmentPayload], {
         displayContent,
         displayAttachments: visibleAttachmentPayload,
       })

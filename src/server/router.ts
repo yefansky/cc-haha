@@ -31,6 +31,7 @@ import { handleActivityStatsApi } from './api/activityStats.js'
 import { handleOpenTargetsApi } from './api/open-targets.js'
 import { handleMemoryApi } from './api/memory.js'
 import { handleDesktopUiApi } from './api/desktop-ui.js'
+import { handleAttachmentsApi } from './api/attachments.js'
 import { handleTracesApi } from './api/traces.js'
 
 export async function handleApiRequest(req: Request, url: URL): Promise<Response> {
@@ -141,6 +142,9 @@ export async function handleApiRequest(req: Request, url: URL): Promise<Response
 
     case 'desktop-ui':
       return handleDesktopUiApi(req, url, segments)
+
+    case 'attachments':
+      return handleAttachmentsApi(req, url, segments)
 
     case 'traces':
       return handleTracesApi(req, url, segments)
