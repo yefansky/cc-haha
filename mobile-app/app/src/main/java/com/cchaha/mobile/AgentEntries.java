@@ -14,7 +14,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Read only fixed per-device status URLs. Never expose cookies to page scripts. */
-final class CodexPresence {
+final class AgentEntries {
     private static final String ORIGIN = BuildConfig.GATEWAY_ORIGIN;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -55,21 +55,21 @@ final class CodexPresence {
             for (int i = 0; i < ids.length() && ticket == generation; i++) {
                 String id = ids.optString(i);
                 if (!id.matches("cgk_[A-Za-z0-9_-]{16,64}")) continue;
-                int count = read(id, cookie);
+                JSONArray entries = read(id, cookie, false);
                 main.post(() -> {
                     if (ticket == generation && isList(view))
-                        view.evaluateJavascript("window.showCodexStatus && window.showCodexStatus('"
-                                + id + "'," + count + ")", null);
+                        view.evaluateJavascript("window.showAgentEntries && window.showAgentEntries('"
+                                + id + "'," + entries + ")", null);
                 });
             }
             if (ticket == generation) main.postDelayed(() -> poll(view, ticket, ids), 15000);
         });
     }
 
-    private static int read(String id, String cookie) {
+    private static JSONArray read(String id, String cookie, boolean legacy) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(ORIGIN + "/device/" + id + "/api/codex/status").openConnection();
+            conn = (HttpURLConnection) new URL(ORIGIN + "/device/" + id + (legacy ? "/api/identity" : "/api/agents")).openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
             conn.setConnectTimeout(3000);
@@ -77,21 +77,36 @@ final class CodexPresence {
             conn.setRequestProperty("Cookie", cookie);
             conn.setRequestProperty("X-Cursor-H5", "1");
             conn.setRequestProperty("Accept", "application/json");
+            if (!legacy && conn.getResponseCode() == 404) {
+                conn.disconnect();
+                return read(id, cookie, true);
+            }
             if (conn.getResponseCode() != 200 || conn.getContentType() == null
-                    || !conn.getContentType().startsWith("application/json")) return 0;
+                    || !conn.getContentType().startsWith("application/json")) return null;
             try (InputStream in = conn.getInputStream()) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[512];
                 int n;
                 while ((n = in.read(buf)) != -1) {
-                    if (out.size() + n > 1024) return 0;
+                    if (out.size() + n > 4096) return null;
                     out.write(buf, 0, n);
                 }
                 JSONObject info = new JSONObject(out.toString("UTF-8"));
-                return "online".equals(info.optString("state")) ? info.optInt("windows", 0) : 0;
+                if (legacy && "cursor-h5".equals(info.optString("product")))
+                    return new JSONArray().put(new JSONObject().put("id", "cursor").put("name", "Cursor"));
+                if (!"code-agent-bridge".equals(info.optString("product"))) return null;
+                JSONArray tools = info.getJSONArray("agents");
+                JSONArray safe = new JSONArray();
+                for (int i = 0; i < tools.length(); i++) {
+                    JSONObject tool = tools.getJSONObject(i);
+                    String key = tool.getString("id"), name = tool.getString("name");
+                    if (key.matches("[a-z][a-z0-9-]{0,31}") && name.matches("[a-zA-Z0-9 ._-]{1,40}"))
+                        safe.put(new JSONObject().put("id", key).put("name", name));
+                }
+                return safe;
             }
         } catch (Exception unavailable) {
-            return 0;
+            return null;
         } finally {
             if (conn != null) conn.disconnect();
         }

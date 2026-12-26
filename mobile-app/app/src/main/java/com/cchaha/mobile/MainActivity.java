@@ -48,7 +48,7 @@ public final class MainActivity extends Activity {
     private String helper;
     private String backHelper;
     private String cursorDeviceHelper;
-    private final CodexPresence presence = new CodexPresence();
+    private final AgentEntries presence = new AgentEntries();
     private TextView title;
     private Button history;
     private boolean mainFrameFailed;
@@ -292,6 +292,12 @@ public final class MainActivity extends Activity {
                     history.setVisibility(View.VISIBLE);
                 }
                 if (!mainFrameFailed && path != null && devicePrefix(path) != null) {
+                    if (path.equals(devicePrefix(path) + "/codex.html")) {
+                        title.setText("Codex");
+                        history.setVisibility(View.GONE);
+                        saveLastCursor(path);
+                        return;
+                    }
                     view.evaluateJavascript("(()=>document.querySelector('meta[name=\"cursor-h5\"][content=\"1\"]')!==null)()", result -> {
                         if (!url.equals(view.getUrl())) return;
                         if (!"true".equals(result) && !"false".equals(result)) return;
@@ -319,9 +325,10 @@ public final class MainActivity extends Activity {
             }
         });
         String lastCursor = getPreferences(MODE_PRIVATE).getString("last_cursor_device", "");
-        if (lastCursor.matches("/device/cgk_[A-Za-z0-9_-]{16,64}")) {
-            title.setText("Cursor"); history.setVisibility(View.GONE);
-            if (state == null || web.restoreState(state) == null) web.loadUrl(ORIGIN + lastCursor + "/");
+        if (lastCursor.matches("/device/cgk_[A-Za-z0-9_-]{16,64}(/codex[.]html)?")) {
+            boolean codex = lastCursor.endsWith("/codex.html");
+            title.setText(codex ? "Codex" : "Cursor"); history.setVisibility(View.GONE);
+            if (state == null || web.restoreState(state) == null) web.loadUrl(ORIGIN + lastCursor + (codex ? "" : "/"));
         } else if (!reading.openLast() && (state == null || web.restoreState(state) == null)) openManagement();
     }
 
@@ -437,7 +444,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (web != null) {
             web.onResume();
-            if (!mainFrameFailed && !switchingAccount && CodexPresence.isList(web))
+            if (!mainFrameFailed && !switchingAccount && AgentEntries.isList(web))
                 presence.start(web, cursorDeviceHelper);
         }
         if (reading != null) reading.resumed();
