@@ -35,3 +35,13 @@ label.value=''; form.dispatchEvent(new create.window.Event('submit')); assert.eq
 label.value='a'.repeat(190)+'😀'; form.dispatchEvent(new create.window.Event('submit'));
 assert(!label.value.includes('\ud83d')); assert(label.value.length <= 200);
 console.log('Cursor device helper: pass');
+const keys = dom.window.eval(helper);
+assert.deepEqual(Array.from(keys), [id1,id2,id3]);
+dom.window.showCodexStatus(id2,2);
+dom.window.showCodexStatus(id2,1);
+dom.window.showCodexStatus('invalid',1);
+assert.equal(dom.window.document.querySelectorAll('.codex-status').length,1);
+assert.match(buttons[1].closest('li').textContent,/Codex 已打开 · 1 个窗口/);
+assert.equal(buttons[1].form.action, 'https://gateway.invalid/gateway/devices/'+id2+'/select');
+dom.window.showCodexStatus(id2,0);
+assert.equal(dom.window.document.querySelectorAll('.codex-status').length,0);

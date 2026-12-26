@@ -48,6 +48,7 @@ public final class MainActivity extends Activity {
     private String helper;
     private String backHelper;
     private String cursorDeviceHelper;
+    private final CodexPresence presence = new CodexPresence();
     private TextView title;
     private Button history;
     private boolean mainFrameFailed;
@@ -256,7 +257,7 @@ public final class MainActivity extends Activity {
                 }
                 return true;
             }
-            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { mainFrameFailed = false; error.setVisibility(View.GONE); }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { presence.stop(); mainFrameFailed = false; error.setVisibility(View.GONE); }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 if (!request.isForMainFrame()) return;
                 if (response.getStatusCode() >= 400) mainFrameFailed = true;
@@ -284,7 +285,9 @@ public final class MainActivity extends Activity {
                 }
                 view.evaluateJavascript(helper, null);
                 if ("/gateway/devices".equals(path) || "/gateway/new-device".equals(path)) {
-                    view.evaluateJavascript(cursorDeviceHelper, null);
+                    if ("/gateway/devices".equals(path) && !mainFrameFailed && !switchingAccount)
+                        presence.start(view, cursorDeviceHelper);
+                    else view.evaluateJavascript(cursorDeviceHelper, null);
                     title.setText("cc-haha");
                     history.setVisibility(View.VISIBLE);
                 }
@@ -427,11 +430,16 @@ public final class MainActivity extends Activity {
         super.onPause();
         reading.paused();
         CookieManager.getInstance().flush();
+        presence.stop();
         web.onPause();
     }
     @Override protected void onResume() {
         super.onResume();
-        if (web != null) web.onResume();
+        if (web != null) {
+            web.onResume();
+            if (!mainFrameFailed && !switchingAccount && CodexPresence.isList(web))
+                presence.start(web, cursorDeviceHelper);
+        }
         if (reading != null) reading.resumed();
         if (updater != null) updater.onResume();
     }
@@ -441,6 +449,7 @@ public final class MainActivity extends Activity {
             pendingFileChooser = null;
         }
         if (updater != null) updater.close();
+        presence.close();
         reading.destroy();
         web.destroy();
         super.onDestroy();
