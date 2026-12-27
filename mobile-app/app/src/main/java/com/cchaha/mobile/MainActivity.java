@@ -233,16 +233,27 @@ public final class MainActivity extends Activity {
                     intent.setType("*/*");
                     intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toArray(new String[0]));
                 }
-                if (params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
-                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                }
+                boolean multiple = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                boolean photos = mimeTypes.size() == 1 && "image/*".equals(mimeTypes.get(0));
                 pendingFileChooser = callback;
                 try {
+                    if (photos) {
+                        // Try the system Photo Picker, including modular backports.
+                        Intent picker = new Intent("android.provider.action.PICK_IMAGES").setType("image/*");
+                        if (multiple) picker.putExtra("android.provider.extra.PICK_IMAGES_MAX", 6);
+                        try {
+                            startActivityForResult(picker, FILE_CHOOSER_REQUEST);
+                            return true;
+                        } catch (android.content.ActivityNotFoundException unavailable) {
+                            intent = new Intent(Intent.ACTION_PICK).setType("image/*");
+                        }
+                    }
+                    if (multiple) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     startActivityForResult(intent, FILE_CHOOSER_REQUEST);
                 } catch (android.content.ActivityNotFoundException e) {
                     pendingFileChooser = null;
                     callback.onReceiveValue(null);
-                    Toast.makeText(MainActivity.this, "未找到文件选择器", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, photos ? "未找到可用相册" : "未找到文件选择器", Toast.LENGTH_SHORT).show();
                     return false;
                 }
                 return true;
