@@ -6,6 +6,9 @@ export type SeasunManagerCredentials = { accessToken: string; refreshToken?: str
 type SeasunAuthorization = { apiKey: string; baseUrl?: string; modelCatalog: ProviderModelCatalogEntry[]; identityConnected: true; credentials?: SeasunManagerCredentials }
 
 export const seasunReconnectRequired = () => new ApiError(401, 'Reconnect Seasun to refresh models', 'PROVIDER_RECONNECT_REQUIRED')
+export class SeasunManagerAuthError extends ApiError {
+  constructor() { super(401, 'Reconnect Seasun to refresh models', 'PROVIDER_RECONNECT_REQUIRED') }
+}
 const modelRefreshFailed = () => new ApiError(502, 'Seasun model refresh failed; cached models were retained', 'PROVIDER_MODEL_REFRESH_FAILED')
 
 export const SEASUN_GATEWAY = 'https://aihub.seasungame.com/airoute'
@@ -69,6 +72,61 @@ export function parseSeasunModels(raw: unknown, baseUrl = SEASUN_GATEWAY): Provi
   })
 }
 
+const nonChatDirectModel = /image|video|audio|music|speech|tts|embedding|rerank/i
+
+/** The direct gateway lists only IDs, so only known chat families can be added;
+ * manager routing metadata stays authoritative for every model it already lists. */
+export function parseSeasunDirectModels(raw: unknown): ProviderModelCatalogEntry[] {
+  const data = raw && typeof raw === 'object' && Array.isArray((raw as { data?: unknown }).data)
+    ? (raw as { data: unknown[] }).data : []
+  const seen = new Set<string>()
+  return data.flatMap(value => {
+    if (!value || typeof value !== 'object') return []
+    const { id } = value as { id?: unknown }
+    if (typeof id !== 'string' || !id.trim() || seen.has(id) || nonChatDirectModel.test(id)) return []
+    const apiFormat = /^(?:gpt|codex)-/.test(id) ? 'openai_responses'
+      : /^(?:deepseek|glm|kimi|mimo|grok)-/.test(id) ? 'anthropic' : undefined
+    if (!apiFormat) return []
+    seen.add(id)
+    return [{ id, capabilities: [...GENERIC_MODEL_REASONING_CAPABILITIES], transport: {
+      apiFormat, endpoint: seasunModelEndpoint(SEASUN_DIRECT_GATEWAY, apiFormat),
+      ...(apiFormat !== 'anthropic' ? { features: { preserveReasoning: true, strictStream: true } } : {}),
+    } } satisfies ProviderModelCatalogEntry]
+  })
+}
+
+/** Manager order and routes stay authoritative; direct entries only fill gaps. */
+export function mergeSeasunModelCatalog(managerCatalog: ProviderModelCatalogEntry[], directCatalog: ProviderModelCatalogEntry[]): ProviderModelCatalogEntry[] {
+  const known = new Set(managerCatalog.map(model => model.id))
+  return [...managerCatalog, ...directCatalog.filter(model => !known.has(model.id))]
+}
+
+/** The fixed direct gateway is the only endpoint allowed to receive the model key. */
+export async function fetchSeasunDirectModels(
+  apiKey: string,
+  request: typeof fetch = fetch,
+  callerSignal?: AbortSignal,
+): Promise<ProviderModelCatalogEntry[]> {
+  if (!validToken(apiKey)) throw modelRefreshFailed()
+  const timeout = AbortSignal.timeout(20000)
+  const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout
+  try {
+    const response = await request(`${SEASUN_DIRECT_GATEWAY}/v1/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` }, redirect: 'error', signal,
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      throw modelRefreshFailed()
+    }
+    const payload = await boundedJson(response)
+    signal.throwIfAborted()
+    return parseSeasunDirectModels(payload)
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw modelRefreshFailed()
+  }
+}
+
 async function boundedJson(response: Response): Promise<any> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('login_failed')
@@ -110,14 +168,17 @@ export function validToken(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 16384 && !/[\s\u0000-\u001f\u007f]/.test(value)
 }
 
-/** The manager token is distinct from the model key. Never send either to an inferred endpoint. */
-export async function fetchSeasunModels(
+type SeasunModelResolution = { apiKey: string; baseUrl: string; modelCatalog: ProviderModelCatalogEntry[] }
+
+/** Manager-only resolution; directory refresh validates the saved provider before
+ * asking the direct gateway for extra models with the saved model key. */
+export async function fetchSeasunManagerModels(
   credentials: SeasunManagerCredentials,
   persist: (credentials: SeasunManagerCredentials) => Promise<void>,
   request: typeof fetch = fetch,
   signal?: AbortSignal,
   allowEmpty = false,
-) {
+): Promise<SeasunModelResolution> {
   // Bound the complete route/catalog/key resolution, not each lookup separately.
   const deadline = AbortSignal.timeout(20000)
   signal = signal ? AbortSignal.any([deadline, signal]) : deadline
@@ -149,6 +210,40 @@ export async function fetchSeasunModels(
   return { apiKey: payload.data.apiKey as string, baseUrl, modelCatalog }
 }
 
+/** The manager catalog carries routing metadata but can lag behind the direct
+ * gateway. A direct listing failure must not discard that catalog or block login. */
+export async function mergeSeasunDirectCatalog(
+  managerCatalog: ProviderModelCatalogEntry[],
+  apiKey: string,
+  request: typeof fetch = fetch,
+  signal?: AbortSignal,
+  callerSignal?: AbortSignal,
+): Promise<ProviderModelCatalogEntry[]> {
+  const directCatalog = await fetchSeasunDirectModels(apiKey, request, signal).catch(error => {
+    // Only explicit caller cancellation may abort a manager-backed login or
+    // refresh; an internal deadline must not discard the manager catalog.
+    if (callerSignal?.aborted) throw error
+    return []
+  })
+  return mergeSeasunModelCatalog(managerCatalog, directCatalog)
+}
+
+/** The manager token is distinct from the model key. Never send either to an inferred endpoint. */
+export async function fetchSeasunModels(
+  credentials: SeasunManagerCredentials,
+  persist: (credentials: SeasunManagerCredentials) => Promise<void>,
+  request: typeof fetch = fetch,
+  signal?: AbortSignal,
+  allowEmpty = false,
+): Promise<SeasunModelResolution> {
+  // Bound the complete route/catalog/key/direct-listing resolution.
+  const deadline = AbortSignal.timeout(20000)
+  const requestSignal = signal ? AbortSignal.any([deadline, signal]) : deadline
+  const result = await fetchSeasunManagerModels(credentials, persist, request, requestSignal, allowEmpty)
+  if (result.baseUrl !== SEASUN_DIRECT_GATEWAY || !result.apiKey) return result
+  return { ...result, modelCatalog: await mergeSeasunDirectCatalog(result.modelCatalog, result.apiKey, request, requestSignal, signal) }
+}
+
 /** Only fixed manager resources may receive the management identity. */
 export async function fetchSeasunManagement(
   credentials: SeasunManagerCredentials,
@@ -172,19 +267,19 @@ export async function fetchSeasunManagement(
       })
       signal.throwIfAborted()
       if (response.status === 401) {
-        if (attempt || payload?.reason === 'IT_SSO_RELOGIN_REQUIRED' || !current.refreshToken) throw seasunReconnectRequired()
+        if (attempt || payload?.reason === 'IT_SSO_RELOGIN_REQUIRED' || !current.refreshToken) throw new SeasunManagerAuthError()
         const renewal = await request(`${SEASUN_MANAGER}/api/v1/auth/refresh`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refresh_token: current.refreshToken }), redirect: 'error', signal,
         })
         if (renewal.status === 401 || renewal.status === 403) {
           await renewal.body?.cancel()
-          throw seasunReconnectRequired()
+          throw new SeasunManagerAuthError()
         }
         const renewed = await boundedJson(renewal)
         signal.throwIfAborted()
         if (!renewal.ok) throw modelRefreshFailed()
-        if (renewed?.code !== 0 || !validToken(renewed?.data?.access_token) || !validToken(renewed?.data?.refresh_token)) throw seasunReconnectRequired()
+        if (renewed?.code !== 0 || !validToken(renewed?.data?.access_token) || !validToken(renewed?.data?.refresh_token)) throw new SeasunManagerAuthError()
         current = { accessToken: renewed.data.access_token, refreshToken: renewed.data.refresh_token }
         // Persist rotation before retrying: the old refresh token may already be invalid.
         signal.throwIfAborted()
@@ -196,7 +291,7 @@ export async function fetchSeasunManagement(
       if (!response.ok || payload?.code !== 0 || !payload?.data) throw modelRefreshFailed()
       return payload
     }
-    throw seasunReconnectRequired()
+    throw new SeasunManagerAuthError()
   } catch (error) {
     if (error instanceof ApiError) throw error
     // Do not expose remote response text, URLs containing tokens, or parser errors.

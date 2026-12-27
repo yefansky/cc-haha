@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import * as os from 'node:os'
 import type { SavedProvider } from '../../types/provider.js'
-import { fetchSeasunManagement, fetchSeasunModels, seasunReconnectRequired, validToken, type SeasunManagerCredentials } from './protocol.js'
+import { fetchSeasunDirectModels, fetchSeasunManagement, fetchSeasunManagerModels, fetchSeasunModels, mergeSeasunDirectCatalog, mergeSeasunModelCatalog, SEASUN_DIRECT_GATEWAY, SeasunManagerAuthError, seasunReconnectRequired, validToken, type SeasunManagerCredentials } from './protocol.js'
 import * as lockfile from '../../../utils/lockfile.js'
 import { ApiError } from '../../middleware/errorHandler.js'
 
@@ -69,11 +69,36 @@ function withSavedCredentials<T>(provider: SavedProvider, operation: (saved: Cre
   })
 }
 
+async function refreshDirectSeasunCatalog(provider: SavedProvider, signal?: AbortSignal) {
+  const directCatalog = await fetchSeasunDirectModels(provider.apiKey, fetch, signal)
+  if (!directCatalog.length) throw new Error('empty direct catalog')
+  return mergeSeasunModelCatalog(provider.modelCatalog ?? [], directCatalog)
+}
+
 export function refreshSeasunModelCatalog(provider: SavedProvider, options?: { signal?: AbortSignal }) {
   return withSavedCredentials(provider, async (saved, persist) => {
-    const result = await fetchSeasunModels(saved, persist, fetch, options?.signal)
+    // Manager and direct listing share one deadline so the credential lock is
+    // never held while a second full timeout runs.
+    const deadline = AbortSignal.timeout(20000)
+    const signal = options?.signal ? AbortSignal.any([deadline, options.signal]) : deadline
+    let result: Awaited<ReturnType<typeof fetchSeasunManagerModels>>
+    try {
+      result = await fetchSeasunManagerModels(saved, persist, fetch, signal)
+    } catch (error) {
+      // An expired manager login must not hide models the saved direct key can
+      // still list. Route or key changes after a successful manager reply are
+      // checked below and still require an explicit reconnect.
+      if (provider.baseUrl !== SEASUN_DIRECT_GATEWAY || !(error instanceof SeasunManagerAuthError) || signal.aborted) throw error
+      try {
+        return await refreshDirectSeasunCatalog(provider, signal)
+      } catch {
+        throw error
+      }
+    }
     if (result.apiKey !== provider.apiKey || result.baseUrl !== provider.baseUrl) throw seasunReconnectRequired()
-    return result.modelCatalog
+    if (result.baseUrl !== SEASUN_DIRECT_GATEWAY) return result.modelCatalog
+    // The saved model key is the only credential sent to the direct listing.
+    return mergeSeasunDirectCatalog(result.modelCatalog, provider.apiKey, fetch, signal, options?.signal)
   }, options?.signal)
 }
 

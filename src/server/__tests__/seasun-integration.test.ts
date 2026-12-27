@@ -149,7 +149,13 @@ test('direct login saves a matching direct key and model-specific routes without
   const request = (async (input, init) => {
     const url = new URL(String(input)); paths.push(url.pathname)
     if (url.pathname.endsWith('/it-sso/callback')) return new Response(null, { status: 302, headers: { location: 'https://aihub.seasungame.com/#access_token=fake-manager' } })
-    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fake-manager')
+    const authorization = new Headers(init?.headers).get('Authorization')
+    if (url.pathname === '/aidirect/v1/models') {
+      expect(authorization).toBe('Bearer fake-direct-key')
+      expect(init?.method ?? 'GET').toBe('GET')
+      return Response.json({ data: [{ id: 'deepseek-v4.1-flash-1214' }, { id: 'gpt-6', type: 'chat' }, { id: 'gpt-image-2.6-flare', type: 'model' }, { id: 'unknown-model' }] })
+    }
+    expect(authorization).toBe('Bearer fake-manager')
     expect(init?.method ?? 'GET').toBe('GET')
     if (url.pathname.endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: SEASUN_DIRECT_GATEWAY, is_direct: true } })
     if (url.pathname.endsWith('/api-key')) return Response.json({ code: 0, data: { apiKey: 'routed-key-must-not-be-saved', models } })
@@ -162,10 +168,17 @@ test('direct login saves a matching direct key and model-specific routes without
   const provider = (await new ProviderService().listProviders()).providers.find(p => p.presetId === 'seasun')!
   expect(provider.apiKey).toBe('fake-direct-key')
   expect(provider.baseUrl).toBe(SEASUN_DIRECT_GATEWAY)
-  expect(provider.modelCatalog?.map(m => m.transport?.endpoint)).toEqual([
+  expect(provider.modelCatalog?.slice(0, 3).map(m => m.transport?.endpoint)).toEqual([
     `${SEASUN_DIRECT_GATEWAY}/responses`, `${SEASUN_DIRECT_GATEWAY}/v1/chat/completions`, `${SEASUN_DIRECT_GATEWAY}/v1/messages`,
   ])
-  expect(paths).toHaveLength(4)
+  expect(provider.modelCatalog?.slice(3).map(m => m.id)).toEqual(['deepseek-v4.1-flash-1214', 'gpt-6'])
+  expect(provider.modelCatalog?.some(m => ['gpt-image-2.6-flare', 'unknown-model'].includes(m.id))).toBe(false)
+  expect(provider.modelCatalog?.find(m => m.id === 'deepseek-v4.1-flash-1214')?.transport).toEqual({
+    apiFormat: 'anthropic', endpoint: `${SEASUN_DIRECT_GATEWAY}/v1/messages`,
+  })
+  expect(provider.modelCatalog?.find(m => m.id === 'gpt-6')?.transport?.apiFormat).toBe('openai_responses')
+  expect(paths).toHaveLength(5)
+  expect(paths).toContain('/aidirect/v1/models')
   expect(paths.some(p => p.includes('ensure'))).toBe(false)
 })
 
@@ -205,11 +218,14 @@ test('missing, inactive or differently routed direct keys never fall back to the
 test('direct resolution uses the catalog without requiring a routed model key', async () => {
   const request = (async input => {
     const url = new URL(String(input))
+    if (url.pathname === '/aidirect/v1/models') return Response.json({ data: [{ id: 'deepseek-v4.1-flash-1214' }] })
     if (url.pathname.endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: SEASUN_DIRECT_GATEWAY, is_direct: true } })
     if (url.pathname.endsWith('/api-key')) return Response.json({ code: 0, data: { models } })
     return Response.json({ code: 0, data: { api_key: 'fake-direct-key', base_url: SEASUN_DIRECT_GATEWAY, key_status: 'active', lifecycle_status: 'active', configuration_status: 'configured' } })
   }) as typeof fetch
-  expect((await fetchSeasunModels({ accessToken: 'fake-manager' }, async () => {}, request)).apiKey).toBe('fake-direct-key')
+  const result = await fetchSeasunModels({ accessToken: 'fake-manager' }, async () => {}, request)
+  expect(result.apiKey).toBe('fake-direct-key')
+  expect(result.modelCatalog.some(model => model.id === 'deepseek-v4.1-flash-1214')).toBe(true)
 })
 
 test('one total deadline covers route, catalog and direct key resolution', async () => {
@@ -226,4 +242,24 @@ test('one total deadline covers route, catalog and direct key resolution', async
     await expect(fetchSeasunModels({ accessToken: 'fake-manager' }, async () => {}, request)).rejects.toThrow()
     expect(calls).toBe(2)
   } finally { timeout.mockRestore() }
+})
+
+test('caller cancellation during the direct listing fails the login resolution', async () => {
+  const caller = new AbortController()
+  const request = (async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/base-url')) return Response.json({ code: 0, data: { base_url: SEASUN_DIRECT_GATEWAY, is_direct: true } })
+    if (url.pathname.endsWith('/api-key')) return Response.json({ code: 0, data: { models } })
+    if (url.pathname.endsWith('/direct-key')) return Response.json({ code: 0, data: { api_key: 'fake-direct-key', base_url: SEASUN_DIRECT_GATEWAY, key_status: 'active', lifecycle_status: 'active', configuration_status: 'configured' } })
+    if (url.pathname === '/aidirect/v1/models') {
+      return await new Promise<Response>((_, reject) => {
+        const abort = () => reject(new DOMException('The operation was aborted', 'AbortError'))
+        if (init?.signal?.aborted) return abort()
+        init?.signal?.addEventListener('abort', abort, { once: true })
+        queueMicrotask(() => caller.abort())
+      })
+    }
+    throw new Error(`unexpected request: ${url.pathname}`)
+  }) as typeof fetch
+  await expect(fetchSeasunModels({ accessToken: 'fake-manager' }, async () => {}, request, caller.signal)).rejects.toThrow()
 })
