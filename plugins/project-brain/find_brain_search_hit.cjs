@@ -2,26 +2,13 @@
 
 const scoped = require("./scoped-fs.cjs");
 const fs = scoped.fs;
+const layout = require("./layout.cjs");
 const path = require("path");
 
-const cstr_classic_edition = "classic";
-const cstr_remastered_edition = "remastered";
 const cstr_brain_dirname = "项目大脑";
-const cstr_classic_startup_name = "启动.md";
-const cstr_remastered_startup_relative = path.join("启动区", "启动.md");
 const cstr_user_dirname = "用户";
 const cstr_relation_dirname = "用户关系网络";
-const cstr_identity_relative = path.join("用户", "用户关系网络", "用户身份表.json");
 const cstr_work_state_name = "work_state.json";
-const cstr_classic_task_dirname = "tasks";
-const cstr_classic_mission_dirname = "mission";
-const cstr_classic_inbox_dirname = "收件";
-const cstr_classic_meeting_relative = path.join("docs", "meeting");
-const cstr_remastered_daily_task_relative = path.join("办公区", "日常任务");
-const cstr_remastered_project_relative = path.join("办公区", "项目");
-const cstr_remastered_child_task_dirname = "子任务";
-const cstr_remastered_inbox_relative = path.join("办公区", "信箱");
-const cstr_remastered_meeting_relative = "会议区";
 const cstr_object_task = "task";
 const cstr_object_project = "project";
 const cstr_object_meeting = "meeting";
@@ -32,14 +19,12 @@ const cstr_match_title = "title";
 const cstr_match_body = "body";
 const cstr_skip_svn_name = ".svn";
 const cstr_skip_outbox_name = "发件";
-const cstr_skip_classic_agent_name = "项目专家";
-const cstr_skip_remastered_agent_name = "项目智能体";
-const cstr_raw_record_dirname = "原始记录";
+const raw_record_names = new Set(["原始记录", "会议原始记录"]);
 const cstr_message_no_brain = "没有找到项目大脑。";
 const cstr_message_no_account = "没有找到当前账号。";
 const cstr_message_bad_search = "搜索条件不对。";
-const cstr_task_artifact_name_list = ["process.md", "design.md", "任务范围.md"];
-const cstr_project_artifact_name_list = ["使命章程.md", "成功标准.md"];
+const cstr_task_artifact_name_list = ["任务过程.md", "任务设计.md", "任务范围.md", "任务指标.md"];
+const cstr_project_artifact_name_list = ["项目章程.md", "成功标准.md", "影响边界.md", "推进记录.md"];
 const cn_meeting_walk_depth_limit = 4;
 const cn_body_byte_limit = 1048576;
 const cn_nul_probe_byte_count = 1024;
@@ -103,7 +88,7 @@ function text_has_query(text, query_folded) {
     if (parsed.positive_list.length === 0 && parsed.negative_list.length === 0) {
         return false;
     }
-    const folded = ascii_lower(text);
+    const folded = /[a-z]/.test(query_folded) ? ascii_lower(text) : text;
     for (let index = 0; index < parsed.positive_list.length; index += 1) {
         if (folded.indexOf(parsed.positive_list[index]) === -1) {
             return false;
@@ -177,27 +162,6 @@ function read_json_object(file_path) {
     return parsed;
 }
 
-function detect_edition(brain_root) {
-    const has_classic = fs.existsSync(path.join(brain_root, cstr_classic_startup_name));
-    const has_remastered = fs.existsSync(path.join(brain_root, cstr_remastered_startup_relative));
-    if (has_classic && !has_remastered) {
-        return cstr_classic_edition;
-    }
-    if (has_remastered && !has_classic) {
-        return cstr_remastered_edition;
-    }
-    if (!has_classic && !has_remastered) {
-        return null;
-    }
-    if (fs.existsSync(path.join(brain_root, cstr_classic_meeting_relative))) {
-        return cstr_classic_edition;
-    }
-    if (fs.existsSync(path.join(brain_root, cstr_remastered_meeting_relative))) {
-        return cstr_remastered_edition;
-    }
-    return cstr_classic_edition;
-}
-
 function find_repo_root(brain_root) {
     const parent_path = path.dirname(brain_root);
     if (fs.existsSync(path.join(parent_path, cstr_work_state_name))) {
@@ -219,16 +183,14 @@ function detect_brain_from_workspace_folder(workspace_folder) {
         resolved_folder
     ];
     for (const brain_root of candidate_list) {
-        const edition = detect_edition(brain_root);
-        if (edition === null) {
+        if (!fs.existsSync(path.join(brain_root, layout.startup))) {
             continue;
         }
         const resolved_brain = path.resolve(brain_root);
         return {
             brain_root: resolved_brain,
             brain_real_root: try_real_path(resolved_brain),
-            repo_root: path.resolve(find_repo_root(resolved_brain)),
-            edition: edition
+            repo_root: path.resolve(find_repo_root(resolved_brain))
         };
     }
     return null;
@@ -279,10 +241,7 @@ function resolve_author_key(brain, author_key) {
 }
 
 function find_personal_folder_name(brain, author_key) {
-    if (brain.edition !== cstr_remastered_edition) {
-        return author_key;
-    }
-    const identity = read_json_object(path.join(brain.brain_root, cstr_identity_relative));
+    const identity = read_json_object(path.join(brain.brain_root, layout.identity));
     if (identity === null || !Array.isArray(identity.users)) {
         return author_key;
     }
@@ -304,7 +263,7 @@ function is_skipped_entry_name(name) {
     if (name === cstr_skip_svn_name || name === cstr_skip_outbox_name) {
         return true;
     }
-    if (name === cstr_skip_classic_agent_name || name === cstr_skip_remastered_agent_name) {
+    if (name === layout.agents) {
         return true;
     }
     return false;
@@ -488,48 +447,21 @@ function collect_directory_object_hits(directory_list, object_code, artifact_nam
     }
 }
 
-function list_classic_task_directory_list(personal_directory, brain) {
+function list_task_directory_list(personal_directory, brain) {
     const found_list = [];
-    for (const task_directory of list_child_directory_list(path.join(personal_directory, cstr_classic_task_dirname), brain)) {
+    for (const task_directory of list_child_directory_list(path.join(personal_directory, layout.daily), brain)) {
         found_list.push(task_directory);
     }
-    for (const mission_directory of list_child_directory_list(path.join(personal_directory, cstr_classic_mission_dirname), brain)) {
-        for (const task_directory of list_child_directory_list(path.join(mission_directory, cstr_classic_task_dirname), brain)) {
+    for (const project_directory of list_child_directory_list(path.join(personal_directory, layout.projects), brain)) {
+        for (const task_directory of list_child_directory_list(path.join(project_directory, layout.children), brain)) {
             found_list.push(task_directory);
         }
     }
     return found_list;
 }
 
-function list_classic_project_directory_list(personal_directory, brain) {
-    const found_list = [];
-    for (const item of list_classified_entry_list(path.join(personal_directory, cstr_classic_mission_dirname), brain)) {
-        if (!item.is_directory) {
-            continue;
-        }
-        if (item.name === cstr_classic_task_dirname) {
-            continue;
-        }
-        found_list.push(item.child_path);
-    }
-    return found_list;
-}
-
-function list_remastered_task_directory_list(personal_directory, brain) {
-    const found_list = [];
-    for (const task_directory of list_child_directory_list(path.join(personal_directory, cstr_remastered_daily_task_relative), brain)) {
-        found_list.push(task_directory);
-    }
-    for (const project_directory of list_child_directory_list(path.join(personal_directory, cstr_remastered_project_relative), brain)) {
-        for (const task_directory of list_child_directory_list(path.join(project_directory, cstr_remastered_child_task_dirname), brain)) {
-            found_list.push(task_directory);
-        }
-    }
-    return found_list;
-}
-
-function list_remastered_project_directory_list(personal_directory, brain) {
-    return list_child_directory_list(path.join(personal_directory, cstr_remastered_project_relative), brain);
+function list_project_directory_list(personal_directory, brain) {
+    return list_child_directory_list(path.join(personal_directory, layout.projects), brain);
 }
 
 function collect_letter_hits(inbox_path, match_code, query_folded, brain, collector) {
@@ -558,7 +490,7 @@ function walk_meeting_directory(directory_path, depth, match_code, query_folded,
         return;
     }
     for (const item of list_classified_entry_list(directory_path, brain)) {
-        if (item.is_directory && item.name === cstr_raw_record_dirname) {
+        if (item.is_directory && raw_record_names.has(item.name)) {
             continue;
         }
         if (match_code === cstr_match_title) {
@@ -573,13 +505,6 @@ function walk_meeting_directory(directory_path, depth, match_code, query_folded,
             walk_meeting_directory(item.child_path, depth + 1, match_code, query_folded, brain, collector);
         }
     }
-}
-
-function meeting_root_for(brain) {
-    if (brain.edition === cstr_remastered_edition) {
-        return path.join(brain.brain_root, cstr_remastered_meeting_relative);
-    }
-    return path.join(brain.brain_root, cstr_classic_meeting_relative);
 }
 
 function list_scope_directory_list(brain, author_key, scope_code) {
@@ -601,43 +526,9 @@ function list_scope_directory_list(brain, author_key, scope_code) {
 }
 
 function collect_personal_hits(brain, personal_directory, type_set, match_code, query_folded, collector) {
-    if (brain.edition === cstr_remastered_edition) {
-        if (type_set.has(cstr_object_task)) {
-            collect_directory_object_hits(
-                list_remastered_task_directory_list(personal_directory, brain),
-                cstr_object_task,
-                cstr_task_artifact_name_list,
-                match_code,
-                query_folded,
-                brain,
-                collector
-            );
-        }
-        if (type_set.has(cstr_object_project)) {
-            collect_directory_object_hits(
-                list_remastered_project_directory_list(personal_directory, brain),
-                cstr_object_project,
-                cstr_project_artifact_name_list,
-                match_code,
-                query_folded,
-                brain,
-                collector
-            );
-        }
-        if (type_set.has(cstr_object_letter)) {
-            collect_letter_hits(
-                path.join(personal_directory, cstr_remastered_inbox_relative),
-                match_code,
-                query_folded,
-                brain,
-                collector
-            );
-        }
-        return;
-    }
     if (type_set.has(cstr_object_task)) {
         collect_directory_object_hits(
-            list_classic_task_directory_list(personal_directory, brain),
+            list_task_directory_list(personal_directory, brain),
             cstr_object_task,
             cstr_task_artifact_name_list,
             match_code,
@@ -648,7 +539,7 @@ function collect_personal_hits(brain, personal_directory, type_set, match_code, 
     }
     if (type_set.has(cstr_object_project)) {
         collect_directory_object_hits(
-            list_classic_project_directory_list(personal_directory, brain),
+            list_project_directory_list(personal_directory, brain),
             cstr_object_project,
             cstr_project_artifact_name_list,
             match_code,
@@ -659,7 +550,7 @@ function collect_personal_hits(brain, personal_directory, type_set, match_code, 
     }
     if (type_set.has(cstr_object_letter)) {
         collect_letter_hits(
-            path.join(personal_directory, cstr_classic_inbox_dirname),
+            path.join(personal_directory, layout.inbox),
             match_code,
             query_folded,
             brain,
@@ -719,11 +610,10 @@ function is_valid_type_code_list(type_code_list) {
     return true;
 }
 
-function make_result(is_idle, message, edition, hit_list) {
+function make_result(is_idle, message, hit_list) {
     return {
         is_idle: is_idle,
         message: message,
-        edition: edition,
         hit_list: hit_list
     };
 }
@@ -738,7 +628,7 @@ function search_hit_list(brain, author_key, trimmed_query, type_code_list, scope
         }
     }
     if (type_set.has(cstr_object_meeting)) {
-        walk_meeting_directory(meeting_root_for(brain), 0, match_code, query_folded, brain, collector);
+        walk_meeting_directory(path.join(brain.brain_root, layout.meetings), 0, match_code, query_folded, brain, collector);
     }
     sort_hit_list(collector.hit_list);
     return collector.hit_list;
@@ -746,30 +636,29 @@ function search_hit_list(brain, author_key, trimmed_query, type_code_list, scope
 
 function find_brain_search_hit_list(request) {
     if (!is_plain_object(request)) {
-        return make_result(false, cstr_message_bad_search, "", []);
+        return make_result(false, cstr_message_bad_search, []);
     }
     const workspace_folder_list = Array.isArray(request.workspace_folder_list) ? request.workspace_folder_list : [];
     const brain = choose_first_brain(workspace_folder_list);
     if (brain === null) {
-        return make_result(false, cstr_message_no_brain, "", []);
+        return make_result(false, cstr_message_no_brain, []);
     }
     const scope_ok = request.scope_code === cstr_scope_mine || request.scope_code === cstr_scope_everyone;
     const match_ok = request.match_code === cstr_match_title || request.match_code === cstr_match_body;
     if (!is_valid_type_code_list(request.type_code_list) || !scope_ok || !match_ok || typeof request.query_text !== "string") {
-        return make_result(false, cstr_message_bad_search, brain.edition, []);
+        return make_result(false, cstr_message_bad_search, []);
     }
     const trimmed_query = request.query_text.trim();
     if (trimmed_query.length === 0 || !query_has_token(ascii_lower(trimmed_query))) {
-        return make_result(true, "", brain.edition, []);
+        return make_result(true, "", []);
     }
     const author_key = resolve_author_key(brain, request.author_key);
     if (author_key === null) {
-        return make_result(false, cstr_message_no_account, brain.edition, []);
+        return make_result(false, cstr_message_no_account, []);
     }
     return make_result(
         false,
         "",
-        brain.edition,
         search_hit_list(brain, author_key, trimmed_query, request.type_code_list, request.scope_code, request.match_code)
     );
 }

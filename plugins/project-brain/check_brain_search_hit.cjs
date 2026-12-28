@@ -42,9 +42,8 @@ function check_result_shape(result) {
     check(result !== null && typeof result === "object", "返回值应是对象");
     check(typeof result.is_idle === "boolean", "is_idle 应是布尔");
     check(typeof result.message === "string", "message 应是字符串");
-    check(typeof result.edition === "string", "edition 应是字符串");
     check(Array.isArray(result.hit_list), "hit_list 应是数组");
-    check(Object.keys(result).length === 4, "返回值应只有 is_idle、message、edition、hit_list");
+    check(Object.keys(result).length === 3, "返回值应只有 is_idle、message、hit_list");
 }
 
 function check_hit_shape(hit, object_code, target_path) {
@@ -70,84 +69,85 @@ function search_one(root, fields) {
     return search_at([root], fields);
 }
 
-function check_classic_fixture() {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "project-brain-search-classic-"));
+function check_layout_fixture() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "project-brain-search-layout-"));
     try {
         const brain = path.join(root, "项目大脑");
         const personal = path.join(brain, "用户", "tester");
         const other_personal = path.join(brain, "用户", "otheruser");
-        const daily_task = path.join(personal, "tasks", "DailyAlphaSearch");
-        const unrelated_task = path.join(personal, "tasks", "UnrelatedTask");
-        const body_task = path.join(personal, "tasks", "PlainTask");
-        const named_only_task = path.join(personal, "tasks", "NameHasBodyNeedle");
-        const exact_task = path.join(personal, "tasks", "ExactCapTask");
-        const big_task = path.join(personal, "tasks", "BigCapTask");
-        const nul_early_task = path.join(personal, "tasks", "NulEarlyTask");
-        const nul_late_task = path.join(personal, "tasks", "NulLateTask");
-        const sort_task = path.join(personal, "tasks", "SortTokenTask");
-        const combo_task = path.join(personal, "tasks", "策划编辑器监控");
-        const plan_only_task = path.join(personal, "tasks", "策划编辑器");
-        const watch_only_task = path.join(personal, "tasks", "监控日报");
-        const project_directory = path.join(personal, "mission", "ProjectAlphaSearch");
-        const child_task = path.join(project_directory, "tasks", "ChildAlphaSearch");
-        const sort_project = path.join(personal, "mission", "SortTokenProject");
-        const fake_project = path.join(personal, "mission", "tasks", "FakeProject");
-        const loose_file = path.join(personal, "mission", "LooseFile.txt");
-        const other_task = path.join(other_personal, "tasks", "OtherUserTask");
-        const hidden_task = path.join(brain, "用户", ".ghost", "tasks", "GhostTask");
-        const relation_task = path.join(brain, "用户", "用户关系网络", "tasks", "RelationTask");
-        const letter_file = path.join(personal, "收件", "LetterAlpha.md");
-        const letter_directory = path.join(personal, "收件", "LetterDir");
+        const daily_task = path.join(personal, "办公区", "日常任务", "DailyAlphaSearch");
+        const unrelated_task = path.join(personal, "办公区", "日常任务", "UnrelatedTask");
+        const body_task = path.join(personal, "办公区", "日常任务", "PlainTask");
+        const named_only_task = path.join(personal, "办公区", "日常任务", "NameHasBodyNeedle");
+        const exact_task = path.join(personal, "办公区", "日常任务", "ExactCapTask");
+        const big_task = path.join(personal, "办公区", "日常任务", "BigCapTask");
+        const nul_early_task = path.join(personal, "办公区", "日常任务", "NulEarlyTask");
+        const nul_late_task = path.join(personal, "办公区", "日常任务", "NulLateTask");
+        const sort_task = path.join(personal, "办公区", "日常任务", "SortTokenTask");
+        const combo_task = path.join(personal, "办公区", "日常任务", "策划编辑器监控");
+        const plan_only_task = path.join(personal, "办公区", "日常任务", "策划编辑器");
+        const watch_only_task = path.join(personal, "办公区", "日常任务", "监控日报");
+        const project_directory = path.join(personal, "办公区", "项目", "ProjectAlphaSearch");
+        const child_task = path.join(project_directory, "子任务", "ChildAlphaSearch");
+        const sort_project = path.join(personal, "办公区", "项目", "SortTokenProject");
+        const fake_project = path.join(personal, "mission", "archived", "FakeProject");
+        const loose_file = path.join(personal, "办公区", "项目", "LooseFile.txt");
+        const other_task = path.join(other_personal, "办公区", "日常任务", "OtherUserTask");
+        const hidden_task = path.join(brain, "用户", ".ghost", "办公区", "日常任务", "GhostTask");
+        const relation_task = path.join(brain, "用户", "用户关系网络", "办公区", "日常任务", "RelationTask");
+        const letter_file = path.join(personal, "办公区", "信箱", "LetterAlpha.md");
+        const letter_directory = path.join(personal, "办公区", "信箱", "LetterDir");
         const letter_inner = path.join(letter_directory, "InnerNote.md");
         const letter_too_deep = path.join(letter_directory, "nested", "too-deep.txt");
-        const letter_no_ext = path.join(personal, "收件", "NoExtLetter");
-        const letter_upper = path.join(personal, "收件", "Upper.TXT");
-        const letter_png = path.join(personal, "收件", "TitleImage.png");
-        const letter_outbox = path.join(personal, "收件", "发件");
-        const sort_letter = path.join(personal, "收件", "SortTokenLetter.txt");
-        const meeting_file = path.join(brain, "docs", "meeting", "WeeklyMeet.md");
-        const meeting_raw = path.join(brain, "docs", "meeting", "原始记录", "WeeklyMeet.md");
-        const meeting_deep = path.join(brain, "docs", "meeting", "l1", "l2", "l3", "DeepOk.md");
-        const meeting_too_far = path.join(brain, "docs", "meeting", "l1", "l2", "l3", "l4", "DeepTooFar.md");
-        const meeting_dir_name = path.join(brain, "docs", "meeting", "MeetBodyNeedle");
-        const sort_meeting = path.join(brain, "docs", "meeting", "SortTokenMeet.md");
+        const letter_no_ext = path.join(personal, "办公区", "信箱", "NoExtLetter");
+        const letter_upper = path.join(personal, "办公区", "信箱", "Upper.TXT");
+        const letter_png = path.join(personal, "办公区", "信箱", "TitleImage.png");
+        const letter_outbox = path.join(personal, "办公区", "信箱", "发件");
+        const sort_letter = path.join(personal, "办公区", "信箱", "SortTokenLetter.txt");
+        const meeting_file = path.join(brain, "会议区", "WeeklyMeet.md");
+        const meeting_raw = path.join(brain, "会议区", "会议原始记录", "WeeklyMeet.md");
+        const meeting_deep = path.join(brain, "会议区", "l1", "l2", "l3", "DeepOk.md");
+        const meeting_too_far = path.join(brain, "会议区", "l1", "l2", "l3", "l4", "DeepTooFar.md");
+        const meeting_dir_name = path.join(brain, "会议区", "MeetBodyNeedle");
+        const sort_meeting = path.join(brain, "会议区", "SortTokenMeet.md");
 
-        write_text(path.join(brain, "启动.md"), "# 启动\n");
+        write_text(path.join(brain, "启动区", "启动.md"), "# 启动\n");
         write_text(path.join(root, "work_state.json"), JSON.stringify({ author: "tester" }));
         make_directory(daily_task);
-        write_text(path.join(unrelated_task, "process.md"), "这段只在正文里出现 AlphaSearch，标题不该命中。\n");
-        write_text(path.join(body_task, "process.md"), "see BodyNeedle in process\n");
-        write_text(path.join(body_task, "design.md"), "see BodyNeedle in design\n");
+        write_text(path.join(unrelated_task, "任务过程.md"), "这段只在正文里出现 AlphaSearch，标题不该命中。\n");
+        write_text(path.join(body_task, "任务过程.md"), "see BodyNeedle in process\n");
+        write_text(path.join(body_task, "任务设计.md"), "see BodyNeedle in design\n");
         write_text(path.join(body_task, "任务范围.md"), "see BodyNeedle in scope\n");
+        write_text(path.join(body_task, "任务指标.md"), "BodyNeedle");
         write_text(path.join(body_task, "extra.md"), "see BodyNeedle but this file is not an artifact\n");
-        write_text(path.join(named_only_task, "process.md"), "unrelated body\n");
-        write_text(path.join(named_only_task, "design.md"), "still unrelated\n");
+        write_text(path.join(named_only_task, "任务过程.md"), "unrelated body\n");
+        write_text(path.join(named_only_task, "任务设计.md"), "still unrelated\n");
         const exact_buffer = Buffer.alloc(1048576, 0x62);
         Buffer.from("ExactCapNeedle", "utf8").copy(exact_buffer, 0);
         fs.mkdirSync(exact_task, { recursive: true });
-        fs.writeFileSync(path.join(exact_task, "process.md"), exact_buffer);
+        fs.writeFileSync(path.join(exact_task, "任务过程.md"), exact_buffer);
         const big_buffer = Buffer.alloc(1048577, 0x61);
         Buffer.from("SizeCapNeedle", "utf8").copy(big_buffer, 0);
         fs.mkdirSync(big_task, { recursive: true });
-        fs.writeFileSync(path.join(big_task, "process.md"), big_buffer);
+        fs.writeFileSync(path.join(big_task, "任务过程.md"), big_buffer);
         const early_buffer = Buffer.alloc(64, 0x64);
         Buffer.from("NulEarlyNeedle", "utf8").copy(early_buffer, 0);
         early_buffer[40] = 0;
         fs.mkdirSync(nul_early_task, { recursive: true });
-        fs.writeFileSync(path.join(nul_early_task, "process.md"), early_buffer);
+        fs.writeFileSync(path.join(nul_early_task, "任务过程.md"), early_buffer);
         const late_buffer = Buffer.alloc(1030, 0x63);
         Buffer.from("NulLateNeedle", "utf8").copy(late_buffer, 0);
         late_buffer[1024] = 0;
         fs.mkdirSync(nul_late_task, { recursive: true });
-        fs.writeFileSync(path.join(nul_late_task, "process.md"), late_buffer);
+        fs.writeFileSync(path.join(nul_late_task, "任务过程.md"), late_buffer);
         make_directory(sort_task);
         make_directory(combo_task);
-        write_text(path.join(combo_task, "process.md"), "正文里写策划编辑器监控的说明\n");
+        write_text(path.join(combo_task, "任务过程.md"), "正文里写策划编辑器监控的说明\n");
         make_directory(plan_only_task);
-        write_text(path.join(plan_only_task, "process.md"), "只有策划没有后半\n");
+        write_text(path.join(plan_only_task, "任务过程.md"), "只有策划没有后半\n");
         make_directory(watch_only_task);
         make_directory(project_directory);
-        write_text(path.join(project_directory, "使命章程.md"), "charter CharterNeedle\n");
+        write_text(path.join(project_directory, "项目章程.md"), "charter CharterNeedle\n");
         write_text(path.join(project_directory, "成功标准.md"), "standard CharterNeedle\n");
         write_text(path.join(project_directory, "notes.md"), "notes CharterNeedle should not hit\n");
         make_directory(child_task);
@@ -181,12 +181,12 @@ function check_classic_fixture() {
             match_code: "title"
         });
         check_result_shape(task_title);
-        check(task_title.is_idle === false && task_title.message === "" && task_title.edition === "classic", "任务标题搜索应返回经典版且无消息：" + task_title.message);
-        check(task_title.hit_list.length === 2, "任务标题应命中日常任务和使命子任务，实际 " + describe_hits(task_title));
-        check_hit_shape(task_title.hit_list[0], "task", child_task);
-        check_hit_shape(task_title.hit_list[1], "task", daily_task);
+        check(task_title.is_idle === false && task_title.message === "", "任务标题搜索应无消息：" + task_title.message);
+        check(task_title.hit_list.length === 2, "任务标题应命中日常任务和项目子任务，实际 " + describe_hits(task_title));
+        check_hit_shape(task_title.hit_list[1], "task", child_task);
+        check_hit_shape(task_title.hit_list[0], "task", daily_task);
         check(find_named_hit(task_title, "ProjectAlphaSearch") === null, "任务搜索不该命中项目目录");
-        check(find_named_hit(task_title, "process.md") === null, "标题搜索不该命中只出现在 process.md 里的文字");
+        check(find_named_hit(task_title, "任务过程.md") === null, "标题搜索不该命中只出现在 任务过程.md 里的文字");
 
         const task_full_path = search_one(root, {
             author_key: "tester",
@@ -204,7 +204,7 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(project_title.hit_list.length === 1, "项目标题应只命中使命目录，实际 " + describe_hits(project_title));
+        check(project_title.hit_list.length === 1, "项目标题应只命中项目目录，实际 " + describe_hits(project_title));
         check_hit_shape(project_title.hit_list[0], "project", project_directory);
         check(find_named_hit(project_title, "ChildAlphaSearch") === null, "项目搜索不该命中子任务");
 
@@ -215,7 +215,7 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(fake_project_title.hit_list.length === 0, "mission 下名为 tasks 的目录不是项目");
+        check(fake_project_title.hit_list.length === 0, "旧目录中的项目不应命中");
         const loose_project = search_one(root, {
             author_key: "tester",
             query_text: "LooseFile",
@@ -223,7 +223,7 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(loose_project.hit_list.length === 0, "使命目录里的文件不是项目");
+        check(loose_project.hit_list.length === 0, "项目目录里的文件不是项目");
 
         const letter_title = search_one(root, {
             author_key: "tester",
@@ -232,7 +232,7 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(letter_title.hit_list.length === 1, "信件标题应命中收件文件，实际 " + describe_hits(letter_title));
+        check(letter_title.hit_list.length === 1, "信件标题应命中信箱文件，实际 " + describe_hits(letter_title));
         check_hit_shape(letter_title.hit_list[0], "letter", letter_file);
         const letter_dir_title = search_one(root, {
             author_key: "tester",
@@ -242,7 +242,7 @@ function check_classic_fixture() {
             match_code: "title"
         });
         check_hit_shape(letter_dir_title.hit_list[0], "letter", letter_directory);
-        check(letter_dir_title.hit_list.length === 1, "信件标题只看收件下一层");
+        check(letter_dir_title.hit_list.length === 1, "信件标题只看信箱下一层");
         const inner_title = search_one(root, {
             author_key: "tester",
             query_text: "InnerNote",
@@ -346,9 +346,9 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "body"
         });
-        check(body_hit.hit_list.length === 3, "正文应命中任务根上的三份产物，实际 " + describe_hits(body_hit));
-        check_hit_shape(find_named_hit(body_hit, "process.md"), "task", path.join(body_task, "process.md"));
-        check_hit_shape(find_named_hit(body_hit, "design.md"), "task", path.join(body_task, "design.md"));
+        check(body_hit.hit_list.length === 4, "正文应命中任务根上的四份产物，实际 " + describe_hits(body_hit));
+        check_hit_shape(find_named_hit(body_hit, "任务过程.md"), "task", path.join(body_task, "任务过程.md"));
+        check_hit_shape(find_named_hit(body_hit, "任务设计.md"), "task", path.join(body_task, "任务设计.md"));
         check_hit_shape(find_named_hit(body_hit, "任务范围.md"), "task", path.join(body_task, "任务范围.md"));
         check(find_named_hit(body_hit, "extra.md") === null, "任务正文不该读取产物名单以外的文件");
         check(find_named_hit(body_hit, "NameHasBodyNeedle") === null, "正文不该因为任务目录名命中");
@@ -440,7 +440,7 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "body"
         });
-        check_hit_shape(exact_body.hit_list[0], "task", path.join(exact_task, "process.md"));
+        check_hit_shape(exact_body.hit_list[0], "task", path.join(exact_task, "任务过程.md"));
         const big_body = search_one(root, {
             author_key: "tester",
             query_text: "SizeCapNeedle",
@@ -464,7 +464,7 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "body"
         });
-        check_hit_shape(late_body.hit_list[0], "task", path.join(nul_late_task, "process.md"));
+        check_hit_shape(late_body.hit_list[0], "task", path.join(nul_late_task, "任务过程.md"));
 
         const sorted = search_one(root, {
             author_key: "tester",
@@ -483,7 +483,7 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(idle.is_idle === true && idle.message === "" && idle.edition === "classic" && idle.hit_list.length === 0, "空查询应空闲且不返回命中");
+        check(idle.is_idle === true && idle.message === "" && idle.hit_list.length === 0, "空查询应空闲且不返回命中");
         const bare_minus = search_one(root, {
             author_key: "tester",
             query_text: "-",
@@ -526,8 +526,8 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "body"
         });
-        check_hit_shape(find_named_hit(combo_body, "process.md"), "task", path.join(combo_task, "process.md"));
-        const plan_only_body = path.join(plan_only_task, "process.md");
+        check_hit_shape(find_named_hit(combo_body, "任务过程.md"), "task", path.join(combo_task, "任务过程.md"));
+        const plan_only_body = path.join(plan_only_task, "任务过程.md");
         let plan_only_body_hit = false;
         for (const hit of combo_body.hit_list) {
             if (hit.target_path === plan_only_body) {
@@ -550,7 +550,7 @@ function check_classic_fixture() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(bad_type.is_idle === false && bad_type.message === "搜索条件不对。" && bad_type.edition === "classic" && bad_type.hit_list.length === 0, "非法类型应返回搜索条件不对");
+        check(bad_type.is_idle === false && bad_type.message === "搜索条件不对。" && bad_type.hit_list.length === 0, "非法类型应返回搜索条件不对");
         const bad_scope = search_one(root, {
             author_key: "tester",
             query_text: "alphaSearch",
@@ -583,7 +583,7 @@ function check_classic_fixture() {
             match_code: "title"
         });
         check(none.is_idle === false && none.message === "" && none.hit_list.length === 0, "没有命中时消息应为空且不是空闲");
-        console.log("classic search fixture ok");
+        console.log("layout search fixture ok");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
@@ -593,9 +593,9 @@ function check_author_resolution() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "project-brain-search-author-"));
     try {
         const brain = path.join(root, "项目大脑");
-        const brain_task = path.join(brain, "用户", "from-brain", "tasks", "BrainAuthorTask");
-        const repo_task = path.join(brain, "用户", "from-repo", "tasks", "RepoAuthorTask");
-        write_text(path.join(brain, "启动.md"), "# 启动\n");
+        const brain_task = path.join(brain, "用户", "from-brain", "办公区", "日常任务", "BrainAuthorTask");
+        const repo_task = path.join(brain, "用户", "from-repo", "办公区", "日常任务", "RepoAuthorTask");
+        write_text(path.join(brain, "启动区", "启动.md"), "# 启动\n");
         make_directory(brain_task);
         make_directory(repo_task);
         write_text(path.join(root, "work_state.json"), JSON.stringify({ author: "from-repo" }));
@@ -645,22 +645,22 @@ function check_author_resolution() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(missing.is_idle === false && missing.message === "没有找到当前账号。" && missing.edition === "classic" && missing.hit_list.length === 0, "没有账号时应返回指定消息，实际 " + missing.message);
+        check(missing.is_idle === false && missing.message === "没有找到当前账号。" && missing.hit_list.length === 0, "没有账号时应返回指定消息，实际 " + missing.message);
         const idle_without_account = search_one(root, {
             query_text: " ",
             type_code_list: ["task"],
             scope_code: "mine",
             match_code: "title"
         });
-        check(idle_without_account.is_idle === true && idle_without_account.edition === "classic", "空查询在找到大脑后应空闲，即使还没有账号");
+        check(idle_without_account.is_idle === true, "空查询在找到大脑后应空闲，即使还没有账号");
         console.log("author resolution ok");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
 }
 
-function check_remastered_identity() {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "project-brain-search-remastered-"));
+function check_mapped_identity() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "project-brain-search-mapped-"));
     try {
         const brain = path.join(root, "项目大脑");
         const personal = path.join(brain, "用户", "测试用户");
@@ -687,7 +687,7 @@ function check_remastered_identity() {
         }));
         make_directory(daily_task);
         make_directory(child_task);
-        write_text(path.join(project_directory, "使命章程.md"), "remaster charter\n");
+        write_text(path.join(project_directory, "项目章程.md"), "remaster charter\n");
         make_directory(wrong_task);
         make_directory(other_task);
         write_text(letter_file, "remaster letter\n");
@@ -695,7 +695,7 @@ function check_remastered_identity() {
         write_text(meeting_file, "remaster meeting\n");
         make_directory(relation_task);
 
-        function search_remastered(author_key, query_text, type_code_list, scope_code) {
+        function search_mapped(author_key, query_text, type_code_list, scope_code) {
             return search_one(root, {
                 author_key: author_key,
                 query_text: query_text,
@@ -705,35 +705,34 @@ function check_remastered_identity() {
             });
         }
 
-        const by_alias = search_remastered("tester", "RemDailyHit", ["task"], "mine");
-        check(by_alias.edition === "remastered", "重制版 edition 应为 remastered，实际 " + by_alias.edition);
+        const by_alias = search_mapped("tester", "RemDailyHit", ["task"], "mine");
         check_hit_shape(by_alias.hit_list[0], "task", daily_task);
         check(by_alias.hit_list.length === 1, "tester 应映射到测试用户的日常任务，实际 " + describe_hits(by_alias));
-        const by_user_id = search_remastered("id-ye", "RemDailyHit", ["task"], "mine");
+        const by_user_id = search_mapped("id-ye", "RemDailyHit", ["task"], "mine");
         check_hit_shape(by_user_id.hit_list[0], "task", daily_task);
-        const by_display = search_remastered("展示名", "RemDailyHit", ["task"], "mine");
+        const by_display = search_mapped("展示名", "RemDailyHit", ["task"], "mine");
         check_hit_shape(by_display.hit_list[0], "task", daily_task);
-        const wrong_folder = search_remastered("tester", "WrongFolderHit", ["task"], "mine");
+        const wrong_folder = search_mapped("tester", "WrongFolderHit", ["task"], "mine");
         check(wrong_folder.hit_list.length === 0, "mine 不该去搜账号同名目录，实际 " + describe_hits(wrong_folder));
-        const child = search_remastered("tester", "RemChildHit", ["task"], "mine");
+        const child = search_mapped("tester", "RemChildHit", ["task"], "mine");
         check_hit_shape(child.hit_list[0], "task", child_task);
-        const child_as_project = search_remastered("tester", "RemChildHit", ["project"], "mine");
+        const child_as_project = search_mapped("tester", "RemChildHit", ["project"], "mine");
         check(child_as_project.hit_list.length === 0, "子任务不是项目");
-        const project = search_remastered("tester", "RemProjectHit", ["project"], "mine");
+        const project = search_mapped("tester", "RemProjectHit", ["project"], "mine");
         check_hit_shape(project.hit_list[0], "project", project_directory);
-        const letter = search_remastered("tester", "RemLetter", ["letter"], "mine");
+        const letter = search_mapped("tester", "RemLetter", ["letter"], "mine");
         check_hit_shape(letter.hit_list[0], "letter", letter_file);
-        const wrong_letter_hit = search_remastered("tester", "WrongLetter", ["letter"], "mine");
+        const wrong_letter_hit = search_mapped("tester", "WrongLetter", ["letter"], "mine");
         check(wrong_letter_hit.hit_list.length === 0, "mine 不该搜到其他目录的信箱");
-        const meeting = search_remastered("tester", "RemMeet", ["meeting"], "mine");
+        const meeting = search_mapped("tester", "RemMeet", ["meeting"], "mine");
         check_hit_shape(meeting.hit_list[0], "meeting", meeting_file);
-        const everyone = search_remastered("tester", "OtherRemTask", ["task"], "everyone");
+        const everyone = search_mapped("tester", "OtherRemTask", ["task"], "everyone");
         check_hit_shape(everyone.hit_list[0], "task", other_task);
-        const mine_other = search_remastered("tester", "OtherRemTask", ["task"], "mine");
-        check(mine_other.hit_list.length === 0, "重制版 mine 不该看到别人的任务");
-        const relation = search_remastered("tester", "RelationRemTask", ["task"], "everyone");
-        check(relation.hit_list.length === 0, "重制版 everyone 也应跳过用户关系网络");
-        console.log("remastered identity ok");
+        const mine_other = search_mapped("tester", "OtherRemTask", ["task"], "mine");
+        check(mine_other.hit_list.length === 0, "mine 不该看到别人的任务");
+        const relation = search_mapped("tester", "RelationRemTask", ["task"], "everyone");
+        check(relation.hit_list.length === 0, "everyone 也应跳过用户关系网络");
+        console.log("mapped identity ok");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
@@ -749,13 +748,13 @@ function check_brain_detection() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(missing.is_idle === false && missing.message === "没有找到项目大脑。" && missing.edition === "" && missing.hit_list.length === 0, "没有大脑时应返回指定消息，实际 " + missing.message);
+        check(missing.is_idle === false && missing.message === "没有找到项目大脑。" && missing.hit_list.length === 0, "没有大脑时应返回指定消息，实际 " + missing.message);
         const not_object = search_hit.find_brain_search_hit_list(null);
         check(not_object.is_idle === false && not_object.message === "搜索条件不对。" && not_object.hit_list.length === 0, "非法入参应返回消息而不是抛错");
 
         const self_root = path.join(root, "self");
-        const self_task = path.join(self_root, "用户", "tester", "tasks", "SelfRootTask");
-        write_text(path.join(self_root, "启动.md"), "# 启动\n");
+        const self_task = path.join(self_root, "用户", "tester", "办公区", "日常任务", "SelfRootTask");
+        write_text(path.join(self_root, "启动区", "启动.md"), "# 启动\n");
         make_directory(self_task);
         const self_found = search_one(self_root, {
             author_key: "tester",
@@ -764,14 +763,13 @@ function check_brain_detection() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(self_found.edition === "classic", "工作区本身是经典大脑");
         check_hit_shape(self_found.hit_list[0], "task", self_task);
 
         const first_root = path.join(root, "first");
         const second_root = path.join(root, "second");
-        const first_task = path.join(first_root, "项目大脑", "用户", "tester", "tasks", "FirstBrainHit");
+        const first_task = path.join(first_root, "项目大脑", "用户", "tester", "办公区", "日常任务", "FirstBrainHit");
         const second_task = path.join(second_root, "项目大脑", "用户", "测试用户", "办公区", "日常任务", "SecondBrainHit");
-        write_text(path.join(first_root, "项目大脑", "启动.md"), "# 启动\n");
+        write_text(path.join(first_root, "项目大脑", "启动区", "启动.md"), "# 启动\n");
         write_text(path.join(second_root, "项目大脑", "启动区", "启动.md"), "# 启动\n");
         make_directory(first_task);
         make_directory(second_task);
@@ -782,7 +780,7 @@ function check_brain_detection() {
             scope_code: "everyone",
             match_code: "title"
         });
-        check(first_choice.edition === "classic" && first_choice.hit_list.length === 0, "多个大脑时应使用先发现的那个");
+        check(first_choice.hit_list.length === 0, "多个大脑时应使用先发现的那个");
         const first_hit = search_at([first_root, second_root], {
             author_key: "tester",
             query_text: "FirstBrainHit",
@@ -798,39 +796,8 @@ function check_brain_detection() {
             scope_code: "mine",
             match_code: "title"
         });
-        check(second_choice.edition === "remastered", "先看到重制版大脑时 edition 应为 remastered");
         check(second_choice.hit_list.length === 0, "没有身份表时应回退到账号名目录，而不是测试用户");
 
-        const tie_root = path.join(root, "tie");
-        const tie_brain = path.join(tie_root, "项目大脑");
-        write_text(path.join(tie_brain, "启动.md"), "# 启动\n");
-        write_text(path.join(tie_brain, "启动区", "启动.md"), "# 启动\n");
-        const tie_classic = search_one(tie_root, {
-            author_key: "tester",
-            query_text: " ",
-            type_code_list: ["task"],
-            scope_code: "mine",
-            match_code: "title"
-        });
-        check(tie_classic.edition === "classic", "两份启动说明都在且没有会议目录时视为经典版");
-        write_text(path.join(tie_brain, "会议区", "note.md"), "note\n");
-        const tie_remastered = search_one(tie_root, {
-            author_key: "tester",
-            query_text: " ",
-            type_code_list: ["task"],
-            scope_code: "mine",
-            match_code: "title"
-        });
-        check(tie_remastered.edition === "remastered", "只有会议区时应视为重制版");
-        write_text(path.join(tie_brain, "docs", "meeting", "note.md"), "note\n");
-        const tie_classic_again = search_one(tie_root, {
-            author_key: "tester",
-            query_text: " ",
-            type_code_list: ["task"],
-            scope_code: "mine",
-            match_code: "title"
-        });
-        check(tie_classic_again.edition === "classic", "docs/meeting 存在时应优先经典版");
         console.log("brain detection ok");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
@@ -838,9 +805,9 @@ function check_brain_detection() {
 }
 
 function main() {
-    check_classic_fixture();
+    check_layout_fixture();
     check_author_resolution();
-    check_remastered_identity();
+    check_mapped_identity();
     check_brain_detection();
     console.log("check_brain_search_hit ok");
 }

@@ -4,25 +4,13 @@ const child_process = require("child_process");
 const path = require("path");
 const scoped = require("./scoped-fs.cjs");
 const fs = scoped.fs;
+const layout = require("./layout.cjs");
 
-const cstr_classic_edition = "classic";
-const cstr_remastered_edition = "remastered";
 const cstr_brain_dirname = "项目大脑";
-const cstr_classic_startup_name = "启动.md";
-const cstr_remastered_startup_relative = path.join("启动区", "启动.md");
 const cstr_user_dirname = "用户";
-const cstr_identity_relative = path.join("用户", "用户关系网络", "用户身份表.json");
 const cstr_work_state_name = "work_state.json";
 const cstr_task_state_name = "task.json";
 const cstr_change_list_name = "修改文件清单.json";
-const cstr_classic_task_dirname = "tasks";
-const cstr_classic_mission_dirname = "mission";
-const cstr_classic_meeting_relative = path.join("docs", "meeting");
-const cstr_remastered_daily_task_relative = path.join("办公区", "日常任务");
-const cstr_remastered_project_relative = path.join("办公区", "项目");
-const cstr_remastered_child_task_dirname = "子任务";
-const cstr_remastered_meeting_relative = "会议区";
-const cstr_remastered_minutes_relative = path.join("会议区", "会议纪要");
 const cstr_minutes_marker = "纪要";
 const cstr_jump_personal = "personal";
 const cstr_jump_tasks = "tasks";
@@ -32,10 +20,6 @@ const cstr_jump_meetings = "meetings";
 const cstr_jump_latest_meeting = "latest_meeting";
 const cstr_jump_inbox = "inbox";
 const cstr_jump_agents = "agents";
-const cstr_classic_inbox_dirname = "收件";
-const cstr_remastered_inbox_relative = path.join("办公区", "信箱");
-const cstr_classic_agent_dirname = "项目专家";
-const cstr_remastered_agent_dirname = "项目智能体";
 const cn_task_walk_depth_limit = 4;
 const cn_task_parent_walk_limit = 16;
 const cn_manifest_task_limit = 40;
@@ -81,27 +65,6 @@ function read_json_object(file_path) {
     return parsed;
 }
 
-function detect_edition(brain_root) {
-    const has_classic = fs.existsSync(path.join(brain_root, cstr_classic_startup_name));
-    const has_remastered = fs.existsSync(path.join(brain_root, cstr_remastered_startup_relative));
-    if (has_classic && !has_remastered) {
-        return cstr_classic_edition;
-    }
-    if (has_remastered && !has_classic) {
-        return cstr_remastered_edition;
-    }
-    if (!has_classic && !has_remastered) {
-        return null;
-    }
-    if (fs.existsSync(path.join(brain_root, cstr_classic_meeting_relative))) {
-        return cstr_classic_edition;
-    }
-    if (fs.existsSync(path.join(brain_root, cstr_remastered_meeting_relative))) {
-        return cstr_remastered_edition;
-    }
-    return cstr_classic_edition;
-}
-
 function find_repo_root(brain_root) {
     const parent_path = path.dirname(brain_root);
     if (fs.existsSync(path.join(parent_path, cstr_work_state_name))) {
@@ -119,14 +82,12 @@ function detect_brain_from_workspace_folder(workspace_folder) {
         workspace_folder
     ];
     for (const brain_root of candidate_list) {
-        const edition = detect_edition(brain_root);
-        if (edition === null) {
+        if (!fs.existsSync(path.join(brain_root, layout.startup))) {
             continue;
         }
         return {
             brain_root: path.resolve(brain_root),
-            repo_root: path.resolve(find_repo_root(brain_root)),
-            edition
+            repo_root: path.resolve(find_repo_root(brain_root))
         };
     }
     return null;
@@ -239,10 +200,7 @@ function read_author_key(brain, svn_alias) {
 }
 
 function find_personal_folder_name(brain, author_key) {
-    if (brain.edition !== cstr_remastered_edition) {
-        return author_key;
-    }
-    const identity = read_json_object(path.join(brain.brain_root, cstr_identity_relative));
+    const identity = read_json_object(path.join(brain.brain_root, layout.identity));
     if (identity === null || !Array.isArray(identity.users)) {
         return author_key;
     }
@@ -382,23 +340,15 @@ function collect_task_directory_list(parent_path, depth, found_list, seen_key_se
     }
 }
 
-function list_task_directory_list(brain, personal_directory) {
+function list_task_directory_list(personal_directory) {
     const found_list = [];
     const seen_key_set = new Set();
-    const classic_root_list = [path.join(personal_directory, cstr_classic_task_dirname)];
-    const mission_list = list_child_directory_list(path.join(personal_directory, cstr_classic_mission_dirname));
-    for (const mission_directory of mission_list) {
-        classic_root_list.push(path.join(mission_directory, cstr_classic_task_dirname));
-    }
-    const remastered_root_list = [path.join(personal_directory, cstr_remastered_daily_task_relative)];
-    const project_list = list_child_directory_list(path.join(personal_directory, cstr_remastered_project_relative));
+    const root_list = [path.join(personal_directory, layout.daily)];
+    const project_list = list_child_directory_list(path.join(personal_directory, layout.projects));
     for (const project_directory of project_list) {
-        remastered_root_list.push(path.join(project_directory, cstr_remastered_child_task_dirname));
+        root_list.push(path.join(project_directory, layout.children));
     }
-    const ordered_root_list = brain.edition === cstr_remastered_edition
-        ? remastered_root_list.concat(classic_root_list)
-        : classic_root_list.concat(remastered_root_list);
-    for (const root_path of ordered_root_list) {
+    for (const root_path of root_list) {
         collect_task_directory_list(root_path, 0, found_list, seen_key_set);
     }
     return found_list;
@@ -413,42 +363,6 @@ function directory_exists(target_path) {
         }
         throw error;
     }
-}
-
-function first_existing_directory(path_list) {
-    for (const candidate_path of path_list) {
-        if (directory_exists(candidate_path)) {
-            return candidate_path;
-        }
-    }
-    return null;
-}
-
-function order_by_edition(brain, classic_path, remastered_path) {
-    if (brain.edition === cstr_remastered_edition) {
-        return [remastered_path, classic_path];
-    }
-    return [classic_path, remastered_path];
-}
-
-function meeting_root_for(brain, jump_kind) {
-    const classic_meeting = path.join(brain.brain_root, cstr_classic_meeting_relative);
-    const remastered_area = path.join(brain.brain_root, cstr_remastered_meeting_relative);
-    const remastered_minutes = path.join(brain.brain_root, cstr_remastered_minutes_relative);
-    if (jump_kind === cstr_jump_latest_meeting) {
-        const minutes_directory = first_existing_directory(order_by_edition(brain, classic_meeting, remastered_minutes));
-        if (minutes_directory !== null) {
-            return minutes_directory;
-        }
-    }
-    const area_directory = first_existing_directory(order_by_edition(brain, classic_meeting, remastered_area));
-    if (area_directory !== null) {
-        return area_directory;
-    }
-    if (brain.edition === cstr_remastered_edition) {
-        return jump_kind === cstr_jump_latest_meeting ? remastered_minutes : remastered_area;
-    }
-    return classic_meeting;
 }
 
 function find_minutes_inside_directory(directory_path) {
@@ -704,10 +618,10 @@ function find_task_directory_from_file(file_path, brain_root) {
         }
         if (fs.existsSync(path.join(current_path, cstr_task_state_name))) {
             const part_list = relative_path.split(path.sep);
-            const is_task_folder = part_list.indexOf(cstr_classic_task_dirname) !== -1
-                || part_list.indexOf(cstr_remastered_child_task_dirname) !== -1
-                || part_list.indexOf("日常任务") !== -1;
-            if (is_task_folder) {
+            const daily = path.join(...part_list.slice(2, 4)) === layout.daily && part_list.length >= 5;
+            const child = path.join(...part_list.slice(2, 4)) === layout.projects
+                && part_list[5] === layout.children && part_list.length >= 7;
+            if (part_list[0] === cstr_user_dirname && (daily || child)) {
                 return current_path;
             }
         }
@@ -779,7 +693,7 @@ function pick_highest_task(count_by_directory) {
 
 // 候选任务：按任务状态文件的修改时间从新到旧，只取最近 cn_manifest_task_limit 个。每个任务的修改时间只取一次再排序，不在比较函数里反复读磁盘。
 function list_candidate_task_directory_list(brain, personal_directory) {
-    const dated_list = list_task_directory_list(brain, personal_directory).map((task_directory) => {
+    const dated_list = list_task_directory_list(personal_directory).map((task_directory) => {
         const mtime_ms = read_task_mtime_ms(task_directory);
         return { task_directory, mtime_ms: mtime_ms === null ? 0 : mtime_ms };
     });
@@ -844,13 +758,13 @@ function find_jump_target_impl(request) {
     const personal = path.join(brain.brain_root, cstr_user_dirname, find_personal_folder_name(brain, author));
     if (!directory_exists(personal)) return missing_target("没有找到你的个人区目录。");
     const kind = request.jump_kind;
-    const ordered = (classic, remastered) => first_existing_directory(order_by_edition(brain, classic, remastered));
+    const existingDirectory = (candidate) => directory_exists(candidate) ? candidate : null;
     let target = null;
     if (kind === cstr_jump_personal) target = personal;
-    else if (kind === cstr_jump_tasks) target = ordered(path.join(personal, cstr_classic_task_dirname), path.join(personal, cstr_remastered_daily_task_relative));
-    else if (kind === cstr_jump_inbox) target = ordered(path.join(personal, cstr_classic_inbox_dirname), path.join(personal, cstr_remastered_inbox_relative));
-    else if (kind === cstr_jump_agents) target = ordered(path.join(brain.brain_root, cstr_classic_agent_dirname), path.join(brain.brain_root, cstr_remastered_agent_dirname));
-    else if (kind === cstr_jump_latest_task) target = choose_latest_path(list_task_directory_list(brain, personal), read_task_mtime_ms);
+    else if (kind === cstr_jump_tasks) target = existingDirectory(path.join(personal, layout.daily));
+    else if (kind === cstr_jump_inbox) target = existingDirectory(path.join(personal, layout.inbox));
+    else if (kind === cstr_jump_agents) target = existingDirectory(path.join(brain.brain_root, layout.agents));
+    else if (kind === cstr_jump_latest_task) target = choose_latest_path(list_task_directory_list(personal), read_task_mtime_ms);
     else if (kind === cstr_jump_current_task) {
         const input = request.cc_haha_evidence || {};
         const key_builder = make_path_key_builder(brain, workspace);
@@ -865,8 +779,8 @@ function find_jump_target_impl(request) {
         if (!target) target = find_task_by_manifest(brain, personal, workspace, key_builder, changed).task_directory;
         if (!target) return missing_target("没有对上当前会话的任务文件夹。");
     } else if (kind === cstr_jump_meetings || kind === cstr_jump_latest_meeting) {
-        const meeting = meeting_root_for(brain, kind);
-        target = kind === cstr_jump_meetings ? (directory_exists(meeting) ? meeting : null) : find_latest_meeting_minutes(meeting);
+        const meeting = path.join(brain.brain_root, kind === cstr_jump_meetings ? layout.meetings : layout.minutes);
+        target = kind === cstr_jump_meetings ? existingDirectory(meeting) : find_latest_meeting_minutes(meeting);
     } else return missing_target("不认识这个跳转按钮。");
     return target ? { target_path: target, message: "" } : missing_target("没有找到对应的目录或文件。");
 }

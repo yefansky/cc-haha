@@ -5,7 +5,7 @@ const assert = require('node:assert/strict')
 const { extractSessionPaths } = require('./session-evidence.cjs')
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-evidence-'))
 try {
-  const task = path.join(root, '项目大脑', '用户', 'tester', 'tasks', 'task with spaces')
+  const task = path.join(root, '项目大脑', '用户', 'tester', '办公区', '日常任务', 'task with spaces')
   fs.mkdirSync(task, { recursive: true })
   fs.writeFileSync(path.join(task, 'task.json'), '{}')
   assert.deepEqual(extractSessionPaths([`请处理 "${task}"，继续`], root), [task])
