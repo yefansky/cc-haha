@@ -39,6 +39,7 @@ public final class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> pendingFileChooser;
     private AppUpdater updater;
+    private AttachmentDownloads downloads;
     private CachedReading reading;
     private CredentialStore vault;
     private ProgressBar progress;
@@ -136,6 +137,7 @@ public final class MainActivity extends Activity {
         error.setVisibility(View.GONE); error.setOnClickListener(v -> { error.setVisibility(View.GONE); web.reload(); });
         layout.addView(error);
         web = new WebView(this);
+        downloads = new AttachmentDownloads(this, web, layout);
         FrameLayout body = new FrameLayout(this);
         body.addView(web, new FrameLayout.LayoutParams(-1, -1));
         body.addView(progress, new FrameLayout.LayoutParams(-1, dp(2), Gravity.TOP));
@@ -154,12 +156,19 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true);
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(web, "ccHahaDownloads", Collections.singleton(ORIGIN),
+                (view, message, sourceOrigin, mainFrame, reply) -> {
+                    if (mainFrame && trusted(sourceOrigin) && !mainFrameFailed && !switchingAccount
+                            && message.getType() == androidx.webkit.WebMessageCompat.TYPE_STRING)
+                        downloads.request(message.getData());
+                });
             WebViewCompat.addWebMessageListener(web, "ccHahaVault", Collections.singleton(ORIGIN),
                 (view, message, sourceOrigin, mainFrame, reply) -> {
                     if (!mainFrame || !trusted(sourceOrigin) || view.getUrl() == null || !trusted(Uri.parse(view.getUrl()))) return;
                     try {
                         JSONObject value = new JSONObject(message.getData());
                         if ("logout".equals(value.optString("type"))) {
+                            downloads.cancel();
                             reading.clearAccount();
                             clearLastCursor();
                             vault.clear(); pendingLogin = null;
@@ -268,7 +277,12 @@ public final class MainActivity extends Activity {
                 }
                 return true;
             }
-            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { presence.stop(); mainFrameFailed = false; error.setVisibility(View.GONE); }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                downloads.cancel();
+                presence.stop();
+                mainFrameFailed = false;
+                error.setVisibility(View.GONE);
+            }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 if (!request.isForMainFrame()) return;
                 if (response.getStatusCode() >= 400) mainFrameFailed = true;
@@ -343,7 +357,13 @@ public final class MainActivity extends Activity {
         } else if (!reading.openLast() && (state == null || web.restoreState(state) == null)) openManagement();
     }
 
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        if (downloads != null) downloads.userInput();
+    }
+
     private void openManagement() {
+        downloads.cancel();
         reading.close();
         web.loadUrl(ORIGIN + "/gateway/devices");
     }
@@ -419,6 +439,10 @@ public final class MainActivity extends Activity {
             ? "/device/" + parts[2] : null;
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == AttachmentDownloads.CREATE_DOCUMENT) {
+            downloads.result(resultCode, data);
+            return;
+        }
         if (requestCode != FILE_CHOOSER_REQUEST) {
             super.onActivityResult(requestCode, resultCode, data);
             return;
@@ -466,6 +490,7 @@ public final class MainActivity extends Activity {
             pendingFileChooser.onReceiveValue(null);
             pendingFileChooser = null;
         }
+        downloads.cancel();
         if (updater != null) updater.close();
         presence.close();
         reading.destroy();
